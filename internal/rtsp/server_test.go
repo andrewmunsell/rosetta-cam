@@ -2,6 +2,7 @@ package rtsp_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"reflect"
@@ -33,6 +34,11 @@ func startServer(t *testing.T) (*rtsp.Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serve(t, ln)
+}
+
+func serve(t *testing.T, ln net.Listener) (*rtsp.Server, string) {
+	t.Helper()
 	s, err := rtsp.Start(ln, "/yard", "reader", "pass")
 	if err != nil {
 		ln.Close()
@@ -40,6 +46,91 @@ func startServer(t *testing.T) (*rtsp.Server, string) {
 	}
 	t.Cleanup(s.Close)
 	return s, ln.Addr().String()
+}
+
+// Stall just the first reader's interleaved media writes after a real RTSP
+// handshake. This avoids depending on OS socket buffers or network timing.
+type stallFirstListener struct {
+	net.Listener
+	first *stalledConn
+}
+
+func (l *stallFirstListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil || l.first == nil {
+		return c, err
+	}
+	first := l.first
+	l.first = nil
+	first.Conn = c
+	return first, nil
+}
+
+type stalledConn struct {
+	net.Conn
+	blocked chan struct{}
+	closed  context.Context
+	release context.CancelFunc
+}
+
+func (c *stalledConn) Write(b []byte) (int, error) {
+	if len(b) > 0 && b[0] == '$' {
+		close(c.blocked)
+		<-c.closed.Done()
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *stalledConn) Close() error {
+	c.release()
+	return c.Conn.Close()
+}
+
+func TestStalledReaderIsIsolated(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A deadline also unblocks the fake Write if Publish ever blocks on it.
+	closed, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	slow := &stalledConn{blocked: make(chan struct{}), closed: closed, release: release}
+	s, addr := serve(t, &stallFirstListener{Listener: ln, first: slow})
+	if err := s.Publish(keyframe, 0); err != nil {
+		t.Fatal(err)
+	}
+	play(t, addr)
+	fast := play(t, addr)
+	if err := s.Publish(keyframe, 9000); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-slow.blocked:
+	case <-closed.Done():
+		t.Fatal("first reader never blocked on RTP")
+	}
+	first := receive(t, fast)
+
+	// Exceed gortsplib's 256-packet send queue. Drain the other connection
+	// after every publish so only the stalled reader should be disconnected.
+	for i := 1; i <= 300; i++ {
+		if err := s.Publish(predicted, int64(i+1)*9000); err != nil {
+			t.Fatal(err)
+		}
+		p := receive(t, fast)
+		if p.SSRC != first.SSRC || p.SequenceNumber != first.SequenceNumber+uint16(i) {
+			t.Fatalf("healthy reader lost continuity at packet %d", i)
+		}
+	}
+	select {
+	case <-closed.Done():
+		if closed.Err() != context.Canceled {
+			t.Fatal("stalled write hit the test deadline")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server failed to disconnect the stalled reader")
+	}
 }
 
 func client(t *testing.T, target string) (*gortsplib.Client, *base.URL) {
