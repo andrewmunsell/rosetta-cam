@@ -1,0 +1,126 @@
+// Package rosettacam connects battery camera sources to recorders. Camera and
+// recorder adapters interact only through the proxy, never with each other.
+package rosettacam
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"time"
+)
+
+var (
+	ErrInvalid     = errors.New("invalid configuration or request")
+	ErrClosed      = errors.New("proxy or adapter closed")
+	ErrDenied      = errors.New("access denied")
+	ErrBusy        = errors.New("resource busy")
+	ErrUnavailable = errors.New("source unavailable")
+	ErrUnsupported = errors.New("capability unsupported")
+	ErrExpired     = errors.New("session expired or unknown")
+	ErrOverflow    = errors.New("consumer fell behind")
+)
+
+var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+
+// ValidID reports whether s is a valid camera, adapter, group or viewer ID.
+func ValidID(s string) bool { return idPattern.MatchString(s) }
+
+// CameraAdapter represents one physical source. A vendor integration can share
+// its own account connection among many adapters. All methods must be safe to
+// call concurrently. Capabilities must be cached and must not wake a camera.
+//
+// Watch and Stream block until canceled or failed, and must return promptly
+// on cancellation. Each callback is serial and must stop before return. Watch
+// reports current conditions on connection, then changes, without opening video.
+type CameraAdapter interface {
+	Capabilities() Capabilities
+	Watch(ctx context.Context, emit func(Event)) error
+	Stream(ctx context.Context, mode OpenMode, emit func(Frame)) error
+}
+
+type Capabilities struct {
+	RemoteWake bool
+}
+
+type OpenMode uint8
+
+const (
+	// AttachOnly must never issue a wake command.
+	AttachOnly OpenMode = iota
+	AllowWake
+)
+
+type EventKind uint8
+
+const (
+	Motion    EventKind = iota + 1
+	Available           // a stream is available for passive attachment
+	Offline
+)
+
+// Event represents a level change. Use a distinct ID per edge, reusing the
+// same ID for duplicate deliveries. Zero At means receipt time.
+type Event struct {
+	ID     string
+	Kind   EventKind
+	Active bool
+	At     time.Time
+}
+
+// Frame holds a complete JPEG. The producer must not change the bytes after
+// publishing. Each recorder receives its own copy.
+type Frame struct{ JPEG []byte }
+
+// RecorderAdapter represents a recorder integration. Run owns its scoped port
+// until it returns and must respond to cancellation. A failure disconnects only
+// this recorder. The proxy revokes its outstanding demand on disconnection.
+type RecorderAdapter interface {
+	Run(ctx context.Context, port RecorderPort) error
+}
+
+// RecorderPort grants passive access to mapped cameras. Request requires an
+// additional explicit grant. Next has one consumer and is bounded. A recorder
+// that misses too many state changes receives ErrOverflow and must disconnect.
+type RecorderPort interface {
+	Next(ctx context.Context) (Update, error)
+	Snapshot(camera string) (Update, error)
+	Request(Demand) error
+}
+
+type Action uint8
+
+const (
+	Start Action = iota + 1
+	Renew
+	End
+)
+
+// Demand addresses one session within a recorder and camera. Start and Renew
+// require a positive TTL. End is idempotent and needs no TTL.
+type Demand struct {
+	Camera  string
+	Session string
+	Action  Action
+	TTL     time.Duration
+}
+
+type State string
+
+const (
+	Sleeping    State = "sleeping"
+	Waking      State = "waking"
+	Live        State = "live"
+	Unavailable State = "unavailable"
+)
+
+// Update combines a frame and the current alarm state. Sequence increases per
+// virtual camera across source transitions. Fault is a sanitized category.
+type Update struct {
+	Camera   string
+	State    State
+	Motion   bool
+	Frame    Frame
+	Sequence uint64
+	At       time.Time
+	Fault    string
+}
