@@ -1,0 +1,46 @@
+# NVR × camera platform support
+
+[Proposal](../README.md) · [How to deploy](delivery.md) · [Recorder trigger evidence](architecture.md#recorder-trigger-evidence)
+
+**Status for the proposed first release.** Rosetta Cam is in design. No pairing has passed hardware tests. All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
+
+## Does opening the NVR app wake the camera?
+
+**No. Live-view wake from the NVR app is unsupported in v1.** Opening a sleeping camera in the recorder shows the sleeping image until another trigger starts video. Motion, a timed manual wake and access to a dedicated direct viewer endpoint are separate features.
+
+| NVR | Eufy via HomeBase | Eufy standalone | Other camera platforms |
+| --- | --- | --- | --- |
+| UniFi Protect | Unsupported | Unsupported | Unsupported |
+| Frigate | Unsupported | Unsupported | Unsupported |
+| Other NVRs | Unsupported | Unsupported | Unsupported |
+
+UniFi Protect is the first recorder test target. The [Protect API review](architecture.md#recorder-trigger-evidence) did not establish a per-camera viewer signal. Rosetta Cam v1 includes no native app wake integration for any NVR. Frigate is listed to avoid confusion with the [separate Frigate bridge](https://github.com/ljlongwing/eufy-frigate-battery-bridge). Its behavior does not establish Rosetta Cam compatibility.
+
+## Which features work together?
+
+Read across one pairing. Motion video means the picture switches to live footage on a camera event. An ONVIF alarm means the NVR receives and clears the motion event. Either can succeed independently.
+
+| NVR | Camera platform | Adoption | Continuous video with sleeping image | Motion video | ONVIF alarm | Timed CLI wake | NVR live-view wake |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| UniFi Protect | Eufy via HomeBase | Untested | Untested | Untested | Untested | Untested | **Unsupported** |
+| UniFi Protect | Eufy standalone | Untested | Untested | Untested | Untested | Untested | **Unsupported** |
+| Frigate | Eufy via HomeBase | Untested | Untested | Untested | Untested | Untested | **Unsupported** |
+| Frigate | Eufy standalone | Untested | Untested | Untested | Untested | Untested | **Unsupported** |
+
+- **Supported** means the feature passed end-to-end testing for the listed versions. Link the evidence.
+- **Unsupported** means Rosetta Cam does not offer the feature for that combination. Give the reason, including missing adapter, unavailable remote wake or missing recorder trigger.
+- **Untested** means compatibility has not been established. Do not rely on it.
+
+Unlisted NVRs have no verified compatibility. Other camera platforms are unsupported until their adapters ship. A self-wake-only device must show **Unsupported** for both manual and NVR-triggered wake even when motion video works.
+
+## Updating the matrix
+
+For every release, publish a row for every named NVR and camera platform combination. Split rows when model, hub, firmware, client or connection mode changes the result. Record the Rosetta Cam version, image variant, adapter versions, NVR and app versions, camera and hub models, firmware, test date and a redacted report. Preserve results for previous releases.
+
+Only mark NVR live-view wake **Supported** after proving all three steps on the same pairing.
+
+1. A deliberate app view produces the correct recorder signal and passes the [negative controls](architecture.md#recorder-trigger-evidence).
+2. The camera accepts remote wake, and live frames reach the correct NVR view while the recorder stays connected.
+3. Closing the view or losing the client releases demand within the documented bound. Other active viewers and motion holds continue to work.
+
+Keep this feature **Unsupported** whenever Rosetta Cam disables the trigger. Never infer support from either adapter in isolation, a simulator, a different recorder client or an upstream project.
