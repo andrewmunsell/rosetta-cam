@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
 
-These commands and tags describe the planned production interface. No artifacts have been published. To build and run the current single-container simulator, use the [quick start](../README.md#run-in-one-container).
+These commands and tags describe the planned production interface. No artifacts have been published. The [virtual camera trial](protect.md) runs the current CPU image in one container. The [offline quick start](../README.md#run-in-one-container) uses the same image without network access.
 
 ## One container for every platform combination
 

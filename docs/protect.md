@@ -1,0 +1,75 @@
+# Try Rosetta Cam with UniFi Protect
+
+[Quick start](../README.md) · [YAML reference](configuration.md) · [Compatibility](support-matrix.md)
+
+The [sample](../examples/protect.yaml) runs one simulated yard camera continuously. Its schedule supplies motion, live video, an outage and recovery. No vendor account, camera hardware or simulator commands are needed.
+
+**Protect adoption, recording and motion delivery are unverified.** The automated checks exercise real ONVIF requests and FFmpeg readers. The steps below are a way to test a specific Protect release. Native app live-view wake is unsupported.
+
+## Start one container
+
+Use a trusted recorder network. HTTP and RTSP authenticate clients but carry unencrypted traffic. Limit the published ports to the recorder using your network firewall. Use a dedicated password and keep the camera host and recorder clocks synchronized.
+
+Run these commands from the repository root as a non-root user. Set `RC_IP` to an IPv4 address **already assigned to the Docker host** that the recorder can reach. The example address is reserved for documentation. Choose unused TCP ports or change the mappings as described below.
+
+```sh
+export RC_IP=192.0.2.10  # replace before running
+export RC_DIR="$HOME/.config/rosetta-cam"
+mkdir -p "$RC_DIR"
+chmod 700 "$RC_DIR"
+sed "s/192\.0\.2\.10/$RC_IP/" examples/protect.yaml > "$RC_DIR/protect.yaml"
+(umask 077; set -C; openssl rand -hex 16 > "$RC_DIR/yard.password")
+docker build -t rosetta-cam:local .
+docker run --rm --name rosetta-cam --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+  -v "$RC_DIR:/config:ro" -e ROSETTA_CAM_CONFIG=/config/protect.yaml \
+  -p "$RC_IP:8080:8080/tcp" -p "$RC_IP:8554:8554/tcp" \
+  rosetta-cam:local run
+```
+
+Generate the password once. The command refuses to overwrite it. The image defaults to UID 10001. The user override lets the process read the owner-only bind mount. Keep the files separate from your source checkout and container image. On restart, reuse the same configuration and credentials.
+
+For a local Go build, install Go 1.26 or later and FFmpeg with libx264, then use `ROSETTA_CAM_CONFIG="$RC_DIR/protect.yaml" go run ./cmd/rosetta run`. For a host process, replace `listenHost: 0.0.0.0` with the specific LAN IP to restrict the listeners. For an entirely local test, use `127.0.0.1` for both the advertised and published address.
+
+## Check connectivity
+
+From a machine with access to the camera, request the current JPEG. curl prompts for the password in `yard.password`. A successful request returns an image without waking the source.
+
+```sh
+curl --fail --digest --user rosetta "http://$RC_IP:8080/snapshot.jpg" -o yard.jpg
+```
+
+Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The profile is video-only H.264 Baseline at 1280×720 and 10 fps by default. Snapshots use the original 480×270 JPEG. The server returns URLs without credentials.
+
+## Adopt the virtual camera
+
+1. In Protect, enable **Settings → System → Discover Third-Party Cameras**. Open **UniFi Devices**. [Ubiquiti's guide](https://help.ui.com/hc/en-us/articles/26301104828439-Third-Party-Cameras-in-UniFi-Protect) describes the discovery and adoption controls.
+2. The Docker example uses manual adoption. Choose **Advanced Adoption** and enter the Docker host address and ONVIF port, for example `192.0.2.10:8080`. The ONVIF device service is `http://<host-ip>:8080/onvif/device_service`. Use the **ONVIF port** here. If your version only accepts an IP address, use a free external port 80 with `-p "$RC_IP:80:8080/tcp"` and set `advertisedOnvifPort: 80` under `onvif`.
+3. Enter username `rosetta` and the password from `yard.password`. Check live view, recorded playback and motion history separately. Record the Protect version and the observed results for the [support matrix](support-matrix.md).
+4. To test discovery on a multicast-capable LAN, set `discoveryInterface` to the interface name visible to Rosetta Cam. Permit WS-Discovery on UDP 3702. For Linux host networking remove the Docker port mappings, use `--network host`, and bind the TCP listeners to the host's camera IP. The service responds to Probe and Resolve requests. Ordinary Docker port publishing alone does not provide multicast discovery.
+
+### Expected 30-second loop
+
+Offsets start when the encoder has produced its first keyframe. Allow for encoder and player buffering.
+
+| Offset | Picture | ONVIF motion state |
+| --- | --- | --- |
+| 0 s | Camera sleeping | Clear |
+| 5 s | Waking camera | Active |
+| About 5.8 s | Animated harbor | Active |
+| 13 s | Harbor continues during the motion hold | Clear |
+| About 17 s | Camera sleeping | Clear |
+| 22 s | Unavailable | Clear |
+| 25 s | Camera sleeping | Clear |
+
+The RTSP connection and profile stay the same throughout. Opening another viewer does not issue a wake. The built-in `log` recorder prints each transition. Stop with Ctrl-C to see wake and attachment counts.
+
+If adoption fails, confirm that the URLs logged at startup are reachable from the NVR and both TCP ports are open. Check clock skew and credential file permissions. A working snapshot verifies HTTP access only. Check RTSP independently and record any missing alarm events separately from video failures. Never include secrets, authentication headers or credential-bearing URLs in reports.
+
+## More cameras in the same container
+
+Add another simulated camera, its own schedule and another `type: onvif` entry. Give each device a unique identity and pair of listen ports. A [community integration](https://github.com/krasnoukhov/hassio-rtsp-onvif) reports that Protect 7.3.70 can merge cameras adopted from the same IP. For a Protect trial use a distinct stable host IP per camera. This report is not a Rosetta Cam compatibility result.
+
+For example, if the host already owns a second address, publish it into the same container with `-p 192.0.2.11:8080:8081/tcp -p 192.0.2.11:8554:8555/tcp`. Configure the second device with `advertisedHost: 192.0.2.11`, `onvifPort: 8081`, `rtspPort: 8555`, `advertisedOnvifPort: 8080` and `advertisedRtspPort: 8554`. Keep its password in a separate file.
+
+For Kubernetes, run one replica with one container. Mount the YAML from a ConfigMap and the password files from a Secret. Set `ROSETTA_CAM_CONFIG` to the mounted YAML path. Expose each camera's TCP pair through a stable LAN-reachable Service address and match the advertised ports to the Service ports. Use manual adoption unless the pod interface has multicast connectivity.

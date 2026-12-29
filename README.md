@@ -1,12 +1,25 @@
 # Rosetta Cam
 
-**Hardware-free simulator MVP · Go 1.25+ · [MIT](LICENSE)**
+**Virtual camera preview · Go 1.26+ · [MIT](LICENSE)**
 
 Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A recorder sees a static sleeping image, a waking image, then live frames. Motion alarms can arrive before video. A recorder can stay connected through a camera outage and recovery.
 
-This milestone includes the Go proxy, both adapter interfaces, simulated cameras and recorders, and a recording CLI. It runs offline. The core uses the Go standard library. The CLI configuration package uses [go-yaml](https://github.com/yaml/go-yaml). It has **no ONVIF or RTSP listener, Eufy integration or real NVR live-view trigger yet**. The [support matrix](docs/support-matrix.md) separates simulator behavior from hardware compatibility.
+The Go proxy exposes simulated cameras as authenticated ONVIF devices with continuous H.264 over RTSP/TCP, JPEG snapshots and PullPoint motion events. All cameras, recorders and software encoders run in **one container**. No camera vendor SDK is installed. Eufy and native NVR live-view wake are unsupported. See the [support matrix](docs/support-matrix.md).
 
-## Try it
+## Try a virtual camera
+
+Follow the [UniFi Protect trial guide](docs/protect.md) to build the image, mount a password file and adopt the [sample camera](examples/protect.yaml) by IP. The sample repeats a 30-second scenario with motion, live video, outage and recovery. The service supports one fixed, video-only H.264 profile per virtual camera. **Actual Protect adoption is unverified.** Use a trusted LAN because HTTP and RTSP are unencrypted.
+
+For a hardware-free check with Go and FFmpeg built with libx264, run the [recorder scenario](virtualcam/interop_test.go). It opens real loopback listeners, authenticates over ONVIF, obtains the stream URI, checks motion notifications and decodes the pictures through one continuous RTSP session.
+
+```sh
+go test -count=1 -v -run '^Test(ONVIFRTSPMotion|SelfWakeAndRecovery)$' ./virtualcam
+ROSETTA_SOAK=1 go test -count=1 -v -run '^TestTwoReaderSoak$' -timeout 5m ./virtualcam
+```
+
+The first command also tests a self-waking camera that goes offline and reconnects. The second check repeats 100 motion cycles with two independent FFmpeg readers. It fails on a reconnect, missing motion edge or unintended wake. No interactive simulator commands are required.
+
+## Run the offline self-check
 
 With `ROSETTA_CAM_CONFIG` unset, run the built-in self-check from this checkout.
 
@@ -42,7 +55,7 @@ docker build -t rosetta-cam:sim-local .
 docker run --rm --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges rosetta-cam:sim-local
 ```
 
-The build stage runs the test suite. The final image contains the non-root CLI and license. Both simulated cameras and both recorder roles run in that single process. It needs no ports, secrets or devices and exits after the checks.
+The build runs the default tests and verifies software encoding as a non-root user. The image includes FFmpeg, the Go binary and license notices. The built-in demo needs no ports, secrets or devices and exits after the checks. To serve ONVIF and RTSP, use the [networked Docker command](docs/protect.md#start-one-container).
 
 ## Inspect the video
 
@@ -64,6 +77,7 @@ Start with the [runnable example](example_test.go) and [adapter contracts](adapt
 - `Open(ctx, Config)` validates the camera map and each recorder's explicit camera allowlist. It starts passive event watchers and provides a sleeping snapshot immediately. Call `Close()` to release streams, wait for adapters and collect recorder errors.
 - A `CameraAdapter` exposes cached capabilities, an event feed and a cancellable stream. It emits complete immutable 480×270 JPEGs. `AttachOnly` must never issue a wake. The proxy checks incoming dimensions and decoding before showing live video.
 - A `RecorderAdapter` receives a scoped port. `Next` and `Snapshot` are passive. Only explicitly authorized recorders can start, renew or end viewing sessions. Local callers can use `Wake` and `Release`. A successful request means accepted demand. Observe the state to confirm delivery.
+- [`virtualcam.New`](virtualcam/config.go) builds a passive recorder for a single camera. Supply its mounted secret path and advertised IPv4 address. Wait for `Ready()` with a timeout and check the proxy's shutdown error if startup fails. The core remains standard-library only. The optional network adapter uses [gortsplib](https://github.com/bluenviron/gortsplib) and the config package uses [go-yaml](https://github.com/yaml/go-yaml).
 - [Policy](config.go) sets motion hold, alarm timeout, live limit, cooldown, retry and stall deadlines. A camera shares a single pull across viewers. A named group models a hub with one slot. Motion can preempt a viewer and waiting demand expires normally.
 - [Simulators](testkit/sim) expose motion, stream availability, offline, stall and drop controls, counters and bounded observation history. [Capture](testkit/capture) records until shutdown. Use it with bounded runs.
 
@@ -74,10 +88,10 @@ go test -race ./...
 go vet ./...
 ```
 
-Tests use Go's virtual clock to exercise long timeouts without real sleeps. They cover alarm and video independence, mapping permissions, simultaneous viewers, replay, stale events, hub arbitration, frame corruption, slow consumers, outages and shutdown.
+Core tests use Go's virtual clock. Network tests open loopback sockets. The encoder and decoder scenarios skip when FFmpeg is absent. They cover alarm and video independence, mapping permissions, simultaneous viewers, replay, stale events, hub arbitration, frame corruption, slow consumers, outages and shutdown.
 
 ## Production design
 
 [Proposal](docs/proposal.md) · [Architecture and security](docs/architecture.md) · [Deployment and releases](docs/delivery.md) · [NVR × camera support](docs/support-matrix.md)
 
-The production design adds ONVIF/RTSP, encoded media, isolated worker lifecycles and optional vendor adapters, keeping one container per installation. These documents describe planned interfaces beyond this simulator.
+The production design adds isolated workers, optional vendor adapters, an Intel image and signed releases. These documents include planned interfaces beyond the current virtual cameras.

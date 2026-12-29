@@ -2,7 +2,15 @@
 
 [Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Deployment and delivery](delivery.md)
 
-The sections below specify the production design. The [working simulator](../README.md) implements the interfaces in Go, in process, with JPEG frames. Worker RPC, external protocols and credential provisioning remain planned.
+## Current virtual cameras
+
+The [working implementation](../README.md) binds one [passive recorder](../virtualcam/device.go) per virtual camera. The core emits validated 480×270 JPEG updates. The recorder caches the latest frame and forwards motion edges separately to its ONVIF PullPoint subscribers. Snapshots use that cache. An FFmpeg process samples the cache on a fixed clock and emits H.264 Baseline with repeated parameter sets and a keyframe every second. The RTSP server distributes the same encoded pictures to all connected readers. State changes do not restart the encoder.
+
+The recorder reads the mounted secret at startup. It opens its ONVIF service and optional discovery responder after the first complete keyframe. The device exposes one fixed profile through a read-only subset of Device, Media, Media2 and Events. The time query and enabled discovery responses are public. SOAP supports WS-Security UsernameToken PasswordDigest and HTTP Digest. JPEG requests use HTTP Digest. RTSP uses Digest with interleaved TCP. HTTP and RTSP do not encrypt the payload. Restrict these services to a trusted network. No network request has permission to wake the source.
+
+A stalled encoder is terminated after ten seconds without output. The recorder retries a failed encoder twice with backoff while preserving the RTP session. Persistent failure stops the configured application. The [configuration guide](configuration.md#onvif-devices) describes the bind addresses, identity, ports and secret format.
+
+The following sections describe the production design. Worker RPC, vendor credential provisioning and additional controls remain planned.
 
 ## Ownership and dependency boundaries
 
