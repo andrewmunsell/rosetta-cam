@@ -10,6 +10,7 @@ import (
 
 	rc "rosettacam"
 	"rosettacam/config"
+	"rosettacam/virtualcam"
 )
 
 func writeConfig(t *testing.T, data string) string {
@@ -76,7 +77,7 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		"duplicate id":            version + "cameras: {yard: {type: sim}, yard: {type: sim}}",
 		"duplicate key":           good + "recorders: {r: {type: sim, cameras: [yard], allowDemand: true, allowDemand: false}}",
 		"unsupported source":      version + "cameras: {yard: {type: eufy}}",
-		"unsupported recorder":    good + "recorders: {r: {type: onvif, cameras: [yard]}}",
+		"unsupported recorder":    good + "recorders: {r: {type: unknown, cameras: [yard]}}",
 		"negative latency":        version + "cameras: {yard: {type: sim, latency: -1s}}",
 		"unmapped camera":         good + "recorders: {r: {type: sim, cameras: [missing]}}",
 		"repeated mapping":        good + "recorders: {r: {type: sim, cameras: [yard, yard]}}",
@@ -95,5 +96,49 @@ func TestLoadRejectsInvalid(t *testing.T) {
 				t.Fatalf("want invalid config error with path, got %v", err)
 			}
 		})
+	}
+}
+
+func TestONVIFBindings(t *testing.T) {
+	plan, err := config.Load("../examples/protect.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := plan.Config.Recorders["yard-device"]
+	d, ok := b.Adapter.(*virtualcam.Device)
+	if !ok || b.AllowDemand || d.DeviceURL() != "http://192.0.2.10:8080/onvif/device_service" || d.StreamURL() != "rtsp://192.0.2.10:8554/yard" || plan.Simulation.RepeatEvery != 30*time.Second {
+		t.Fatalf("invalid example binding: %v", b)
+	}
+
+	const valid = `apiVersion: rosettacam/v1
+cameras: {yard: {type: sim}, gate: {type: sim, selfWakeOnly: true}}
+recorders:
+  one:
+    type: onvif
+    cameras: [yard]
+    onvif: {advertisedHost: 192.0.2.10, username: test, passwordFile: yard.password}
+  two:
+    type: onvif
+    cameras: [gate]
+    onvif: {listenHost: 0.0.0.0, onvifPort: 8081, rtspPort: 8555, advertisedHost: 192.0.2.11, advertisedOnvifPort: 8080, advertisedRtspPort: 8554, username: test, passwordFile: gate.password}
+`
+	p, err := config.Load(writeConfig(t, valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Config.Recorders["two"].Adapter.(*virtualcam.Device).StreamURL(); got != "rtsp://192.0.2.11:8554/gate" {
+		t.Fatalf("incorrect external URL: %s", got)
+	}
+	for _, change := range [][2]string{
+		{"type: onvif", "type: sim"}, {"[yard]", "[yard, gate]"}, {"[yard]", "[]"},
+		{"[yard]", "[yard]\n    allowDemand: true"}, {"[yard]", "[yard]\n    history: 1"},
+		{"yard.password", "''"}, {"passwordFile:", "password:"}, {"192.0.2.11", "192.0.2.10"},
+		{"8081", "8554"}, {"[gate]", "[yard]"}, {"yard.password", "yard.password, video: {fps: 45}"},
+		{"onvif: {advertisedHost:", "#onvif: {advertisedHost:"},
+	} {
+		bad := strings.Replace(valid, change[0], change[1], 1)
+		if _, err := config.Load(writeConfig(t, bad)); !errors.Is(err, rc.ErrInvalid) {
+			t.Errorf("accepted invalid ONVIF change %v: %v", change, err)
+		}
 	}
 }

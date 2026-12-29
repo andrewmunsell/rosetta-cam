@@ -17,6 +17,7 @@ import (
 	rc "rosettacam"
 	"rosettacam/testkit/capture"
 	"rosettacam/testkit/sim"
+	"rosettacam/virtualcam"
 )
 
 const Version = "rosettacam/v1"
@@ -45,15 +46,16 @@ type camera struct {
 }
 
 type recorder struct {
-	Type        string   `yaml:"type"`
-	Cameras     []string `yaml:"cameras"`
-	AllowDemand bool     `yaml:"allowDemand"`
-	History     int      `yaml:"history"`
-	Directory   string   `yaml:"directory"`
+	Type        string             `yaml:"type"`
+	Cameras     []string           `yaml:"cameras"`
+	AllowDemand bool               `yaml:"allowDemand"`
+	History     int                `yaml:"history"`
+	Directory   string             `yaml:"directory"`
+	ONVIF       *virtualcam.Config `yaml:"onvif"`
 }
 
 // Load checks one YAML document, including all references and policy values.
-// It starts no workers and creates no files. Relative capture paths are
+// It starts no workers and creates no files. Capture and password paths are
 // resolved against the configuration file's directory.
 func Load(path string) (*Plan, error) {
 	f, err := os.Open(path)
@@ -105,9 +107,35 @@ func (d document) build(base string) (*Plan, error) {
 		})}
 	}
 	dirs := make(map[string]string)
+	devices := make(map[string]*virtualcam.Device)
 	for id, r := range d.Recorders {
 		binding := rc.Recorder{Cameras: r.Cameras, AllowDemand: r.AllowDemand}
+		if r.Type != "onvif" && r.ONVIF != nil {
+			return nil, fmt.Errorf("recorders.%s: onvif settings require type onvif", id)
+		}
 		switch r.Type {
+		case "onvif":
+			if r.ONVIF == nil || len(r.Cameras) != 1 {
+				return nil, fmt.Errorf("recorders.%s: onvif requires one camera and an onvif section", id)
+			}
+			if r.AllowDemand || r.History != 0 || r.Directory != "" {
+				return nil, fmt.Errorf("recorders.%s: onvif cannot use allowDemand, history or directory", id)
+			}
+			opts := *r.ONVIF
+			if strings.TrimSpace(opts.PasswordFile) != "" && !filepath.IsAbs(opts.PasswordFile) {
+				opts.PasswordFile = filepath.Join(base, opts.PasswordFile)
+			}
+			device, err := virtualcam.New(r.Cameras[0], opts)
+			if err != nil {
+				return nil, fmt.Errorf("recorders.%s.onvif: %w", id, err)
+			}
+			for prev, other := range devices {
+				if device.Conflicts(other) {
+					return nil, fmt.Errorf("recorders.%s.onvif: duplicate identity or overlapping TCP endpoints with %q", id, prev)
+				}
+			}
+			devices[id] = device
+			binding.Adapter = device
 		case "sim":
 			if r.Directory != "" {
 				return nil, fmt.Errorf("recorders.%s: directory is only valid for capture", id)
@@ -136,7 +164,7 @@ func (d document) build(base string) (*Plan, error) {
 			dirs[dir] = id
 			binding.Adapter = CaptureDir(dir)
 		default:
-			return nil, fmt.Errorf("recorders.%s.type: expected sim or capture, got %q", id, r.Type)
+			return nil, fmt.Errorf("recorders.%s.type: expected sim, capture or onvif, got %q", id, r.Type)
 		}
 		cfg.Recorders[id] = binding
 	}

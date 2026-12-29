@@ -143,11 +143,15 @@ func (s Simulation) Play(ctx context.Context, cfg rc.Config) error {
 		}
 	}
 	for _, r := range cfg.Recorders {
-		if recorder, ok := r.Adapter.(*sim.Recorder); ok {
+		if recorder, ok := r.Adapter.(interface{ Ready() <-chan struct{} }); ok {
+			ready := recorder.Ready()
+			if ready == nil {
+				continue
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-recorder.Ready():
+			case <-ready:
 			}
 		}
 	}

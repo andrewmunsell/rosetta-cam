@@ -132,3 +132,29 @@ func TestConfigUntilStopped(t *testing.T) {
 		}
 	})
 }
+
+func TestONVIFStartupFailure(t *testing.T) {
+	dir := useConfig(t, `apiVersion: rosettacam/v1
+cameras: {yard: {type: sim}}
+recorders:
+  yard-device:
+    type: onvif
+    cameras: [yard]
+    onvif: {advertisedHost: 127.0.0.1, username: test, passwordFile: camera.password}
+`)
+	if err := run(t.Context(), []string{"validate"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	if err := run(ctx, []string{"run"}, &out); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), filepath.Join(dir, "camera.password")) || ctx.Err() != nil {
+		t.Fatalf("missing relative secret should stop service promptly: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "camera.password"), []byte("bad-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(ctx, nil, &out); err == nil || strings.Contains(err.Error(), "bad-secret") || strings.Contains(out.String(), "bad-secret") || !strings.Contains(err.Error(), "yard-device") {
+		t.Fatal("invalid secret was accepted or exposed")
+	}
+}

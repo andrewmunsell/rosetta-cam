@@ -50,10 +50,11 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 `recorders` is an optional map. Each entry requires a type and a nonempty `cameras` list of distinct configured camera IDs.
 
-- **sim** keeps the latest frame per camera. Set `history` to retain more updates per camera. The CLI prints state changes. Viewer commands require `allowDemand: true` and only work on mapped cameras. A recorder is passive by default.
+- **sim** keeps the latest frame per camera. Set `history` to retain more updates per camera. The CLI prints state changes. Scheduled viewer events require `allowDemand: true` and only work on mapped cameras. A recorder is passive by default.
+- **onvif** exposes exactly one camera over HTTP and RTSP. The binding is always passive and rejects `allowDemand: true`, `history` and `directory`. See the [continuous example](../examples/protect.yaml).
 - **capture** saves MJPEG and JSONL for its mapped cameras. Supply a unique `directory`, either absolute or relative to the YAML file. The recorder creates missing directories and refuses to overwrite existing recordings. It has no viewer permissions or in-memory history settings.
 
-For example, add this entry inside `recorders` in the minimal example.
+To capture the minimal example, add this entry inside `recorders`.
 
 ```yaml
   archive:
@@ -63,6 +64,29 @@ For example, add this entry inside `recorders` in the minimal example.
 ```
 
 For an additional capture of **all** cameras, use `run -out NEW_DIRECTORY`. This flag uses the working directory for relative paths and reserves the recorder ID `cli-capture`. Both capture modes require a positive `simulation.duration` to bound disk use.
+
+### ONVIF devices
+
+Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual camera, with all bindings in the same YAML file and container. Configure the address that the NVR can reach explicitly. The proxy uses that address in service, snapshot, subscription and stream URLs.
+
+| Field under `onvif` | Default | Meaning |
+| --- | --- | --- |
+| `advertisedHost` | Required | Reachable IPv4 address, usually the host LAN address when using Docker port publishing. |
+| `listenHost` | `127.0.0.1` | Local IPv4 address. Set `0.0.0.0` inside a container with published ports. |
+| `onvifPort`, `rtspPort` | 8080, 8554 | Two distinct TCP listeners. |
+| `advertisedOnvifPort`, `advertisedRtspPort` | Listener ports | Override to match the externally published ports when using NAT. |
+| `username` | Required | A valid ID used for both ONVIF and RTSP. |
+| `passwordFile` | Required | Absolute or relative to the YAML directory. Supply a separate secret file with one password, 12–256 printable ASCII characters without whitespace. A trailing newline is allowed. |
+| `name` | Camera ID | Display name, up to 96 bytes. |
+| `identity` | Camera ID | Stable unique ID used for the serial number, UUID and virtual MAC address. Preserve across restarts. |
+| `discoveryInterface` | Disabled | Interface name visible to this process for IPv4 WS-Discovery probes on UDP 3702. Enable only where multicast reaches the NVR. |
+| `video.width`, `video.height` | 1280, 720 | Even dimensions, 16–3840 by 16–2160. The encoder preserves aspect ratio and pads the frame. |
+| `video.fps` | 10 | Fixed output rate from 1 to 30 fps. |
+| `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
+
+Validation checks the settings and rejects duplicate identities and overlapping endpoints. Startup reads each secret, binds the ports and starts FFmpeg with libx264. Rotate credentials by replacing the mounted file and restarting. The first video keyframe must be ready on every device before the scheduled events begin. If startup fails, the configured run exits with a recorder error.
+
+HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a dedicated password per camera. A snapshot, a profile lookup and an RTSP reader all leave the simulated camera asleep until the scenario triggers it.
 
 ## Global policy
 
@@ -94,11 +118,15 @@ With no `simulation.duration` or a duration of `0s`, Rosetta Cam stays up until 
 | `start`, `renew` | `recorder`, `session`, `ttl` | Request a timed view or extend it. Use a positive TTL no longer than `maxLive`. |
 | `end` | `recorder`, `session` | Release that view. |
 
-Use a fresh session ID for each view within a camera and recorder pair. A simulated viewer command is an explicit test input. [Native NVR live-view wake remains unsupported](support-matrix.md).
+Use a fresh session ID for each view within a camera and recorder pair. A simulated viewer event is an explicit test input. [Native NVR live-view wake remains unsupported](support-matrix.md).
+
+### Repeating a camera scenario
+
+For adoption and soak tests, set `simulation.repeatEvery` to a period such as `30s` and omit `duration`. The schedule repeats until shutdown. Each event must occur before the end of the period. Include both active and clear edges since camera state persists across cycles. Use camera events only. Viewer sessions have single-use IDs and belong in finite tests. The same capture limits apply to a repeating run.
 
 ## Containers
 
-Mount the file read-only and set the environment variable to its **container path**.
+Mount the file read-only and set the environment variable to its **container path**. The offline example below disables networking. For ONVIF, publish the two TCP ports, mount the password file and use [the networked example](../examples/protect.yaml).
 
 ```sh
 docker build -t rosetta-cam:sim-local .
@@ -109,7 +137,3 @@ docker run --rm --read-only --network=none --cap-drop=ALL \
 ```
 
 For recording, mount a separate writable output directory and use an absolute path there. In Kubernetes, mount a ConfigMap containing the YAML and point the same environment variable at its file. Use a Job for a finite simulation so it does not restart indefinitely.
-
-### Repeating a camera scenario
-
-For adoption and soak tests, set `simulation.repeatEvery` to a period such as `30s` and omit `duration`. The schedule repeats until shutdown. Each event must occur before the end of the period. Include both active and clear edges since camera state persists across cycles. Use camera events only. Viewer sessions have single-use IDs and belong in finite tests. The same capture limits apply to a repeating run.

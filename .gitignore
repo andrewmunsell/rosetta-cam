@@ -2,3 +2,4 @@
 /rosetta
 /coverage.out
 /recordings/
+*.password

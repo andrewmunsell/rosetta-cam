@@ -14,16 +14,24 @@ import (
 	rc "rosettacam"
 	"rosettacam/config"
 	"rosettacam/testkit/sim"
+	"rosettacam/virtualcam"
 )
 
-// Fail a recording run promptly if the destination cannot be written. The
-// proxy returns the original error with the recorder's ID on Close.
-type recording struct {
+// Stop the scenario on startup or runtime failure, including while waiting
+// for the first keyframe. Close returns the error with the recorder's ID.
+type service struct {
 	rc.RecorderAdapter
 	stop context.CancelFunc
 }
 
-func (r recording) Run(ctx context.Context, port rc.RecorderPort) error {
+func (r service) Ready() <-chan struct{} {
+	if adapter, ok := r.RecorderAdapter.(interface{ Ready() <-chan struct{} }); ok {
+		return adapter.Ready()
+	}
+	return nil
+}
+
+func (r service) Run(ctx context.Context, port rc.RecorderPort) error {
 	err := r.RecorderAdapter.Run(ctx, port)
 	if err != nil {
 		r.stop()
@@ -68,7 +76,12 @@ func runPlan(ctx context.Context, out io.Writer, plan *config.Plan, dir string) 
 	for id, binding := range cfg.Recorders {
 		rec, ok := binding.Adapter.(*sim.Recorder)
 		if !ok {
-			binding.Adapter = recording{binding.Adapter, cancel}
+			if device, ok := binding.Adapter.(*virtualcam.Device); ok {
+				output.Lock()
+				fmt.Fprintf(out, "%s configured for %s and %s\n", id, device.DeviceURL(), device.StreamURL())
+				output.Unlock()
+			}
+			binding.Adapter = service{binding.Adapter, cancel}
 			cfg.Recorders[id] = binding
 			continue
 		}
