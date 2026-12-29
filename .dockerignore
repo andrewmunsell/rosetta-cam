@@ -1,14 +1,13 @@
 **
 !go.mod
 !go.sum
-!config/
 !config/**/*.go
 !examples/rosetta.yaml
+!examples/protect.yaml
 !LICENSE
 !*.go
-!cmd/
 !cmd/**/*.go
-!internal/
 !internal/**/*.go
-!testkit/
+!integration/**/*.go
 !testkit/**/*.go
+!virtualcam/**/*.go
