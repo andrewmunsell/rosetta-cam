@@ -109,3 +109,7 @@ docker run --rm --read-only --network=none --cap-drop=ALL \
 ```
 
 For recording, mount a separate writable output directory and use an absolute path there. In Kubernetes, mount a ConfigMap containing the YAML and point the same environment variable at its file. Use a Job for a finite simulation so it does not restart indefinitely.
+
+### Repeating a camera scenario
+
+For adoption and soak tests, set `simulation.repeatEvery` to a period such as `30s` and omit `duration`. The schedule repeats until shutdown. Each event must occur before the end of the period. Include both active and clear edges since camera state persists across cycles. Use camera events only. Viewer sessions have single-use IDs and belong in finite tests. The same capture limits apply to a repeating run.

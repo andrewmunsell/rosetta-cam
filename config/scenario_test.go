@@ -183,3 +183,35 @@ func TestScenarioFaults(t *testing.T) {
 		}
 	})
 }
+
+func TestRepeatingCameraSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := scenarioConfig()
+		cfg.Policy.MotionHold = 300 * time.Millisecond
+		p, err := rc.Open(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		on := true
+		s := Simulation{RepeatEvery: time.Second, Events: []Event{{Camera: "yard", Action: "motion", Active: &on}}}
+		ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+		defer cancel()
+		if err := s.Play(ctx, cfg); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		if got := cfg.Cameras["yard"].Adapter.(*sim.Camera).Stats(); got.Wakes != 3 || got.Active {
+			t.Fatal(got)
+		}
+	})
+	for _, s := range []Simulation{
+		{RepeatEvery: time.Second},
+		{RepeatEvery: time.Second, Duration: time.Second, Events: []Event{{Action: "drop", Camera: "yard"}}},
+		{RepeatEvery: time.Second, Events: []Event{{At: time.Second, Action: "drop", Camera: "yard"}}},
+		{RepeatEvery: time.Second, Events: []Event{{Action: "start", Camera: "yard", Recorder: "viewer", Session: "x", TTL: time.Second}}},
+	} {
+		if err := s.validate(scenarioConfig()); !errors.Is(err, rc.ErrInvalid) {
+			t.Fatal("accepted invalid loop", s)
+		}
+	}
+}

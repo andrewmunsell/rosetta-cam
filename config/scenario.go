@@ -13,8 +13,9 @@ import (
 // Simulation schedules events relative to the instant the simulators are ready.
 // With zero Duration the proxy keeps running until its context is canceled.
 type Simulation struct {
-	Duration time.Duration `yaml:"duration"`
-	Events   []Event       `yaml:"events"`
+	Duration    time.Duration `yaml:"duration"`
+	RepeatEvery time.Duration `yaml:"repeatEvery"`
+	Events      []Event       `yaml:"events"`
 }
 
 // Event changes a simulated camera or requests video through a recorder.
@@ -35,9 +36,15 @@ func (s Simulation) validate(cfg rc.Config) error {
 	if s.Duration < 0 {
 		return fmt.Errorf("%w: simulation.duration must be nonnegative", rc.ErrInvalid)
 	}
+	if s.RepeatEvery != 0 && (s.RepeatEvery < time.Millisecond || s.Duration != 0 || len(s.Events) == 0) {
+		return fmt.Errorf("%w: simulation.repeatEvery needs a period of at least 1ms, nonempty events and no duration", rc.ErrInvalid)
+	}
 	views := make(map[viewID]viewWindow)
 	var previous time.Duration
 	for i, e := range s.Events {
+		if s.RepeatEvery > 0 && (e.At >= s.RepeatEvery || e.Recorder != "") {
+			return fmt.Errorf("%w: simulation.events[%d] must be a camera event before repeatEvery", rc.ErrInvalid, i)
+		}
 		if e.At < previous || s.Duration > 0 && e.At >= s.Duration {
 			return fmt.Errorf("%w: simulation.events[%d].at must be nonnegative, ordered and before the simulation ends", rc.ErrInvalid, i)
 		}
@@ -154,13 +161,23 @@ func (s Simulation) Play(ctx context.Context, cfg rc.Config) error {
 		}
 		return ctx.Err()
 	}
-	for i, e := range s.Events {
-		if err := wait(e.At); err != nil {
+	for {
+		for i, e := range s.Events {
+			if err := wait(e.At); err != nil {
+				return err
+			}
+			if err := e.apply(cfg); err != nil {
+				return fmt.Errorf("simulation.events[%d] %s on %s: %w", i, e.Action, e.Camera, err)
+			}
+		}
+		if s.RepeatEvery == 0 {
+			break
+		}
+		if err := wait(s.RepeatEvery); err != nil {
 			return err
 		}
-		if err := e.apply(cfg); err != nil {
-			return fmt.Errorf("simulation.events[%d] %s on %s: %w", i, e.Action, e.Camera, err)
-		}
+		// Resume from the current time after suspension instead of replaying missed cycles.
+		start = time.Now()
 	}
 	if s.Duration == 0 {
 		<-ctx.Done()
