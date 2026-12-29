@@ -31,15 +31,15 @@ type Recorder struct {
 // Policy uses defaults for zero fields. Timeouts and expiry are evaluated at
 // least once per frame interval. MotionHold and AlarmTimeout are independent.
 type Policy struct {
-	Interval          time.Duration
-	MotionHold        time.Duration
-	AlarmTimeout      time.Duration
-	MaxLive           time.Duration
-	Cooldown          time.Duration
-	FirstFrameTimeout time.Duration
-	StallTimeout      time.Duration
-	RetryDelay        time.Duration
-	EventMaxAge       time.Duration
+	Interval          time.Duration `yaml:"interval"`
+	MotionHold        time.Duration `yaml:"motionHold"`
+	AlarmTimeout      time.Duration `yaml:"alarmTimeout"`
+	MaxLive           time.Duration `yaml:"maxLive"`
+	Cooldown          time.Duration `yaml:"cooldown"`
+	FirstFrameTimeout time.Duration `yaml:"firstFrameTimeout"`
+	StallTimeout      time.Duration `yaml:"stallTimeout"`
+	RetryDelay        time.Duration `yaml:"retryDelay"`
+	EventMaxAge       time.Duration `yaml:"eventMaxAge"`
 }
 
 func DefaultPolicy() Policy {

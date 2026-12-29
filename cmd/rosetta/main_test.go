@@ -18,6 +18,7 @@ import (
 )
 
 func TestSimulate(t *testing.T) {
+	withoutConfig(t)
 	dir := filepath.Join(t.TempDir(), "recordings")
 	synctest.Test(t, func(t *testing.T) {
 		var output bytes.Buffer
@@ -65,6 +66,7 @@ func TestSimulate(t *testing.T) {
 }
 
 func TestSimulationCanceled(t *testing.T) {
+	withoutConfig(t)
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
@@ -75,6 +77,7 @@ func TestSimulationCanceled(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
+	withoutConfig(t)
 	for _, args := range [][]string{nil, {"serve"}, {"simulate", "unexpected"}, {"simulate", "-out"}, {"simulate", "-out", t.TempDir()}} {
 		if err := run(t.Context(), args, io.Discard); err == nil {
 			t.Errorf("accepted %q", args)
@@ -85,5 +88,13 @@ func TestUsage(t *testing.T) {
 		if err := run(t.Context(), args, &output); err != nil || !strings.Contains(output.String(), "usage:") {
 			t.Errorf("help %q: %s %v", args, &output, err)
 		}
+	}
+}
+
+func withoutConfig(t *testing.T) {
+	t.Helper()
+	t.Setenv(configEnv, "")
+	if err := os.Unsetenv(configEnv); err != nil {
+		t.Fatal(err)
 	}
 }

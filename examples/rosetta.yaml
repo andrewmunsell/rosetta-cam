@@ -1,0 +1,36 @@
+apiVersion: rosettacam/v1
+
+policy:
+  interval: 100ms
+  motionHold: 1s
+  maxLive: 30s
+
+cameras:
+  yard:
+    type: sim
+    latency: 150ms
+    group: home
+  gate:
+    type: sim
+    group: home
+    selfWakeOnly: true
+    latency: 200ms
+
+recorders:
+  nvr:
+    type: sim
+    cameras: [yard, gate]
+    history: 10
+  viewer:
+    type: sim
+    cameras: [yard]
+    allowDemand: true
+
+simulation:
+  duration: 5s
+  events:
+    - {at: 250ms, camera: yard, action: motion, active: true}
+    - {at: 750ms, camera: yard, action: motion, active: false}
+    - {at: 2s, camera: gate, action: available, active: true}
+    - {at: 3s, camera: gate, action: available, active: false}
+    - {at: 3500ms, camera: yard, action: start, recorder: viewer, session: porch, ttl: 1s}

@@ -1,5 +1,9 @@
 **
 !go.mod
+!go.sum
+!config/
+!config/**/*.go
+!examples/rosetta.yaml
 !LICENSE
 !*.go
 !cmd/

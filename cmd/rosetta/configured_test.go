@@ -1,0 +1,134 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func useConfig(t *testing.T, data string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "example file.yaml")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(configEnv, path)
+	return dir
+}
+
+func TestConfigSelection(t *testing.T) {
+	withoutConfig(t)
+	for _, cmd := range []string{"run", "validate"} {
+		if err := run(t.Context(), []string{cmd}, io.Discard); err == nil || !strings.Contains(err.Error(), configEnv) {
+			t.Fatalf("expected missing config error, got %v", err)
+		}
+	}
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "missing.yaml")} {
+		t.Setenv(configEnv, path)
+		for _, args := range [][]string{nil, {"simulate"}, {"validate"}, {"run"}} {
+			if err := run(t.Context(), args, io.Discard); err == nil || !strings.Contains(err.Error(), configEnv) {
+				t.Fatalf("bad path %q ignored for %v: %v", path, args, err)
+			}
+		}
+	}
+}
+
+func TestExampleConfig(t *testing.T) {
+	t.Setenv(configEnv, "../../examples/rosetta.yaml")
+	synctest.Test(t, func(t *testing.T) {
+		var out bytes.Buffer
+		if err := run(t.Context(), []string{"simulate"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		log := out.String()
+		for _, part := range []string{"nvr/yard  live motion=true", "viewer/yard  live motion=false", "nvr/gate  live", "yard: wakes=2 attaches=0", "gate: wakes=0 attaches=1"} {
+			if !strings.Contains(log, part) {
+				t.Fatalf("missing %q in %s", part, log)
+			}
+		}
+		if strings.Contains(log, "viewer/gate") {
+			t.Fatal("unmapped camera in viewer output")
+		}
+	})
+}
+
+func TestValidatedFileAndCapture(t *testing.T) {
+	dir := useConfig(t, `apiVersion: rosettacam/v1
+cameras:
+  patio: {type: sim, latency: 100ms}
+  entry: {type: sim}
+recorders:
+  archive:
+    type: capture
+    cameras: [patio]
+    directory: clips
+simulation:
+  duration: 1s
+  events:
+    - {at: 250ms, camera: patio, action: motion, active: true}
+`)
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"validate"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "clips")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("validation wrote files")
+	}
+	if err := run(t.Context(), []string{"run", "-out", filepath.Join(dir, "clips")}, io.Discard); err == nil || !strings.Contains(err.Error(), "archive.directory") {
+		t.Fatalf("duplicate capture directory: %v", err)
+	}
+	extra := filepath.Join(dir, "extra")
+	synctest.Test(t, func(t *testing.T) {
+		if err := run(t.Context(), []string{"run", "-out", extra}, &out); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, path := range []string{"clips/patio.jsonl", "extra/patio.jsonl", "extra/entry.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte(`"state":"sleeping"`)) || bytes.Contains(data, []byte(`"state":"live"`)) != strings.Contains(path, "patio") {
+			t.Fatalf("%s wrong content: %s", path, data)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "clips", "entry.mjpeg")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("recorded unmapped source")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		if err := run(t.Context(), nil, io.Discard); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("expected refusal to overwrite capture, got %v", err)
+		}
+		if time.Since(start) >= time.Second {
+			t.Fatal("failed capture did not stop playback")
+		}
+	})
+}
+
+func TestConfigUntilStopped(t *testing.T) {
+	dir := useConfig(t, "apiVersion: rosettacam/v1\ncameras: {door: {type: sim}}")
+	if err := run(t.Context(), []string{"run", "-out", filepath.Join(dir, "extra")}, io.Discard); err == nil {
+		t.Fatal("accepted unlimited disk recording")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		time.AfterFunc(time.Second, cancel)
+		var out bytes.Buffer
+		if err := run(ctx, nil, &out); err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(start) != time.Second || !strings.Contains(out.String(), "door: wakes=0") {
+			t.Fatal(out.String())
+		}
+	})
+}

@@ -40,7 +40,7 @@ Use `docker exec rc rosetta wake yard --for 60s` for an explicit wake on a capab
 
 ## Configuration
 
-Use one strict YAML schema with generated JSON Schema and offline validation. An adapter type resolves to a bundled worker. Keep per-instance credentials and vendor identifiers out of this routing file. The following excerpt omits generated identities and TLS settings.
+The [current simulator configuration](configuration.md) supports YAML and offline validation. The following production design adds a generated JSON Schema and vendor-specific fields. An adapter type resolves to a bundled worker. Keep per-instance credentials and vendor identifiers out of this routing file. The following excerpt omits generated identities and TLS settings.
 
 ```yaml
 apiVersion: rosettacam/v1

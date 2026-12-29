@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	rc "rosettacam"
+	"rosettacam/config"
+	"rosettacam/testkit/sim"
+)
+
+// Fail a recording run promptly if the destination cannot be written. The
+// proxy returns the original error with the recorder's ID on Close.
+type recording struct {
+	rc.RecorderAdapter
+	stop context.CancelFunc
+}
+
+func (r recording) Run(ctx context.Context, port rc.RecorderPort) error {
+	err := r.RecorderAdapter.Run(ctx, port)
+	if err != nil {
+		r.stop()
+	}
+	return err
+}
+
+// Unlike the built-in demonstration, configured runs have no fixed camera
+// names or expected wake counts. Report observations from each simulator.
+func runPlan(ctx context.Context, out io.Writer, plan *config.Plan, dir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cfg := plan.Config
+	ids := slices.Sorted(maps.Keys(cfg.Cameras))
+	if dir != "" {
+		if plan.Simulation.Duration <= 0 {
+			return errors.New("-out requires a positive simulation.duration")
+		}
+		if _, exists := cfg.Recorders["cli-capture"]; exists {
+			return errors.New("-out needs the recorder name cli-capture")
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		for id, r := range cfg.Recorders {
+			if dest, ok := r.Adapter.(config.CaptureDir); ok && string(dest) == abs {
+				return fmt.Errorf("-out is also used by recorders.%s.directory", id)
+			}
+		}
+		if err := addCapture(cfg, "cli-capture", dir, ids); err != nil {
+			return err
+		}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	start := time.Now()
+	var workers sync.WaitGroup
+	var output sync.Mutex
+	for id, binding := range cfg.Recorders {
+		rec, ok := binding.Adapter.(*sim.Recorder)
+		if !ok {
+			binding.Adapter = recording{binding.Adapter, cancel}
+			cfg.Recorders[id] = binding
+			continue
+		}
+		updates := rec.Observations()
+		workers.Go(func() {
+			last := make(map[string]rc.Update)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case u := <-updates:
+					prev := last[u.Camera]
+					if prev.State == u.State && prev.Motion == u.Motion && prev.Fault == u.Fault {
+						continue
+					}
+					last[u.Camera] = u
+					output.Lock()
+					fmt.Fprintf(out, "%5.2fs  %s/%s  %s motion=%t", u.At.Sub(start).Seconds(), id, u.Camera, u.State, u.Motion)
+					if u.Fault != "" {
+						fmt.Fprintf(out, " fault=%s", u.Fault)
+					}
+					fmt.Fprintln(out)
+					output.Unlock()
+				}
+			}
+		})
+	}
+	proxy, err := rc.Open(ctx, cfg)
+	if err == nil {
+		err = plan.Simulation.Play(ctx, cfg)
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			err = nil
+		}
+		err = errors.Join(err, proxy.Close())
+	}
+	cancel()
+	workers.Wait()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		c, ok := cfg.Cameras[id].Adapter.(*sim.Camera)
+		if !ok {
+			continue
+		}
+		s := c.Stats()
+		fmt.Fprintf(out, "%s: wakes=%d attaches=%d frames=%d\n", id, s.Wakes, s.Attaches, s.Frames)
+	}
+	return nil
+}

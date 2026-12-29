@@ -30,14 +30,9 @@ func simulate(ctx context.Context, out io.Writer, dir string) error {
 		Policy: rc.Policy{MotionHold: 2 * time.Second},
 	}
 	if dir != "" {
-		if err := os.Mkdir(dir, 0700); err != nil {
-			return fmt.Errorf("create new recording directory: %w", err)
-		}
-		rec, err := capture.New(dir)
-		if err != nil {
+		if err := addCapture(cfg, "capture", dir, cameras); err != nil {
 			return err
 		}
-		cfg.Recorders["capture"] = rc.Recorder{Adapter: rec, Cameras: cameras}
 	}
 
 	log := timeline{start: time.Now(), out: out, updates: passive.Observations(), last: make(map[string]rc.Update)}
@@ -170,5 +165,17 @@ func (l *timeline) scenario(ctx context.Context, yard, gate *sim.Camera, passive
 			return err
 		}
 	}
+	return nil
+}
+
+func addCapture(cfg rc.Config, id, dir string, cameras []string) error {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return fmt.Errorf("create new recording directory: %w", err)
+	}
+	rec, err := capture.New(dir)
+	if err != nil {
+		return err
+	}
+	cfg.Recorders[id] = rc.Recorder{Adapter: rec, Cameras: cameras}
 	return nil
 }

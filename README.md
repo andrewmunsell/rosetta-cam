@@ -4,11 +4,11 @@
 
 Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A recorder sees a static sleeping image, a waking image, then live frames. Motion alarms can arrive before video. A recorder can stay connected through a camera outage and recovery.
 
-This milestone includes the Go proxy, both adapter interfaces, simulated cameras and recorders, and a recording CLI. It runs offline with only the Go standard library. It has **no ONVIF or RTSP listener, Eufy integration or real NVR live-view trigger yet**. The [support matrix](docs/support-matrix.md) separates simulator behavior from hardware compatibility.
+This milestone includes the Go proxy, both adapter interfaces, simulated cameras and recorders, and a recording CLI. It runs offline. The core uses the Go standard library. The CLI configuration package uses [go-yaml](https://github.com/yaml/go-yaml). It has **no ONVIF or RTSP listener, Eufy integration or real NVR live-view trigger yet**. The [support matrix](docs/support-matrix.md) separates simulator behavior from hardware compatibility.
 
 ## Try it
 
-From this checkout, run the self-checking scenario.
+With `ROSETTA_CAM_CONFIG` unset, run the built-in self-check from this checkout.
 
 ```sh
 go run ./cmd/rosetta simulate
@@ -22,6 +22,18 @@ The scenario takes about six seconds. It prints transitions and exits nonzero if
 | Gate | Remote wake is rejected. The camera announces its own stream and the proxy attaches without sending a wake command. |
 
 A successful run ends with `PASS  yard 3 remote wakes, gate 1 passive attachment and 0 remote wakes`. Yard's third wake restores the interrupted viewer session. Viewer messages are synthetic, with explicit permission in the scenario.
+
+## Configure with YAML
+
+Point `ROSETTA_CAM_CONFIG` at a [YAML file](examples/rosetta.yaml). The example runs two cameras and two recorder roles for five seconds.
+
+```sh
+export ROSETTA_CAM_CONFIG="$PWD/examples/rosetta.yaml"
+go run ./cmd/rosetta validate
+go run ./cmd/rosetta run
+```
+
+When the variable is set, `simulate` also uses the file. To restore the built-in demo, run `unset ROSETTA_CAM_CONFIG`. See the [configuration guide](docs/configuration.md) for the policy, event schedule, recorder permissions and Docker mount.
 
 ## Run in one container
 
