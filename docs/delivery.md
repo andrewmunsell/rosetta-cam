@@ -1,8 +1,8 @@
 # Deployment and delivery
 
-[Proposal](../README.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
+[Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
 
-All commands, paths and tags illustrate the planned interface. No artifacts have been published.
+These commands and tags describe the planned production interface. No artifacts have been published. To build and run the current single-container simulator, use the [quick start](../README.md#run-in-one-container).
 
 ## One container for every platform combination
 

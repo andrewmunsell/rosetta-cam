@@ -1,8 +1,8 @@
 # NVR × camera platform support
 
-[Proposal](../README.md) · [How to deploy](delivery.md) · [Recorder trigger evidence](architecture.md#recorder-trigger-evidence)
+[Quick start](../README.md) · [Proposal](proposal.md) · [How to deploy](delivery.md) · [Recorder trigger evidence](architecture.md#recorder-trigger-evidence)
 
-**Status for the proposed first release.** Rosetta Cam is in design. No pairing has passed hardware tests. All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
+**Status for the proposed first release.** The simulator MVP is available. No physical camera and recorder pairing has passed hardware tests. All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
 
 ## Does opening the NVR app wake the camera?
 
@@ -32,6 +32,19 @@ Read across one pairing. Motion video means the picture switches to live footage
 - **Untested** means compatibility has not been established. Do not rely on it.
 
 Unlisted NVRs have no verified compatibility. Other camera platforms are unsupported until their adapters ship. A self-wake-only device must show **Unsupported** for both manual and NVR-triggered wake even when motion video works.
+
+## Simulator coverage
+
+These are hardware-free contract tests. They do not qualify any physical platform above.
+
+| Simulated recorder | Simulated source | Passive snapshots | Live video trigger | Explicit viewer request |
+| --- | --- | --- | --- | --- |
+| Passive | Remote wake | No wake | Motion | Denied |
+| Passive | Self-wake only | No wake | Source announces availability | Denied |
+| Demand enabled | Remote wake | No wake | Motion or authorized session | Bounded by lease |
+| Demand enabled | Self-wake only | No wake | Source announces availability | Unsupported |
+
+Run `go run ./cmd/rosetta simulate` to exercise both recorder roles and source types. [Core tests](../proxy_test.go) and [failure tests](../reliability_test.go) cover edge cases such as contention, deadlines and replay.
 
 ## Updating the matrix
 

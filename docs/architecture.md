@@ -1,6 +1,8 @@
 # Architecture and security
 
-[Proposal](../README.md) · [Support matrix](support-matrix.md) · [Deployment and delivery](delivery.md)
+[Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Deployment and delivery](delivery.md)
+
+The sections below specify the production design. The [working simulator](../README.md) implements the interfaces in Go, in process, with JPEG frames. Worker RPC, external protocols and credential provisioning remain planned.
 
 ## Ownership and dependency boundaries
 

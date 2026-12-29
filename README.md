@@ -1,76 +1,71 @@
 # Rosetta Cam
 
-**Proposal · MIT-licensed open source · Two independent adapter interfaces**
+**Hardware-free simulator MVP · Go 1.25+ · [MIT](LICENSE)**
 
-Rosetta Cam will let an NVR treat a sleeping battery or solar camera like an always-connected ONVIF camera. The proxy will serve a static **Camera sleeping** image, attach to a self-waking source or request live video from a wake-capable source on motion or explicit demand, and return to the image when the wake period ends. The NVR keeps the same RTSP session throughout.
+Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A recorder sees a static sleeping image, a waking image, then live frames. Motion alarms can arrive before video. A recorder can stay connected through a camera outage and recovery.
 
-This repository currently contains the design and delivery plan. The package names, commands and release versions below are proposals.
+This milestone includes the Go proxy, both adapter interfaces, simulated cameras and recorders, and a recording CLI. It runs offline with only the Go standard library. It has **no ONVIF or RTSP listener, Eufy integration or real NVR live-view trigger yet**. The [support matrix](docs/support-matrix.md) separates simulator behavior from hardware compatibility.
 
-[NVR × camera support matrix](docs/support-matrix.md) · [Architecture and security](docs/architecture.md) · [Deployment, releases and milestones](docs/delivery.md)
+## Try it
 
-## What a user should experience
+From this checkout, run the self-checking scenario.
 
-1. Start one Rosetta Cam container and enable the adapters you use. Pair a camera account or local hub, select cameras and give each a local name.
-2. Add each virtual camera to an NVR using its advertised address and a generated local credential. The NVR never receives the Eufy login.
-3. Leave the recorder connected all day. Routine recording, snapshots, discovery and health checks do not request a livestream.
-4. When the vendor reports motion, the NVR gets an ONVIF alarm immediately. The video changes from **Camera sleeping** to **Waking camera** to live footage as soon as a frame decodes. If the camera cannot deliver, the stream says **Unavailable**.
-5. For a camera that supports remote wake, run `rosetta wake yard --for 60s` to request live video for the existing recorder stream. A self-wake-only camera returns `unsupported` and stays asleep.
-
-**NVR live-view wake is unsupported in v1**, including UniFi Protect. See the [feature table by NVR and camera platform](docs/support-matrix.md) for the distinction between automatic wake, motion video and timed manual wake.
-
-## One container for every combination
-
-Choose the CPU or Intel image once. It includes the proxy, media tools and all supported camera and recorder adapters. Add an account, brand or recorder through configuration. Pair it in the running container. Docker runs one container, Compose defines one service and Helm deploys one application container in one Pod. No separate adapter deployment, broker or media server is required.
-
-The tradeoff is a larger image download. The supervisor starts only configured workers. A deployment without Eufy keeps its SDK unloaded. The Go library remains independent of vendor runtimes.
-
-## Recommended design
-
-**Write one adapter per protocol, never one per camera–NVR combination.** Camera adapters translate native commands, events and media. Recorder adapters translate client requests and handle event delivery. The core routes both through a stable virtual camera ID, checks permissions and battery policy, and shares one live source across clients.
-
-```mermaid
-flowchart LR
-    C["Eufy camera or hub"] <--> A["Eufy camera adapter"]
-    D["Other camera or hub"] <--> B["Other camera adapter"]
-    A <-->|Events, media, commands| P["Core · camera IDs, policy, sessions and media"]
-    B <--> P
-    P <--> O["Built-in ONVIF and RTSP adapter"]
-    O <-->|Requests, alarms and video| N["NVR"]
-    P -->|Status and events| R["Optional recorder adapter"]
-    R -->|Native event delivery| N
-    V["Local CLI"] -->|Timed wake| P
+```sh
+go run ./cmd/rosetta simulate
 ```
 
-For example, a local command requests a 60-second wake for `yard`. The core checks permissions, the battery budget and remote-wake capability before asking the assigned camera adapter for video. Every existing recorder sees the result on the same RTSP path. Replacing the camera brand changes one mapping.
+The scenario takes about six seconds. It prints transitions and exits nonzero if an expectation fails. It uses the same public Go interfaces as an embedding application.
 
-| Deliverable | Choice | Reason |
-| --- | --- | --- |
-| Embeddable library and CLI | Go module with a small public API | Other projects can host the same camera lifecycle and ONVIF services without installing a brand SDK. |
-| Virtual cameras | Go SOAP handlers and [gortsplib](https://github.com/bluenviron/gortsplib) | Own the advertised identity, alarm lifecycle and RTSP sessions independently of the vendor. |
-| Video | Supervised FFmpeg processes, software or Intel VA-API | Keep the encoder alive while live sources come and go. One encode per camera serves all readers. |
-| Bundled camera and recorder workers | Separate versioned Protobuf/gRPC services over private Unix sockets | Each integration can use its own language and dependency tree. A failed extension leaves the NVR stream up. |
-| Eufy | TypeScript, Node.js LTS and [eufy-sdk](https://github.com/mega-yfue/eufy-sdk) | Use its push events, account session and encoded video directly, subject to a hardware trial. |
-| Distribution | GitHub, GHCR, Docker Compose and an OCI Helm chart | Two complete image variants with identical adapter coverage. No runtime package installer. |
+| Camera | What the scenario checks |
+| --- | --- |
+| Yard | Passive snapshots keep the camera asleep. Motion wakes it. A later simulated viewer starts a separate session that survives an offline interval. |
+| Gate | Remote wake is rejected. The camera announces its own stream and the proxy attaches without sending a wake command. |
 
-## First release
+A successful run ends with `PASS  yard 3 remote wakes, gate 1 passive attachment and 0 remote wakes`. Yard's third wake restores the interrupted viewer session. Viewer messages are synthetic, with explicit permission in the scenario.
 
-Target Linux, H.264 video, ONVIF motion alarms, manual adoption, timed CLI wake, software encoding and an independently tested Intel variant. Ship Eufy first. Exercise both adapter interfaces with simulators, including a camera that only self-wakes. Test standard ONVIF adoption, recording and alarms with UniFi Protect and a second independent client. No Protect-specific adapter is planned for this release. No mandatory broker, database, home automation platform or Rosetta Cam cloud.
+## Run in one container
 
-Defer audio, talkback, PTZ, object detection, historical clip retrieval and multi-node failover. A static slate avoids retaining private images. A continuously recording NVR may still store that slate. Configure event recording if storage matters.
+```sh
+docker build -t rosetta-cam:sim-local .
+docker run --rm --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges rosetta-cam:sim-local
+```
 
-## What to prove first
+The build stage runs the test suite. The final image contains the non-root CLI and license. Both simulated cameras and both recorder roles run in that single process. It needs no ports, secrets or devices and exits after the checks.
 
-| Risk | Experiment | Decision |
-| --- | --- | --- |
-| A brief event ends before video arrives | Measure motion notification, first decodable frame and first recorded frame separately. | Publish latency and missed-video rates. A motion alarm can survive a failed wake. There is no pre-roll from a sleeping source. |
-| The integration drains batteries | Keep the NVR connected for a day, exercise snapshots and reconnects, and compare vendor stream starts and power behavior with a control period. | Block release on unsolicited live starts. Document any unavoidable setup or reconnect activity. |
-| The NVR merges devices or ignores events | Adopt two virtual cameras, renew subscriptions, restart the proxy and record overlapping alarms. | Provide distinct advertised addresses and a tested network recipe per recorder. |
-| Hardware encoding silently falls back | Run identical fixtures on CPU and Intel with strict hardware selection. | Publish Intel support only for tested combinations. |
+## Inspect the video
 
-## Reference projects and independence
+Pass a **new** output directory to add a third, passive recorder. Each camera gets a raw MJPEG file and a JSONL timeline. The CLI refuses to overwrite an existing directory.
 
-Start with an empty codebase. Use [Eufy Frigate Battery Bridge](https://github.com/ljlongwing/eufy-frigate-battery-bridge) as evidence for keeping one encoder alive and measuring wake delay. Use [RTSP to ONVIF](https://github.com/krasnoukhov/hassio-rtsp-onvif) for PullPoint interoperability and Protect's reported per-IP behavior. Implement against the [ONVIF specifications](https://www.onvif.org/profiles/specifications/) and test against devices. No fork, upstream code import or dependency on either application.
+```sh
+go run ./cmd/rosetta simulate -out my-run
+head -1 my-run/yard.jsonl
+```
 
-The older [Eufy client](https://github.com/bropat/eufy-security-client) and [WebSocket wrapper](https://github.com/bropat/eufy-security-ws) both announce migration to the new SDK. Treat compatibility reports for the earlier stack as leads for testing. The new SDK is unofficial and depends on Eufy services. Its availability and device coverage are the largest external risks.
+For Docker, mount a writable parent directory and pass `simulate -out /data/my-run` after the image name. The image defaults to UID 10001. On Linux, `--user "$(id -u):$(id -g)"` can match a host-owned bind mount.
 
-Publish original Rosetta Cam code under MIT. Third-party components retain their own licenses. The [release plan](docs/delivery.md#publishing-and-licensing) covers binaries, notices and source distribution.
+Each timeline entry includes the camera ID, timestamp, state, motion flag, optional fault, sequence number, byte offset and JPEG size. To view at an approximate fixed rate with optional FFmpeg tools, run `ffplay -f mjpeg -framerate 10 my-run/yard.mjpeg`. The source clock emits ten frames per second by default plus immediate state changes. Use timeline timestamps for exact timing.
+
+## Embed the proxy
+
+Start with the [runnable example](example_test.go) and [adapter contracts](adapter.go). The local module path is `rosettacam` pending selection of the public repository. A separate local Go project can use a `replace` directive pointing to this checkout.
+
+- `Open(ctx, Config)` validates the camera map and each recorder's explicit camera allowlist. It starts passive event watchers and provides a sleeping snapshot immediately. Call `Close()` to release streams, wait for adapters and collect recorder errors.
+- A `CameraAdapter` exposes cached capabilities, an event feed and a cancellable stream. It emits complete immutable 480×270 JPEGs. `AttachOnly` must never issue a wake. The proxy checks incoming dimensions and decoding before showing live video.
+- A `RecorderAdapter` receives a scoped port. `Next` and `Snapshot` are passive. Only explicitly authorized recorders can start, renew or end viewing sessions. Local callers can use `Wake` and `Release`. A successful request means accepted demand. Observe the state to confirm delivery.
+- [Policy](config.go) sets motion hold, alarm timeout, live limit, cooldown, retry and stall deadlines. A camera shares a single pull across viewers. A named group models a hub with one slot. Motion can preempt a viewer and waiting demand expires normally.
+- [Simulators](testkit/sim) expose motion, stream availability, offline, stall and drop controls, counters and bounded observation history. [Capture](testkit/capture) records until shutdown. Use it with bounded runs.
+
+## Verify changes
+
+```sh
+go test -race ./...
+go vet ./...
+```
+
+Tests use Go's virtual clock to exercise long timeouts without real sleeps. They cover alarm and video independence, mapping permissions, simultaneous viewers, replay, stale events, hub arbitration, frame corruption, slow consumers, outages and shutdown.
+
+## Production design
+
+[Proposal](docs/proposal.md) · [Architecture and security](docs/architecture.md) · [Deployment and releases](docs/delivery.md) · [NVR × camera support](docs/support-matrix.md)
+
+The production design adds ONVIF/RTSP, encoded media, isolated worker lifecycles and optional vendor adapters, keeping one container per installation. These documents describe planned interfaces beyond this simulator.
