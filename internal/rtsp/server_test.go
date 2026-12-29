@@ -1,0 +1,205 @@
+package rtsp_test
+
+import (
+	"bytes"
+	"errors"
+	"net"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
+	"github.com/pion/rtp"
+
+	"rosettacam/internal/rtsp"
+)
+
+// Two 16x16 solid green frames encoded with libx264 baseline. The wire tests
+// don't need an installed encoder, camera or NVR.
+var keyframe = [][]byte{
+	{0x67, 0x42, 0xc0, 0x0a, 0xd9, 0x1e, 0xc0, 0x44, 0, 0, 3, 0, 4, 0, 0, 3, 0, 0x50, 0x3c, 0x48, 0x99, 0x20},
+	{0x68, 0xcb, 0x83, 0xcb, 0x20},
+	{0x65, 0x88, 0x84, 0x0e, 0xf1, 0x18, 0xa0, 0, 0x26, 0x77, 0x1c, 0, 4, 0x62, 0x63, 0x80, 0, 0x8f, 0xee},
+}
+var predicted = [][]byte{{0x41, 0x9a, 0x38, 0x1b, 0xea}}
+
+func startServer(t *testing.T) (*rtsp.Server, string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := rtsp.Start(ln, "/yard", "reader", "pass")
+	if err != nil {
+		ln.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s, ln.Addr().String()
+}
+
+func client(t *testing.T, target string) (*gortsplib.Client, *base.URL) {
+	t.Helper()
+	u, err := base.ParseURL("rtsp://" + target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proto := gortsplib.ProtocolTCP
+	c := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host, Protocol: &proto, ReadTimeout: 3 * time.Second}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return c, u
+}
+
+func TestDescribe(t *testing.T) {
+	s, addr := startServer(t)
+	path := "reader:pass@" + addr + "/yard"
+	for _, invalid := range [][][]byte{nil, {nil}, {{0x67}, keyframe[1], keyframe[2]}} {
+		if err := s.Publish(invalid, 0); err == nil {
+			t.Fatalf("accepted invalid H.264 input %x", invalid)
+		}
+	}
+	for _, incomplete := range [][][]byte{predicted, keyframe[:2], keyframe[2:]} {
+		if err := s.Publish(incomplete, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-s.Ready():
+		t.Fatal("advertised stream before a complete keyframe")
+	default:
+	}
+	c, u := client(t, path)
+	if _, res, err := c.Describe(u); err == nil || res == nil || res.StatusCode != base.StatusServiceUnavailable {
+		t.Fatalf("before ready got %v, %v", res, err)
+	}
+	if err := s.Publish(keyframe, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Ready():
+	default:
+		t.Fatal("not ready after keyframe")
+	}
+	for _, test := range []struct {
+		target string
+		want   base.StatusCode
+	}{
+		{addr + "/yard", base.StatusUnauthorized},
+		{"reader:wrong@" + addr + "/yard", base.StatusUnauthorized},
+		{"reader:pass@" + addr + "/other", base.StatusNotFound},
+	} {
+		c, u := client(t, test.target)
+		_, res, err := c.Describe(u)
+		if err == nil || res == nil || res.StatusCode != test.want {
+			t.Fatalf("want %d, got %v, %v", test.want, res, err)
+		}
+		if u.User == nil {
+			h := res.Header["WWW-Authenticate"]
+			if len(h) != 1 || !strings.HasPrefix(h[0], "Digest ") {
+				t.Fatalf("expected only Digest challenge, got %v", h)
+			}
+		}
+	}
+
+	// A reader can skip DESCRIBE and try to SETUP the track directly.
+	c, u = client(t, path)
+	desc, _, err := c.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, u = client(t, addr+"/yard/")
+	_, err = c.Setup(u, desc.Medias[0], 0, 0)
+	if status, ok := errors.AsType[liberrors.ErrClientBadStatusCode](err); !ok || status.Code != base.StatusUnauthorized {
+		t.Fatalf("unauthenticated SETUP got %v", err)
+	}
+}
+
+func play(t *testing.T, addr string) <-chan *rtp.Packet {
+	t.Helper()
+	c, u := client(t, "reader:pass@"+addr+"/yard")
+	desc, _, err := c.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f *format.H264
+	media := desc.FindFormat(&f)
+	if media == nil || !bytes.Equal(f.SPS, keyframe[0]) || !bytes.Equal(f.PPS, keyframe[1]) {
+		t.Fatal("missing H.264 codec parameters in SDP")
+	}
+	if _, err := c.Setup(desc.BaseURL, media, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	packets := make(chan *rtp.Packet, 8)
+	c.OnPacketRTP(media, f, func(p *rtp.Packet) { packets <- p.Clone() })
+	if _, err := c.Play(nil); err != nil {
+		t.Fatal(err)
+	}
+	return packets
+}
+
+func TestTwoReadersAndEncoderRestart(t *testing.T) {
+	s, addr := startServer(t)
+	if err := s.Publish(keyframe, 0); err != nil {
+		t.Fatal(err)
+	}
+	a, b := play(t, addr), play(t, addr)
+	decoder, err := (&format.H264{PacketizationMode: 1}).CreateDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previous *rtp.Packet
+	for _, frame := range []struct {
+		au  [][]byte
+		pts int64
+	}{
+		{keyframe, 9000}, {predicted, 18000},
+		{keyframe, 0}, {predicted, 9000},
+	} {
+		if err := s.Publish(frame.au, frame.pts); err != nil {
+			t.Fatal(err)
+		}
+		p := receive(t, a)
+		if !reflect.DeepEqual(p, receive(t, b)) {
+			t.Fatal("readers received different packets")
+		}
+		got, _, err := decoder.Decode2(p)
+		if err != nil || !reflect.DeepEqual(got, frame.au) {
+			t.Fatalf("depacketized %x, %v", got, err)
+		}
+		if previous != nil {
+			if p.SSRC != previous.SSRC || p.SequenceNumber != previous.SequenceNumber+1 {
+				t.Fatal("RTP stream identity or sequence number changed")
+			}
+			delta := p.Timestamp - previous.Timestamp
+			if delta == 0 || delta > 90000 || (frame.pts != 0 && delta != 9000) {
+				t.Fatalf("unexpected RTP timestamp delta %d", delta)
+			}
+		}
+		previous = p
+	}
+	s.Close()
+	if err := s.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Publish(predicted, 18000); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Publish after Close: %v", err)
+	}
+}
+
+func receive(t *testing.T, ch <-chan *rtp.Packet) *rtp.Packet {
+	t.Helper()
+	select {
+	case p := <-ch:
+		return p
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RTP")
+		return nil
+	}
+}
