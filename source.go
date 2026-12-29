@@ -1,0 +1,283 @@
+package rosettacam
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"image/jpeg"
+	"slices"
+	"time"
+)
+
+// All fields below are protected by Proxy.mu. cancel stays set until Stream
+// actually returns, including during shutdown or hub handoff.
+type source struct {
+	Camera
+	remote, offline, available      bool
+	leases                          map[session]time.Time
+	latest                          Update
+	alarmUntil, motionUntil         time.Time
+	coolUntil, retryAt              time.Time
+	sessionStart, opened, lastFrame time.Time
+	frame                           Frame
+	cancel                          context.CancelFunc
+	stopping                        bool
+	fault                           string
+	blocked                         string
+	retired                         [maxSessions]session
+	retiredCursor                   int
+	recent                          [64]string
+	cursor                          int
+	lastEvent                       [4]time.Time
+}
+
+func (p *Proxy) watch(c *source) {
+	for p.ctx.Err() == nil {
+		err := c.Adapter.Watch(p.ctx, func(e Event) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			now := time.Now()
+			if p.ctx.Err() != nil || !c.accept(e, now, p.policy.EventMaxAge) {
+				return
+			}
+			switch e.Kind {
+			case Motion:
+				if e.Active {
+					c.alarmUntil = now.Add(p.policy.AlarmTimeout)
+					c.motionUntil = now.Add(p.policy.MotionHold)
+				} else {
+					c.alarmUntil = time.Time{}
+				}
+			case Available:
+				c.available = e.Active
+			case Offline:
+				c.offline = e.Active
+				if c.offline {
+					c.available = false
+				}
+			}
+			p.reconcile(now, false)
+		})
+		p.mu.Lock()
+		c.offline, c.available = true, false
+		if permanent(err) {
+			c.blocked = "watch_denied"
+		}
+		p.reconcile(time.Now(), false)
+		p.mu.Unlock()
+		if permanent(err) {
+			return
+		}
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-time.After(p.policy.RetryDelay):
+		}
+	}
+}
+
+func (c *source) accept(e Event, now time.Time, maxAge time.Duration) bool {
+	if e.Kind < Motion || e.Kind > Offline || len(e.ID) > 128 {
+		return false
+	}
+	if e.At.IsZero() {
+		e.At = now
+	}
+	if e.At.Before(c.lastEvent[e.Kind]) || now.Sub(e.At) > maxAge || e.At.Sub(now) > maxAge {
+		return false
+	}
+	if e.ID != "" {
+		if slices.Contains(c.recent[:], e.ID) {
+			return false
+		}
+		c.recent[c.cursor] = e.ID
+		c.cursor = (c.cursor + 1) % len(c.recent)
+	}
+	c.lastEvent[e.Kind] = e.At
+	return true
+}
+
+func permanent(err error) bool {
+	return errors.Is(err, ErrDenied) || errors.Is(err, ErrUnsupported)
+}
+
+// Keep a bounded replay window even if End raced ahead of Start.
+func (c *source) retire(k session) {
+	delete(c.leases, k)
+	if k.recorder == "" || slices.Contains(c.retired[:], k) {
+		return
+	}
+	c.retired[c.retiredCursor] = k
+	c.retiredCursor = (c.retiredCursor + 1) % len(c.retired)
+}
+
+// expire handles deadlines even if the source has stalled or keeps failing.
+// The wall-clock budget covers retries so a failing source cannot loop forever.
+func (c *source) expire(now time.Time, policy Policy) {
+	for k, t := range c.leases {
+		if !now.Before(t) {
+			c.retire(k)
+		}
+	}
+	if !c.sessionStart.IsZero() && now.Sub(c.sessionStart) >= policy.MaxLive {
+		for k := range c.leases {
+			c.retire(k)
+		}
+		c.motionUntil = time.Time{}
+		c.available = false
+		c.coolUntil = now.Add(policy.Cooldown)
+	}
+	if !c.wanted(now) {
+		c.stop()
+		c.sessionStart, c.retryAt = time.Time{}, time.Time{}
+		c.fault = ""
+		return
+	}
+	if c.offline {
+		c.stop()
+		return
+	}
+	if c.cancel != nil && !c.stopping {
+		switch {
+		case c.lastFrame.IsZero() && now.Sub(c.opened) >= policy.FirstFrameTimeout:
+			c.fail("first_frame_timeout", now, policy)
+		case !c.lastFrame.IsZero() && now.Sub(c.lastFrame) >= policy.StallTimeout:
+			c.fail("stalled", now, policy)
+		}
+	}
+}
+
+func (c *source) wanted(now time.Time) bool {
+	return c.blocked == "" && !now.Before(c.coolUntil) && (c.available || c.remote && (now.Before(c.motionUntil) || len(c.leases) > 0))
+}
+
+func (c *source) priority(now time.Time) bool {
+	return c.available || now.Before(c.motionUntil)
+}
+
+func (c *source) stop() {
+	if c.cancel != nil && !c.stopping {
+		c.stopping = true
+		c.cancel()
+	}
+	c.frame = Frame{}
+	c.lastFrame = time.Time{}
+}
+
+func (c *source) fail(reason string, now time.Time, policy Policy) {
+	c.stop()
+	c.fault = reason
+	c.retryAt = now.Add(policy.RetryDelay)
+}
+
+func (c *source) status(now time.Time) (State, string) {
+	switch {
+	case c.blocked != "":
+		return Unavailable, c.blocked
+	case c.offline:
+		return Unavailable, "offline"
+	case !c.wanted(now):
+		return Sleeping, ""
+	case c.fault != "":
+		return Unavailable, c.fault
+	case c.cancel == nil || c.stopping:
+		return Waking, "waiting"
+	case c.lastFrame.IsZero():
+		return Waking, ""
+	default:
+		return Live, ""
+	}
+}
+
+// reconcile serializes selection, admission and publication across hubs. A
+// canceled pull retains its slot until Stream returns. Motion can preempt a
+// viewer, but simultaneous motion on the same hub waits for the current hold.
+func (p *Proxy) reconcile(now time.Time, tick bool) {
+	if p.ctx.Err() != nil {
+		return
+	}
+	busy := make(map[string]*source)
+	for _, c := range p.cameras {
+		c.expire(now, p.policy)
+		if c.Group != "" && c.cancel != nil {
+			busy[c.Group] = c
+		}
+	}
+	for _, priority := range []bool{true, false} {
+		for _, id := range p.ids {
+			c := p.cameras[id]
+			if c.cancel != nil || c.offline || !c.wanted(now) || now.Before(c.retryAt) || c.priority(now) != priority {
+				continue
+			}
+			if c.Group != "" {
+				if other := busy[c.Group]; other != nil {
+					if priority && !other.priority(now) {
+						other.stop()
+					}
+					continue
+				}
+				busy[c.Group] = c
+			}
+			p.openStream(c, now)
+		}
+	}
+	for _, id := range p.ids {
+		c := p.cameras[id]
+		state, fault := c.status(now)
+		p.publish(c, state, fault, now, tick)
+	}
+}
+
+func (p *Proxy) openStream(c *source, now time.Time) {
+	mode := AllowWake
+	if c.available {
+		mode = AttachOnly
+	}
+	ctx, cancel := context.WithCancel(p.ctx)
+	c.cancel, c.stopping, c.opened, c.fault = cancel, false, now, ""
+	if c.sessionStart.IsZero() {
+		c.sessionStart = now
+	}
+	p.wg.Go(func() {
+		defer cancel()
+		err := c.Adapter.Stream(ctx, mode, func(frame Frame) {
+			if ctx.Err() != nil || !validFrame(frame) {
+				return
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			first := c.lastFrame.IsZero()
+			c.frame, c.lastFrame = frame, time.Now()
+			if first {
+				p.reconcile(c.lastFrame, false)
+			}
+		})
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		now := time.Now()
+		if ctx.Err() == nil {
+			if permanent(err) {
+				c.blocked = "stream_denied"
+			}
+			c.fail("stream_ended", now, p.policy)
+		}
+		c.cancel = nil
+		p.reconcile(now, false)
+	})
+}
+
+// Check dimensions before decoding to bound work and reject corrupt images.
+func validFrame(f Frame) bool {
+	if len(f.JPEG) > 1<<20 {
+		return false
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(f.JPEG))
+	if err != nil || cfg.Width != 480 || cfg.Height != 270 {
+		return false
+	}
+	_, err = jpeg.Decode(bytes.NewReader(f.JPEG))
+	return err == nil
+}

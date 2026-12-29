@@ -1,0 +1,100 @@
+package rosettacam
+
+import (
+	"fmt"
+	"time"
+)
+
+// Config binds virtual camera IDs to sources and explicitly scopes each recorder.
+// Empty Recorders is valid for a snapshot-only application.
+type Config struct {
+	Cameras   map[string]Camera
+	Recorders map[string]Recorder
+	Policy    Policy
+}
+
+type Camera struct {
+	Adapter CameraAdapter
+	// Group limits cameras sharing one hub to one simultaneous stream.
+	// An empty group is unconstrained.
+	Group string
+}
+
+type Recorder struct {
+	Adapter RecorderAdapter
+	Cameras []string
+	// AllowDemand authorizes simulated or explicitly trusted viewing requests.
+	// A passive recorder never needs this permission.
+	AllowDemand bool
+}
+
+// Policy uses defaults for zero fields. Timeouts and expiry are evaluated at
+// least once per frame interval. MotionHold and AlarmTimeout are independent.
+type Policy struct {
+	Interval          time.Duration
+	MotionHold        time.Duration
+	AlarmTimeout      time.Duration
+	MaxLive           time.Duration
+	Cooldown          time.Duration
+	FirstFrameTimeout time.Duration
+	StallTimeout      time.Duration
+	RetryDelay        time.Duration
+	EventMaxAge       time.Duration
+}
+
+func DefaultPolicy() Policy {
+	return Policy{
+		Interval: 100 * time.Millisecond, MotionHold: 30 * time.Second,
+		AlarmTimeout: 10 * time.Second, MaxLive: 2 * time.Minute, Cooldown: 30 * time.Second,
+		FirstFrameTimeout: 15 * time.Second, StallTimeout: 3 * time.Second,
+		RetryDelay: time.Second, EventMaxAge: 30 * time.Second,
+	}
+}
+
+func (p *Policy) defaults() error {
+	d := DefaultPolicy()
+	for field, def := range map[*time.Duration]time.Duration{
+		&p.Interval: d.Interval, &p.MotionHold: d.MotionHold, &p.AlarmTimeout: d.AlarmTimeout,
+		&p.MaxLive: d.MaxLive, &p.Cooldown: d.Cooldown, &p.FirstFrameTimeout: d.FirstFrameTimeout,
+		&p.StallTimeout: d.StallTimeout, &p.RetryDelay: d.RetryDelay, &p.EventMaxAge: d.EventMaxAge,
+	} {
+		if *field < 0 {
+			return fmt.Errorf("%w: negative duration", ErrInvalid)
+		}
+		if *field == 0 {
+			*field = def
+		}
+	}
+	if p.Interval < time.Millisecond || p.Interval > time.Second {
+		return fmt.Errorf("%w: interval must be 1ms to 1s", ErrInvalid)
+	}
+	return nil
+}
+
+// Validate checks bindings and policy without contacting adapters.
+func (cfg Config) Validate() error {
+	if err := cfg.Policy.defaults(); err != nil {
+		return err
+	}
+	if len(cfg.Cameras) == 0 {
+		return fmt.Errorf("%w: at least one camera required", ErrInvalid)
+	}
+	for id, c := range cfg.Cameras {
+		if !ValidID(id) || c.Adapter == nil || c.Group != "" && !ValidID(c.Group) {
+			return fmt.Errorf("%w: camera %q", ErrInvalid, id)
+		}
+	}
+	for id, r := range cfg.Recorders {
+		if !ValidID(id) || r.Adapter == nil || len(r.Cameras) == 0 {
+			return fmt.Errorf("%w: recorder %q", ErrInvalid, id)
+		}
+		seen := map[string]bool{}
+		for _, cam := range r.Cameras {
+			if _, ok := cfg.Cameras[cam]; !ok || seen[cam] {
+				return fmt.Errorf("%w: recorder %q mapping %q", ErrInvalid, id, cam)
+			}
+			seen[cam] = true
+		}
+	}
+	return nil
+}

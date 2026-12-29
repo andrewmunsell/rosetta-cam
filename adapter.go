@@ -31,7 +31,9 @@ func ValidID(s string) bool { return idPattern.MatchString(s) }
 //
 // Watch and Stream block until canceled or failed, and must return promptly
 // on cancellation. Each callback is serial and must stop before return. Watch
-// reports current conditions on connection, then changes, without opening video.
+// reports initial health (Offline with a fresh ID), current conditions, then
+// changes without opening video. ErrDenied or ErrUnsupported stops automatic
+// reconnects until the proxy is reopened.
 type CameraAdapter interface {
 	Capabilities() Capabilities
 	Watch(ctx context.Context, emit func(Event)) error
@@ -67,7 +69,7 @@ type Event struct {
 	At     time.Time
 }
 
-// Frame holds a complete JPEG. The producer must not change the bytes after
+// Frame holds a complete 480×270 JPEG of at most 1 MiB. The producer must not change the bytes after
 // publishing. Each recorder receives its own copy.
 type Frame struct{ JPEG []byte }
 
@@ -96,7 +98,8 @@ const (
 )
 
 // Demand addresses one session within a recorder and camera. Start and Renew
-// require a positive TTL. End is idempotent and needs no TTL.
+// require a positive TTL. End is idempotent and needs no TTL. Use a new
+// session ID for each view. Adapters must discard stale signals before sending.
 type Demand struct {
 	Camera  string
 	Session string
