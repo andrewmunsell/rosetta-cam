@@ -140,7 +140,13 @@ func soapCall(t *testing.T, ctx context.Context, endpoint, secret, body string) 
 // Only the camera and motion input are simulated. One FFmpeg decoder stays
 // connected while both the PullPoint alarm and the actual picture change.
 func TestONVIFRTSPMotion(t *testing.T) {
-	runMotionScenario(t, 1, 1)
+	runMotionScenario(t, 1, 1, sim.CameraConfig{})
+}
+
+// A motion event alone must not wake a camera that only supports attachment.
+// Interrupt its video and let the source announce a second stream.
+func TestSelfWakeAndRecovery(t *testing.T) {
+	runMotionScenario(t, 1, 1, sim.CameraConfig{SelfWakeOnly: true})
 }
 
 // TestTwoReaderSoak is the longer virtual-camera acceptance check. Both
@@ -149,10 +155,10 @@ func TestTwoReaderSoak(t *testing.T) {
 	if os.Getenv("ROSETTA_SOAK") != "1" {
 		t.Skip("set ROSETTA_SOAK=1 for 100 cycles with two concurrent readers")
 	}
-	runMotionScenario(t, 2, 100)
+	runMotionScenario(t, 2, 100, sim.CameraConfig{})
 }
 
-func runMotionScenario(t *testing.T, readers, cycles int) {
+func runMotionScenario(t *testing.T, readers, cycles int, source sim.CameraConfig) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires ffmpeg with libx264")
 	}
@@ -161,7 +167,8 @@ func runMotionScenario(t *testing.T, readers, cycles int) {
 	secret := rand.Text()
 	device := newLoopbackDevice(t, secret)
 	interval := time.Second / time.Duration(device.cfg.Video.FPS)
-	camera := sim.NewCamera("yard", sim.CameraConfig{Interval: interval})
+	source.Interval = interval
+	camera := sim.NewCamera("yard", source)
 	proxy, err := rc.Open(ctx, rc.Config{
 		Cameras:   map[string]rc.Camera{"yard": {Adapter: camera}},
 		Recorders: map[string]rc.Recorder{"onvif": {Adapter: device, Cameras: []string{"yard"}}},
@@ -243,14 +250,40 @@ func runMotionScenario(t *testing.T, readers, cycles int) {
 			t.Fatal(err)
 		}
 		expectAlarm("Changed", "true")
+		if source.SelfWakeOnly {
+			expectVideo(cycle, rc.Sleeping)
+			if err := camera.Available(true); err != nil {
+				t.Fatal(err)
+			}
+		}
 		expectVideo(cycle, rc.Live)
 		if err := camera.Motion(false); err != nil {
 			t.Fatal(err)
 		}
 		expectAlarm("Changed", "false")
+		if source.SelfWakeOnly {
+			if err := camera.Offline(true); err != nil {
+				t.Fatal(err)
+			}
+			expectVideo(cycle, rc.Unavailable)
+			if err := camera.Offline(false); err != nil {
+				t.Fatal(err)
+			}
+			if err := camera.Available(true); err != nil {
+				t.Fatal(err)
+			}
+			expectVideo(cycle, rc.Live)
+			if err := camera.Available(false); err != nil {
+				t.Fatal(err)
+			}
+		}
 		expectVideo(cycle, rc.Sleeping)
-		if stats := camera.Stats(); stats.Wakes != cycle || stats.Stops != cycle || stats.Active {
-			t.Fatalf("expected one motion-triggered session per cycle after %d cycles: %+v", cycle, stats)
+		wakes, attaches := cycle, 0
+		if source.SelfWakeOnly {
+			wakes, attaches = 0, 2*cycle
+		}
+		if stats := camera.Stats(); stats.Wakes != wakes || stats.Attaches != attaches || stats.Stops != wakes+attaches || stats.Active {
+			t.Fatalf("unexpected source activity after %d cycles: %+v", cycle, stats)
 		}
 	}
 	if n := device.video.accepts.Load(); int(n) != readers {
