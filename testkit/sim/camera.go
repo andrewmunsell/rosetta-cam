@@ -95,6 +95,7 @@ func (c *Camera) Watch(ctx context.Context, emit func(rc.Event)) error {
 	defer func() {
 		c.mu.Lock()
 		c.events = nil
+		c.applyDisconnectLocked()
 		c.mu.Unlock()
 	}()
 	for {
@@ -103,6 +104,13 @@ func (c *Camera) Watch(ctx context.Context, emit func(rc.Event)) error {
 			return ctx.Err()
 		case event := <-events:
 			emit(event)
+			// Deliver the level change before interrupting the pull. Otherwise
+			// Stream can report a spurious fault during an ordinary return to sleep.
+			if event.Kind == rc.Available && !event.Active || event.Kind == rc.Offline && event.Active {
+				c.mu.Lock()
+				c.applyDisconnectLocked()
+				c.mu.Unlock()
+			}
 		}
 	}
 }
@@ -137,16 +145,22 @@ func (c *Camera) set(kind rc.EventKind, active bool) error {
 		c.motion = active
 	case rc.Available:
 		c.available = active
-		if !active && c.mode == rc.AttachOnly {
-			c.dropLocked()
-		}
 	case rc.Offline:
 		c.offline = active
 		if active {
-			c.dropLocked()
+			c.available = false
 		}
 	}
+	if c.events == nil {
+		c.applyDisconnectLocked()
+	}
 	return nil
+}
+
+func (c *Camera) applyDisconnectLocked() {
+	if c.offline || (!c.available && c.mode == rc.AttachOnly) {
+		c.dropLocked()
+	}
 }
 
 // Stall pauses frame delivery without closing the stream or the event feed.

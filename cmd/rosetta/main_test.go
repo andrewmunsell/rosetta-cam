@@ -58,7 +58,7 @@ func TestSimulate(t *testing.T) {
 		if size != video.Size() || !seen[rc.Sleeping] || !seen[rc.Waking] || !seen[rc.Live] {
 			t.Fatalf("%s recording incomplete: %v", camera, seen)
 		}
-		if camera == "yard" && (!motion || !viewer) || camera == "gate" && motion {
+		if camera == "yard" && (!motion || !viewer) || camera == "gate" && (motion || seen[rc.Unavailable]) {
 			t.Fatalf("%s: motion=%t live after outage=%t", camera, motion, viewer)
 		}
 	}
