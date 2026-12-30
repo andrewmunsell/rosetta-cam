@@ -1,8 +1,41 @@
-import { setTimeout as delay } from 'node:timers/promises'
-import { SessionExpiredError, type P2PFrame } from '@mega-yfue/eufy-sdk'
+import timers from 'node:timers/promises'
+import { SessionExpiredError, type EufyMega, type P2PFrame } from '@mega-yfue/eufy-sdk'
 import { cloudInventory, stationClient, usesP2P } from './live.ts'
+import { startup } from './sdk.ts'
 import type { Stream } from './media.ts'
 import type { Account, Vault } from './state.ts'
+
+type Routes = Map<string, Map<number, string>>
+const refreshMs = 10 * 60_000
+const retryMs = 30_000
+
+async function routes(client: EufyMega, selected: Set<string>, signal: AbortSignal): Promise<Routes> {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(retryMs)])
+  const { devices, registry } = await startup(cloudInventory(client, deadline), deadline)
+  if (registry.lastRefreshPartial !== false) throw new Error('Incomplete camera inventory')
+  // Listen only on separate hubs. A standalone camera could be kept
+  // awake by a persistent connection to its own station.
+  const hubs = new Set(devices
+    .filter(d => d.deviceClass === 'homebase' && d.p2pDid && usesP2P(client, d.sn))
+    .map(d => d.sn))
+  const stations: Routes = new Map()
+  for (const { sn, deviceClass, stationSn, channel } of devices) {
+    if (!selected.has(sn) || deviceClass !== 'camera' || !stationSn || !hubs.has(stationSn) ||
+        channel === undefined || !Number.isInteger(channel) || channel < 0 || channel >= 255 ||
+        registry.serialForFrame(stationSn, channel) !== sn) continue
+    let cameras = stations.get(stationSn)
+    if (!cameras) stations.set(stationSn, cameras = new Map())
+    cameras.set(channel, sn)
+  }
+  return stations
+}
+
+// SDK 0.8.0 reopens a connected station if its socket is closed directly.
+// Its session manager unregisters the station before closing the socket.
+function retireStation(client: EufyMega, station: string) {
+  const p2p = Reflect.get(client, 'p2p') as { manager: { close(sn: string): Promise<void> } }
+  return p2p.manager.close(station)
+}
 
 // The station counts live streams per camera. Wi-Fi reports, light
 // changes and station-level traffic are not evidence of a viewer.
@@ -76,24 +109,8 @@ export class Viewers {
     while (!signal.aborted) {
       const client = create(account, vault)
       client.on('error', onError).on('sessionExpired', onError)
+      let stations: Routes = new Map()
       try {
-        const { devices, registry } = await cloudInventory(client, signal)
-        if (registry.lastRefreshPartial !== false) throw new Error('Incomplete camera inventory')
-        // Only a separate hub can hold the control connection without
-        // risking a persistent connection to a battery camera.
-        const hubs = new Set(devices
-          .filter(d => d.deviceClass === 'homebase' && d.p2pDid && usesP2P(client, d.sn))
-          .map(d => d.sn))
-        const stations = new Map<string, Map<number, string>>()
-        for (const { sn, deviceClass, stationSn, channel } of devices) {
-          if (!this.selected.has(sn) || deviceClass !== 'camera' || !stationSn || !hubs.has(stationSn) ||
-              channel === undefined || !Number.isInteger(channel) || channel < 0 || channel >= 255 ||
-              registry.serialForFrame(stationSn, channel) !== sn) continue
-          let cameras = stations.get(stationSn)
-          if (!cameras) stations.set(stationSn, cameras = new Map())
-          cameras.set(channel, sn)
-        }
-        if (!stations.size) return
         client.on('p2p', frame => {
           if (signal.aborted) return
           const serial = stations.get(frame.stationSn)?.get(frame.channel)
@@ -103,23 +120,41 @@ export class Viewers {
         client.on('p2pClose', station => {
           for (const serial of stations.get(station)?.values() ?? []) this.update(serial, false)
         })
-        // SDK reconnects after a session loss. Also cover a failed first
-        // connection or failed reconnect, without polling a battery camera.
+        let refreshAt = 0
         while (!signal.aborted) {
+          if (Date.now() >= refreshAt) {
+            const next = await routes(client, this.selected, signal)
+            // Withdraw old demand before reassigning any channel. Only
+            // hubs that lost their last selected camera need to close.
+            const retired: string[] = []
+            for (const [station, cameras] of stations) {
+              const current = next.get(station)
+              if (!current) retired.push(station)
+              for (const [channel, sn] of cameras) {
+                if (current?.get(channel) !== sn) this.update(sn, false)
+              }
+            }
+            stations = next
+            refreshAt = Date.now() + refreshMs
+            await Promise.all(retired.map(sn => retireStation(client, sn)))
+          }
+          signal.throwIfAborted()
+          const sessions = client.getP2pSessions()
           await Promise.allSettled([...stations.keys()].map(async station => {
-            if (!client.getP2pSessions().get(station)?.isConnected) {
+            if (!sessions.get(station)?.isConnected) {
               const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
-              await client.connectStation(station, deadline).catch(onError)
+              await startup(client.connectStation(station, deadline), deadline).catch(onError)
             }
           }))
-          await delay(30_000, undefined, { signal })
+          await timers.setTimeout(stations.size ? retryMs : refreshMs, undefined, { signal })
         }
       } catch (error) { onError(error) }
       finally {
-        await client.disconnect().catch(() => {})
+        stations.clear()
         for (const serial of this.external) this.update(serial, false)
+        await client.disconnect().catch(() => {})
       }
-      await delay(30_000, undefined, { signal }).catch(() => {})
+      await timers.setTimeout(retryMs, undefined, { signal }).catch(() => {})
     }
   }
 }
