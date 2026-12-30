@@ -8,8 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,13 +23,20 @@ import (
 	"rosettacam/internal/picture"
 	"rosettacam/internal/worker"
 	"rosettacam/internal/worker/wire"
+	"rosettacam/testkit/encoded"
 	"rosettacam/testkit/sim"
 	"rosettacam/virtualcam"
 )
 
 // Only the vendor transport is synthetic. Use a real worker process, encrypted
 // account store, socket, encoder and authenticated ONVIF PullPoint on loopback.
-func TestMotionPullPoint(t *testing.T) {
+func TestMotionPullPoint(t *testing.T) { runMotion(t, false) }
+func TestMotionLiveVideo(t *testing.T) { runMotion(t, true) }
+
+const marker = 168
+
+func runMotion(t *testing.T, live bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	check := exec.CommandContext(ctx, "node", "--input-type=module", "-e", `
@@ -56,13 +65,29 @@ func TestMotionPullPoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	account := worker.New("node", []string{fixture, stateDir, keyFile}, &wire.Init{
+	init := &wire.Init{
 		Version: worker.Version, Account: "home", Devices: []string{"yard"},
 		Settings: map[string]string{"country": "US", "stateDir": stateDir, "encryptionKeyFile": keyFile},
-	})
+	}
+	var capabilities map[string]rc.Capabilities
+	if live {
+		if _, err := exec.LookPath("ffmpeg"); err != nil && os.Getenv("ROSETTA_EUFY_TEST") != "1" {
+			t.Skip("requires FFmpeg with libx265")
+		}
+		clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 1, marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "frame.hevc"), clip[0].Data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		init.Settings["liveDevices"] = `["yard"]`
+		capabilities = map[string]rc.Capabilities{"yard": {RemoteWake: true}}
+	}
+	account := worker.NewStreaming("node", []string{fixture, stateDir, keyFile}, init, capabilities)
 	camera := account.Camera("yard")
-	if camera.Capabilities().RemoteWake {
-		t.Fatal("event-only camera advertises wake")
+	if camera.Capabilities().RemoteWake != live {
+		t.Fatal("incorrect worker wake capability")
 	}
 	observer := sim.NewRecorder(1)
 	secret := rand.Text()
@@ -73,7 +98,7 @@ func TestMotionPullPoint(t *testing.T) {
 			"onvif":    {Adapter: device, Cameras: []string{"yard"}},
 			"observer": {Adapter: observer, Cameras: []string{"yard"}},
 		},
-		Policy: rc.Policy{AlarmTimeout: 300 * time.Millisecond},
+		Policy: rc.Policy{AlarmTimeout: 300 * time.Millisecond, MotionHold: 2 * time.Second},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +128,15 @@ func TestMotionPullPoint(t *testing.T) {
 		}
 	}
 	expect("Initialized", "false")
+	var readVideo func(bool)
+	calls := filepath.Join(root, "calls")
+	if live {
+		readVideo = rtspReader(t, ctx, device.StreamURL(), secret)
+		readVideo(false)
+		if _, err := os.Stat(calls); !os.IsNotExist(err) {
+			t.Fatal("passive RTSP reader woke the camera")
+		}
+	}
 	// Release the fixture only after the subscriber has consumed initial state.
 	updates := observer.Observations()
 	if err := os.WriteFile(filepath.Join(root, "trigger"), nil, 0600); err != nil {
@@ -110,6 +144,20 @@ func TestMotionPullPoint(t *testing.T) {
 	}
 
 	slate := picture.Slate("Camera sleeping")
+	if live {
+		expect("Changed", "true")
+		readVideo(true)
+		expect("Changed", "false")
+		readVideo(false)
+		state, err := proxy.Snapshot("yard")
+		if err != nil || state.State != rc.Sleeping || !bytes.Equal(state.Frame.JPEG, slate) {
+			t.Fatalf("camera did not return to sleep after hold: %s, %v", state.State, err)
+		}
+		if data, err := os.ReadFile(calls); err != nil || string(data) != "start\nstop\n" {
+			t.Fatalf("expected one wake and one stop, got %q, %v", data, err)
+		}
+		return
+	}
 	active := false
 	for {
 		select {
@@ -128,6 +176,51 @@ func TestMotionPullPoint(t *testing.T) {
 				return
 			}
 			active = true
+		}
+	}
+}
+
+// A single authenticated RTSP client must decode H.264 across the full
+// sleep/live/sleep cycle. The center of the HEVC fixture has a uniform
+// gray patch that cannot be produced by any status card.
+func rtspReader(t *testing.T, ctx context.Context, uri, secret string) func(bool) {
+	t.Helper()
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword("recorder", secret)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
+		"-rtsp_transport", "tcp", "-analyzeduration", "1", "-probesize", "32", "-threads", "1",
+		"-i", u.String(), "-vf", "crop=16:16", "-pix_fmt", "gray", "-threads", "1",
+		"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+	frames, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Wait() })
+	return func(live bool) {
+		t.Helper()
+		var patch [16 * 16]byte
+		for consecutive := 0; consecutive < 3; {
+			if _, err := io.ReadFull(frames, patch[:]); err != nil {
+				t.Fatalf("waiting for decoded live=%t: %v (%v)", live, err, ctx.Err())
+			}
+			match := true
+			for _, y := range patch {
+				if y < marker-10 || y > marker+10 {
+					match = false
+					break
+				}
+			}
+			if match == live {
+				consecutive++
+			} else {
+				consecutive = 0
+			}
 		}
 	}
 }

@@ -1,11 +1,12 @@
 // Only replace network calls. Session restore and push decoding run through
 // the same SDK as the real worker without contacting Eufy or Google.
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MegaHttpClient, PushClient, type PersistedSession } from '@mega-yfue/eufy-sdk'
 import { watch, type Transport } from '../src/sdk.ts'
 import { openVault } from '../src/state.ts'
 import { runWorker } from '../src/worker.ts'
+import type { Stream } from '../src/media.ts'
 
 const [, , stateDir, encryptionKeyFile] = process.argv
 const vault = await openVault({ name: 'home', country: 'US', stateDir, encryptionKeyFile }, true)
@@ -45,4 +46,25 @@ const transport: Transport = {
   },
 }
 
-await runWorker((account, session, signal, emit) => watch(account, session, signal, emit, transport))
+// Use the same serial as the synthetic push. Keep sending a real HEVC IDR
+// until the proxy explicitly releases this stream over the media socket.
+const stream: Stream = async (serial, signal, emit) => {
+  if (serial !== 'fake-serial') throw new Error('incorrect device selected')
+  const log = join(stateDir, '..', 'calls')
+  const data = readFileSync(join(stateDir, '..', 'frame.hevc'))
+  appendFileSync(log, 'start\n')
+  await new Promise<void>(resolve => {
+    let ptsMs = 0
+    const timer = setInterval(() => {
+      emit({ codec: 'h265', data, ptsMs })
+      ptsMs += 100
+    }, 100)
+    signal.addEventListener('abort', () => {
+      clearInterval(timer)
+      appendFileSync(log, 'stop\n')
+      resolve()
+    }, { once: true })
+  })
+}
+
+await runWorker((account, session, signal, emit) => watch(account, session, signal, emit, transport), stream)
