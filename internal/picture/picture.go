@@ -53,9 +53,22 @@ func SlateAt(label string, w, h int) []byte {
 // RenderSlate draws directly into the output pixel grid. Use the shorter fit
 // for the icon and lettering so an unusual aspect ratio never stretches them.
 func RenderSlate(label string, w, h int) *image.RGBA {
+	return renderSlate(label, nil, w, h)
+}
+
+// RenderSleeping paints the sleeping graphic over a softened last view.
+// A missing or empty view gives the ordinary camera sleeping card.
+func RenderSleeping(background image.Image, w, h int) *image.RGBA {
+	return renderSlate("Camera sleeping", background, w, h)
+}
+
+func renderSlate(label string, background image.Image, w, h int) *image.RGBA {
 	const bg = 0x101c2c
 	c := canvas{image.NewRGBA(image.Rect(0, 0, w, h))}
 	c.box(0, 0, w, h, bg)
+	if background != nil && !background.Bounds().Empty() {
+		c.backdrop(background)
+	}
 	scale := min(float64(w)/width, float64(h)/height)
 	px := func(n int) int { return int(math.Round(float64(n) * scale)) }
 	cx, cy := w/2, h/2
@@ -96,8 +109,16 @@ func RenderSlate(label string, w, h int) *image.RGBA {
 		box(-3, -46, 6, 17, 0xff8668)
 		disc(0, -20, 3, 0xff8668)
 	default:
-		disc(-3, -32, 28, 0xa1d4ff)
-		disc(9, -42, 24, bg)
+		// Leave the crescent's cutout untouched so the scene shows through.
+		x, y, r := cx+px(-3), cy+px(-32), max(1, px(28))
+		cutX, cutY, cutR := cx+px(9), cy+px(-42), max(1, px(24))
+		for j := y - r; j <= y+r; j++ {
+			for i := x - r; i <= x+r; i++ {
+				if (i-x)*(i-x)+(j-y)*(j-y) <= r*r && (i-cutX)*(i-cutX)+(j-cutY)*(j-cutY) > cutR*cutR {
+					c.SetRGBA(i, j, color.RGBA{0xa1, 0xd4, 0xff, 0xff})
+				}
+			}
+		}
 		box(12, -54, 3, 17, 0xa1d4ff)
 		box(5, -47, 17, 3, 0xa1d4ff)
 		box(26, -34, 4, 4, 0xa1d4ff)
