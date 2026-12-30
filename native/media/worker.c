@@ -203,6 +203,16 @@ static int run(Worker *w)
             av_packet_unref(w->packet);
         } else {
             ret = encode(w, op == SNAPSHOT);
+            // Snapshot support is optional. A failed readback must not tear
+            // down a working live encoder or invalidate its reference frames.
+            if (ret < 0 && op == SNAPSHOT) {
+                av_packet_unref(w->packet);
+                av_frame_unref(w->thumbnail);
+                avcodec_free_context(&w->mjpeg);
+                scaler_free(&w->snapshot);
+                w->snapshot = (Scaler){0};
+                ret = 0;
+            }
         }
         if (ret < 0)
             return ret;

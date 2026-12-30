@@ -77,6 +77,7 @@ func (p *Pipeline) invalidate() {
 	p.pending = nil
 	p.bytes = 0
 	p.preview = nil
+	p.previewTime = time.Time{}
 	p.active = nil
 	if p.wantPreview != nil {
 		close(p.wantPreview)
@@ -128,7 +129,7 @@ func (p *Pipeline) Submit(u rc.Update) {
 // picture. Coalesce concurrent requests and cap readbacks to one per second.
 func (p *Pipeline) Snapshot() []byte {
 	p.mu.Lock()
-	if p.active != nil && p.last.Video != nil && (p.preview == nil || time.Since(p.previewTime) > time.Second) {
+	if p.active != nil && p.last.Video != nil && time.Since(p.previewTime) > time.Second {
 		if p.wantPreview == nil {
 			p.wantPreview = make(chan struct{})
 			p.active.snapshot <- struct{}{}
@@ -199,9 +200,10 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 				preview, err := n.exchange(snapshot, nil)
 				p.mu.Lock()
 				if p.active == s && p.wantPreview != nil {
-					if err == nil && len(preview) > 0 {
+					p.previewTime = time.Now()
+					p.preview = nil
+					if err == nil {
 						p.preview = preview
-						p.previewTime = time.Now()
 					}
 					close(p.wantPreview)
 					p.wantPreview = nil

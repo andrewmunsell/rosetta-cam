@@ -64,23 +64,25 @@ static int software_scale(Scaler *s, AVFrame *in, AVFrame *out, int width, int h
     return ret == h ? 0 : AVERROR_INVALIDDATA;
 }
 
+static int scale_vaapi(Scaler *s, AVFrame *in, AVFrame *out, int width, int height);
+
 int scale_snapshot(Scaler *s, AVFrame *input, AVFrame *output)
 {
     if (!input->hw_frames_ctx)
         return software_scale(s, input, output, 480, 270, AV_PIX_FMT_YUVJ420P);
+    // Only a small NV12 preview crosses back to system memory. Keep the
+    // full-size decoded surface and the video encoder's input on the GPU.
+    AVFrame *preview = av_frame_alloc();
     AVFrame *download = av_frame_alloc();
-    if (!download)
-        return AVERROR(ENOMEM);
-    int ret = av_hwframe_transfer_data(download, input, 0);
-    if (ret >= 0) {
-        download->sample_aspect_ratio = input->sample_aspect_ratio;
+    int ret = (preview && download) ? scale_vaapi(s, input, preview, 480, 270) : AVERROR(ENOMEM);
+    if (ret >= 0)
+        ret = av_hwframe_transfer_data(download, preview, 0);
+    if (ret >= 0)
         ret = software_scale(s, download, output, 480, 270, AV_PIX_FMT_YUVJ420P);
-    }
+    av_frame_free(&preview);
     av_frame_free(&download);
     return ret;
 }
-
-static int scale_vaapi(Scaler *s, AVFrame *in, AVFrame *out, int width, int height);
 
 int scale_video(Scaler *s, AVFrame *input, AVFrame *output, AVBufferRef *device,
                 int width, int height)

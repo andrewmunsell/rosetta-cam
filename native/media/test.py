@@ -94,7 +94,7 @@ class Protocol(unittest.TestCase):
                 requests.append(message(op, frame))
             requests += [message(TICK)] * 7 + [message(SNAPSHOT)]
             requests += [message(op, fixture(op, "640x360", "black")[0])]
-            requests += [message(TICK)] * 5
+            requests += [message(TICK)] * 5 + [message(SNAPSHOT)]
             for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
                 with self.subTest(backend=backend, op=op):
                     replies = self.exchange(requests, backend, device)
@@ -118,10 +118,13 @@ class Protocol(unittest.TestCase):
                             self.assertLess(row[300], 30)
                         else:
                             self.assertLess(row[160], 30)
-                    jpg = grayscale("mjpeg", replies[-7])
+                    jpg = grayscale("mjpeg", replies[-8])
                     self.assertEqual(len(jpg), 480 * 270)
                     self.assertGreater(jpg[135 * 480 + 240], 220)
                     self.assertLess(jpg[135 * 480 + 10], 30)
+                    after = grayscale("mjpeg", replies[-1])
+                    self.assertEqual(len(after), 480 * 270)
+                    self.assertLess(after[135 * 480 + 240], 30)
 
 
 if __name__ == "__main__":
