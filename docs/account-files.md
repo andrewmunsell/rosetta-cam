@@ -119,7 +119,7 @@ For other runtimes, run `/rosetta run` with `ROSETTA_CAM_CONFIG` pointing to the
 
 Copy [examples/file-login](../examples/file-login) into your deployment repository. The [Kustomization](../examples/file-login/kustomization.yaml) generates a ConfigMap from the same YAML. The [workload](../examples/file-login/kubernetes.yaml) runs one replica with a Recreate strategy and a persistent volume for the encrypted session.
 
-1. Set `advertisedHost` to an IPv4 address reachable from the NVR. The sample uses an internal ClusterIP Service. For a recorder outside the cluster, provide private routing or an internal load balancer for TCP 8081 and 8555. Restrict both ports to trusted clients because ONVIF HTTP and RTSP are unencrypted.
+1. Set `advertisedHost` to a reachable IPv4 address or a DNS name the NVR can resolve. Cluster service names usually resolve only inside Kubernetes. The sample uses an internal ClusterIP Service. For a recorder outside the cluster, provide private routing or an internal load balancer for TCP 8081 and 8555. Restrict both ports to trusted clients because ONVIF HTTP and RTSP are unencrypted.
 2. Replace the sample `deviceId` in `rosetta.yaml` or use a separate mapping source. Have your secret manager supply these [Kubernetes Secrets](https://kubernetes.io/docs/concepts/configuration/secret/) in the same namespace. The sample projects three independent Secrets into one read-only directory. You can adapt the volume sources to your secret manager while retaining the same paths.
 
    | Secret | Key | Mounted filename |

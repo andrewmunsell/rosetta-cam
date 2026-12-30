@@ -75,7 +75,7 @@ Run the [working example](../example_test.go) with `go test -run '^ExampleOpen$'
 - A [camera adapter](../adapter.go) reports cached capabilities, watches events and supplies a cancellable stream. Emit immutable 480×270 JPEGs or [complete H.264 or H.265 pictures](media.md#source-contract). In `AttachOnly` mode the camera must stay asleep until it starts streaming on its own.
 - A camera that supports [scheduled snapshots](configuration.md#scheduled-background-refresh) implements `SnapshotCameraAdapter.CaptureSnapshot`. The adapter chooses the capture method. Only a recorder implementing `BackgroundRenderer` receives the private picture for the blurred background.
 - A recorder reads updates and snapshots through its own port. Only recorders with explicit permission can request, renew or end a viewing session. See [input timing](media.md#measuring-the-first-live-input) for the optional frame rate and status preferences.
-- [`virtualcam.New`](../virtualcam/config.go) creates a passive ONVIF device for one camera. Supply its password file and advertised IPv4 address. Wait for `Ready()` with a timeout and check the shutdown error if startup fails.
+- [`virtualcam.New`](../virtualcam/config.go) creates a passive ONVIF device for one camera. Supply its password file and an advertised IPv4 address or DNS name reachable by the recorder. Wait for `Ready()` with a timeout and check the shutdown error if startup fails.
 
 The [simulators](../testkit/sim) provide event controls, counters and a bounded history. The [capture recorder](../testkit/capture) writes frames until shutdown. Use it for bounded runs.
 

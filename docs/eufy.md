@@ -66,6 +66,8 @@ cameras:
 
 The SDK must identify a separate hub with a P2P connection and a unique channel for the camera. The hub must send [viewer counts](https://github.com/abz2much/anker-eufy-security/blob/main/docs/protocol/media.md) on that channel. Rosetta Cam listens on the hub so it won’t keep a standalone battery camera awake.
 
+The adapter checks the cloud inventory roughly every ten minutes, including when it initially finds no matching hub. If a camera moves, the adapter stops following the old channel before using the new one. An incomplete inventory pauses live-view monitoring and triggers another check after 30 seconds. These checks do not wake the camera.
+
 Viewer counts don’t identify a person or app. **Any external viewer can cause live pictures to reach the NVR**, where they may be recorded. The worker never forwards app credentials or takes control of another viewer's session.
 
 An external viewer starts a separate video pull or shares Rosetta Cam's existing pull. The worker subtracts its own viewer from the count. Closing the last external view releases this demand. An overlapping motion hold or authorized viewer can keep the stream open. The follow feature raises no ONVIF motion alarm and is independent of `motionHold`. The `maxLive` battery limit still applies. A lost control connection clears external demand. If a notification is missed, the view can be missed or continue until the hard limit. Open the app after the proxy is online when testing.

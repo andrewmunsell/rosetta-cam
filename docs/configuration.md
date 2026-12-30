@@ -151,7 +151,7 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 
 | Field under `onvif` | Default | Meaning |
 | --- | --- | --- |
-| `advertisedHost` | Required | Reachable IPv4 address, usually the host LAN address when using Docker port publishing. |
+| `advertisedHost` | Required | IPv4 address or ASCII DNS name the recorder can resolve and reach. With Docker port publishing, use the host’s LAN address or name. |
 | `listenHost` | `127.0.0.1` | Local IPv4 address. Set `0.0.0.0` inside a container with published ports. |
 | `onvifPort`, `rtspPort` | 8080, 8554 | Two distinct TCP listeners. |
 | `advertisedOnvifPort`, `advertisedRtspPort` | Listener ports | Override to match the externally published ports when using NAT. |
@@ -168,7 +168,7 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 
 Validation checks the settings and rejects duplicate identities and overlapping endpoints. Startup reads each secret, binds the ports and prepares the cached H.264 status images with `rosetta-media`. Rotate credentials by replacing the mounted file and restarting. The first video keyframe must be ready on every device before the scheduled events begin. If startup fails, the configured run exits with a recorder error.
 
-During continuous operation, a recorder that fails after startup goes offline. Rosetta Cam logs its ID and keeps the other devices running. Restart to restore the failed device. If the last output fails, Rosetta Cam exits so the container manager can restart it. Timed simulations still stop on the first recorder error.
+During continuous operation, a recorder that fails after startup goes offline. Rosetta Cam logs its ID and keeps the other devices running. When a camera loses its last recorder, automatic pulls stop so another camera can use the shared hub. Restart to restore the failed device. If the last output fails, Rosetta Cam exits so the container manager can restart it. Timed simulations still stop on the first recorder error.
 
 HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a dedicated password per camera. A snapshot, a profile lookup and an RTSP reader all leave the simulated camera asleep until the scenario triggers it.
 
