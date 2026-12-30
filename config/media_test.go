@@ -8,6 +8,39 @@ import (
 	"rosettacam/virtualcam"
 )
 
+func TestAutoFPSWithVideoIdentifiers(t *testing.T) {
+	t.Setenv("PATH", "")
+	const doc = `apiVersion: rosettacam/v1
+cameras: {fps: {type: sim}}
+recorders:
+  video:
+    type: onvif
+    cameras: [fps]
+    onvif:
+      advertisedHost: 192.0.2.10
+      username: test
+      passwordFile: yard.password
+      video: {fps: auto}
+  streams:
+    type: onvif
+    cameras: [fps]
+    onvif:
+      advertisedHost: 192.0.2.11
+      identity: other
+      onvifPort: 8081
+      rtspPort: 8555
+      username: test
+      passwordFile: yard.password
+      mainStream: fps
+      streams:
+        fps: {fps: auto}
+        preview: {fps: 5}
+`
+	if _, err := config.Load(writeConfig(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDynamicTimingPerCamera(t *testing.T) {
 	t.Setenv("PATH", "")
 	doc := withEufy + `  main:

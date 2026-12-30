@@ -100,7 +100,7 @@ func Load(path string) (*Plan, error) {
 	}
 
 	var doc document
-	if err := yaml.Load(data, &doc, yaml.WithKnownFields(), yaml.WithUniqueKeys()); err != nil {
+	if err := decodeDocument(data, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w: %v", path, rc.ErrInvalid, err)
 	}
 	abs, err := filepath.Abs(path)
@@ -115,6 +115,60 @@ func Load(path string) (*Plan, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return plan, nil
+}
+
+// The Go API uses zero for automatic frame rate. Normalize the YAML spelling
+// on the original mapping tree, keeping duplicate keys and source locations
+// intact for the strict decoder. Never expand aliases while walking the tree.
+func decodeDocument(data []byte, doc *document) error {
+	var tree yaml.Node
+	if err := yaml.Load(data, &tree); err != nil {
+		return err
+	}
+	for _, root := range tree.Content {
+		if err := normalizeFPS(root, "recorders", "*", "onvif", "video"); err != nil {
+			return err
+		}
+		if err := normalizeFPS(root, "recorders", "*", "onvif", "streams", "*"); err != nil {
+			return err
+		}
+	}
+	return tree.Load(doc, yaml.WithKnownFields(), yaml.WithUniqueKeys())
+}
+
+func normalizeFPS(n *yaml.Node, path ...string) error {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 1; i < len(n.Content); i += 2 {
+		key, value := n.Content[i-1].Value, n.Content[i]
+		if len(path) > 0 {
+			if path[0] == "*" || path[0] == key {
+				if err := normalizeFPS(value, path[1:]...); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if key != "fps" {
+			continue
+		}
+		if value.Kind == yaml.AliasNode {
+			value = value.Alias
+		}
+		if value.Kind == yaml.ScalarNode && value.ShortTag() == "!!str" && value.Value == "auto" {
+			// Replace only this reference, leaving any anchored value intact.
+			v := *value
+			v.Tag, v.Style, v.Value = "!!int", 0, "0"
+			n.Content[i] = &v
+			continue
+		}
+		var fps int
+		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&fps) != nil || fps <= 0 {
+			return fmt.Errorf("line %d: fps must be auto or a positive integer", value.Line)
+		}
+	}
+	return nil
 }
 
 func (d document) build(base string) (*Plan, error) {
