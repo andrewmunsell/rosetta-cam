@@ -85,8 +85,7 @@ Install the [build prerequisites](media.md#development-and-verification) first. 
 
 | Command | Coverage |
 | --- | --- |
-| `make test` | Native media tests, Go vet and race tests, including ONVIF and RTSP on loopback |
-| `make soak` | Two readers through 100 sleep and wake cycles |
+| `make test` | Native media tests, Go vet and race tests, including ONVIF events and two concurrent RTSP readers on loopback |
 | `make load` | Up to 16 concurrent media pipelines |
 
 For adapter changes, run the [Eufy worker and integration tests](eufy.md#development-and-tests). For design context, see the [proposal](proposal.md), [architecture and security](architecture.md) and [delivery plan](delivery.md). These plans also describe work that hasn’t shipped.

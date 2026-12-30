@@ -353,7 +353,7 @@ Use a fresh session ID for each view within a camera and recorder pair. A simula
 
 ### Repeating a camera scenario
 
-For adoption and soak tests, set `simulation.repeatEvery` to a period such as `30s` and omit `duration`. The schedule repeats until shutdown. Each event must occur before the end of the period. Include both active and clear edges since camera state persists across cycles. Use camera events only. Viewer sessions have single-use IDs and belong in finite tests. The same capture limits apply to a repeating run.
+For a repeating adoption scenario, set `simulation.repeatEvery` to a period such as `30s` and omit `duration`. The schedule repeats until shutdown. Each event must occur before the end of the period. Include both active and clear edges since camera state persists across cycles. Use camera events only. Viewer sessions have single-use IDs and belong in finite tests. The same capture limits apply to a repeating run.
 
 ## Containers
 

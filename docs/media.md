@@ -141,11 +141,10 @@ Install Go 1.26+, a C11 compiler, Make, pkg-config, Python 3 and FFmpeg with lib
 make media
 export PATH="$PWD/native/media:$PATH"
 make test
-make soak
 make load
 ```
 
-`make test` builds the helper, checks the binary protocol, vets Go and runs the race suite. The [Eufy integration test](eufy.md) also needs its Node dependencies. `make soak` exercises two decoders through 100 cycles. `make load` measures 1, 4, 8 and 16 sleeping or live pipelines at 720p and 10 fps with synthetic HEVC input. It excludes RTSP clients and the vendor transport. Treat the short measurement windows as regression checks. They do not establish production capacity.
+`make test` builds the helper, checks the binary protocol, vets Go and runs the race suite. Two FFmpeg readers check motion and recovery on their original RTSP connections. The [Eufy integration tests](eufy.md#development-and-tests) also need the adapter’s Node dependencies. `make load` measures 1, 4, 8 and 16 sleeping or live pipelines at 720p and 10 fps with synthetic HEVC input. It excludes RTSP clients and the vendor transport. Treat the short measurement windows as regression checks. They do not establish production capacity.
 
 ```sh
 ROSETTA_INTEL_TEST=/dev/dri/renderD128 make test

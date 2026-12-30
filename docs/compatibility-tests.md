@@ -57,7 +57,7 @@ The [SDK fixtures](../adapters/camera/eufy/integration_test.go) verify ONVIF ala
 
 The [native worker tests](media.md#development-and-verification) cover software transcodes from JPEG, H.264 and HEVC. The [encoded loopback scenario](../virtualcam/encoded_test.go) checks one RTSP reader through codec and resolution changes, dropped video, recovery and authenticated previews. The Intel image has been checked under emulation for missing-device handling and explicit software fallback. This check does not establish hardware acceleration on a physical Intel GPU.
 
-The [wire tests](../virtualcam/interop_test.go) use real authenticated SOAP, PullPoint and RTSP/TCP sessions on loopback. An FFmpeg decoder verifies the transition from a sleeping card to animated video and back. The self-waking scenario attaches to two source sessions across an outage with zero wake commands. The two-reader soak checks 100 cycles with no reconnects or additional wakes. This evidence covers the software path only.
+The [wire tests](../virtualcam/interop_test.go) use real authenticated SOAP, PullPoint and RTSP/TCP sessions on loopback. Two FFmpeg decoders follow the sleeping card, live video and return to sleep on their original connections. The motion test expects exactly one wake. The self-waking scenario covers an outage and recovery with two attachments and zero wake commands. This evidence covers the software path only.
 
 | Simulated recorder | Simulated source | Passive snapshots | Live video trigger | Explicit viewer request |
 | --- | --- | --- | --- | --- |

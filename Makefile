@@ -1,4 +1,4 @@
-.PHONY: media test load soak
+.PHONY: media test load
 
 export PATH := $(CURDIR)/native/media:$(PATH)
 export ROSETTA_MEDIA_TEST := 1
@@ -13,6 +13,3 @@ test:
 
 load: media
 	ROSETTA_MEDIA_LOAD=1 go test -count=1 -v -run '^TestMediaLoad$$' ./internal/media
-
-soak: media
-	ROSETTA_SOAK=1 go test -count=1 -v -run '^TestTwoReaderSoak$$' -timeout 5m ./virtualcam

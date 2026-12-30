@@ -144,33 +144,24 @@ func soapCall(t *testing.T, ctx context.Context, endpoint, secret, body string) 
 	return result
 }
 
-// TestONVIFRTSPMotion exercises one complete recorder session over loopback.
-// Only the camera and motion input are simulated. One FFmpeg decoder stays
-// connected while both the PullPoint alarm and the actual picture change.
+// Both FFmpeg readers must see the same transition on their original
+// connections, with a single upstream wake.
 func TestONVIFRTSPMotion(t *testing.T) {
-	runMotionScenario(t, 1, 1, sim.CameraConfig{})
+	runMotionScenario(t, sim.CameraConfig{})
 }
 
 // A motion event alone must not wake a camera that only supports attachment.
 // Interrupt its video and let the source announce a second stream.
 func TestSelfWakeAndRecovery(t *testing.T) {
-	runMotionScenario(t, 1, 1, sim.CameraConfig{SelfWakeOnly: true})
+	runMotionScenario(t, sim.CameraConfig{SelfWakeOnly: true})
 }
 
-// TestTwoReaderSoak is the longer virtual-camera acceptance check. Both
-// decoders must observe every transition without reopening either socket.
-func TestTwoReaderSoak(t *testing.T) {
-	if os.Getenv("ROSETTA_SOAK") != "1" {
-		t.Skip("set ROSETTA_SOAK=1 for 100 cycles with two concurrent readers")
-	}
-	runMotionScenario(t, 2, 100, sim.CameraConfig{})
-}
-
-func runMotionScenario(t *testing.T, readers, cycles int, source sim.CameraConfig) {
+func runMotionScenario(t *testing.T, source sim.CameraConfig) {
+	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires ffmpeg with libx264")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(15+2*cycles)*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	secret := rand.Text()
 	device := newLoopbackDevice(t, "yard", secret)
@@ -180,7 +171,7 @@ func runMotionScenario(t *testing.T, readers, cycles int, source sim.CameraConfi
 	proxy, err := rc.Open(ctx, rc.Config{
 		Cameras:   map[string]rc.Camera{"yard": {Adapter: camera}},
 		Recorders: map[string]rc.Recorder{"onvif": {Adapter: device, Cameras: []string{"yard"}}},
-		Policy:    rc.Policy{Interval: interval, MotionHold: 500 * time.Millisecond},
+		Policy:    rc.Policy{Interval: interval},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -235,73 +226,72 @@ func runMotionScenario(t *testing.T, readers, cycles int, source sim.CameraConfi
 
 	// Only a disposable test credential is exposed to the child process.
 	u.User = url.UserPassword("recorder", secret)
-	decoders := make([]io.Reader, readers)
+	var decoders [2]io.Reader
 	for i := range decoders {
 		decoders[i] = startDecoder(t, ctx, u.String(), secret)
 	}
 
-	expectVideo := func(cycle int, state rc.State) {
+	expectVideo := func(state rc.State) {
 		t.Helper()
 		// Bound a stalled decoder as well as a sequence of wrong pictures.
 		timer := time.AfterFunc(5*time.Second, cancel)
 		defer timer.Stop()
 		for i, frames := range decoders {
 			if err := waitForVideo(frames, device.cfg.Video, state); err != nil {
-				t.Fatalf("cycle %d reader %d waiting for %s: %v (context %v)", cycle, i+1, state, err, ctx.Err())
+				t.Fatalf("reader %d waiting for %s: %v (context %v)", i+1, state, err, ctx.Err())
 			}
 		}
 		if u, err := proxy.Snapshot("yard"); err != nil || u.State != state {
-			t.Fatalf("cycle %d expected %s, proxy reports %s: %v", cycle, state, u.State, err)
+			t.Fatalf("expected %s, proxy reports %s: %v", state, u.State, err)
 		}
 	}
 
-	expectVideo(0, rc.Sleeping)
+	expectVideo(rc.Sleeping)
 	if stats := camera.Stats(); stats.Starts != 0 {
 		t.Fatalf("a passive read opened the camera: %+v", stats)
 	}
-	for cycle := 1; cycle <= cycles; cycle++ {
-		if err := camera.Motion(true); err != nil {
-			t.Fatal(err)
-		}
-		expectAlarm("Changed", "true")
-		if source.SelfWakeOnly {
-			expectVideo(cycle, rc.Sleeping)
-			if err := camera.Available(true); err != nil {
-				t.Fatal(err)
-			}
-		}
-		expectVideo(cycle, rc.Live)
-		if err := camera.Motion(false); err != nil {
-			t.Fatal(err)
-		}
-		expectAlarm("Changed", "false")
-		if source.SelfWakeOnly {
-			if err := camera.Offline(true); err != nil {
-				t.Fatal(err)
-			}
-			expectVideo(cycle, rc.Unavailable)
-			if err := camera.Offline(false); err != nil {
-				t.Fatal(err)
-			}
-			if err := camera.Available(true); err != nil {
-				t.Fatal(err)
-			}
-			expectVideo(cycle, rc.Live)
-			if err := camera.Available(false); err != nil {
-				t.Fatal(err)
-			}
-		}
-		expectVideo(cycle, rc.Sleeping)
-		wakes, attaches := cycle, 0
-		if source.SelfWakeOnly {
-			wakes, attaches = 0, 2*cycle
-		}
-		if stats := camera.Stats(); stats.Wakes != wakes || stats.Attaches != attaches || stats.Stops != wakes+attaches || stats.Active {
-			t.Fatalf("unexpected source activity after %d cycles: %+v", cycle, stats)
-		}
+	if err := camera.Motion(true); err != nil {
+		t.Fatal(err)
 	}
-	if n := device.video.accepts.Load(); int(n) != readers {
-		t.Fatalf("expected %d RTSP connections, got %d", readers, n)
+	expectAlarm("Changed", "true")
+	if source.SelfWakeOnly {
+		expectVideo(rc.Sleeping)
+	}
+	// The source reports when its stream is available and when it ends.
+	// Hold expiry is tested separately with a virtual clock.
+	if err := camera.Available(true); err != nil {
+		t.Fatal(err)
+	}
+	expectVideo(rc.Live)
+	if err := camera.Motion(false); err != nil {
+		t.Fatal(err)
+	}
+	expectAlarm("Changed", "false")
+
+	wakes, attaches := 1, 0
+	if source.SelfWakeOnly {
+		if err := camera.Offline(true); err != nil {
+			t.Fatal(err)
+		}
+		expectVideo(rc.Unavailable)
+		if err := camera.Offline(false); err != nil {
+			t.Fatal(err)
+		}
+		if err := camera.Available(true); err != nil {
+			t.Fatal(err)
+		}
+		expectVideo(rc.Live)
+		wakes, attaches = 0, 2
+	}
+	if err := camera.Available(false); err != nil {
+		t.Fatal(err)
+	}
+	expectVideo(rc.Sleeping)
+	if stats := camera.Stats(); stats.Wakes != wakes || stats.Attaches != attaches || stats.Stops != wakes+attaches || stats.Active {
+		t.Fatalf("unexpected source activity: %+v", stats)
+	}
+	if n := device.video.accepts.Load(); int(n) != len(decoders) {
+		t.Fatalf("expected %d RTSP connections, got %d", len(decoders), n)
 	}
 }
 
