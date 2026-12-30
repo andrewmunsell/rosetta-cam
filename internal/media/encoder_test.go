@@ -18,7 +18,12 @@ func TestNormalize(t *testing.T) {
 	if cfg, err := (Config{}).Normalize(); err != nil || cfg != (Config{1280, 720, 10, 1500}) {
 		t.Fatalf("defaults %+v: %v", cfg, err)
 	}
-	for _, c := range []Config{{Width: 641}, {Height: 271}, {Height: 2162}, {Width: 8}, {FPS: 31}, {FPS: -1}, {BitrateKbps: 5}, {BitrateKbps: 50001}} {
+	for _, c := range []Config{{Width: 3840, Height: 2160}, {Width: 2160, Height: 3840}, {Width: 1440, Height: 2560}} {
+		if _, err := c.Normalize(); err != nil {
+			t.Errorf("rejected %+v: %v", c, err)
+		}
+	}
+	for _, c := range []Config{{Width: 641}, {Height: 271}, {Width: 2162, Height: 2162}, {Height: 3842}, {Width: 3842}, {Width: 8}, {FPS: 31}, {FPS: -1}, {BitrateKbps: 5}, {BitrateKbps: 50001}} {
 		if _, err := c.Normalize(); err == nil {
 			t.Errorf("accepted %+v", c)
 		}

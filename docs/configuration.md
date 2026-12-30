@@ -160,7 +160,7 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 | `name` | Camera ID | Display name, up to 96 bytes. |
 | `identity` | Camera ID | Stable unique ID used for the serial number, UUID and virtual MAC address. Preserve across restarts. |
 | `discoveryInterface` | Disabled | Interface name visible to this process for IPv4 WS-Discovery probes on UDP 3702. Enable only where multicast reaches the NVR. |
-| `video.width`, `video.height` | 1280, 720 | Even dimensions, 16–3840 by 16–2160. The encoder preserves aspect ratio and pads the frame. |
+| `video.width`, `video.height` | 1280, 720 | Even dimensions of at least 16 pixels, up to 3840×2160 landscape or 2160×3840 portrait. The encoder preserves aspect ratio and pads the frame. |
 | `video.fps` | `auto` | [Measure once](#frame-rate-per-stream) or override with an integer from 1 to 30. Also applies to `streams.<id>.fps`. |
 | `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
 | `streams` | One profile from `video` | Named profiles for this device. Use either `streams` or `video`. |

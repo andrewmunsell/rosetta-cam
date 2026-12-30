@@ -290,7 +290,7 @@ int main(int argc, char **argv)
     av_log_set_level(AV_LOG_QUIET);
     Worker w = {0};
     if (argc != 7 || !(w.width = number(argv[1], 16, 3840)) || w.width % 2 ||
-        !(w.height = number(argv[2], 16, 2160)) || w.height % 2 ||
+        !(w.height = number(argv[2], 16, 3840)) || w.height % 2 || FFMIN(w.width, w.height) > 2160 ||
         !(w.fps = number(argv[3], 1, 30)) || !(w.kbps = number(argv[4], 64, 50000)) ||
         (strcmp(argv[5], "software") && strcmp(argv[5], "intel"))) {
         fputs("invalid media configuration\n", stderr);

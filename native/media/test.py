@@ -149,6 +149,18 @@ class Protocol(unittest.TestCase):
                         self.assertIn(1, nals)
                 self.assertEqual(len(grayscale("h264", b"".join(frames[2:]))), 320 * 180 * 2)
 
+    def test_portrait_output(self):
+        for profile in [(2162, 2162), (3842, 1080), (1080, 3842)]:
+            self.assertEqual(launch("software", "-", b"", profile).returncode, 2)
+        req = [message(H264, fixture(H264, "360x640")[0]), message(TICK), message(BACKGROUND)]
+        for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+            with self.subTest(backend=backend):
+                _, frame, background = self.exchange(req, backend, device, (1440, 2560))
+                pixels = grayscale("h264", frame)
+                self.assertEqual(len(pixels), 1440 * 2560)
+                self.assertGreater(min(pixels[0], pixels[-1]), 220)
+                self.assertEqual(unpack_from(">HH", background, background.index(b"\xff\xc0") + 5), (640, 360))
+
     def test_single_delayed_keyframe(self):
         # The stream advertises reordering, but there is no second frame.
         for op in (H264, HEVC):

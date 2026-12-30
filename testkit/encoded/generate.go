@@ -19,7 +19,8 @@ import (
 // Each access unit includes an AUD. The first has parameter sets and an IDR.
 // No B-frames are used, so decode and presentation times are identical.
 func Generate(ctx context.Context, codec rc.Codec, width, height, fps int, marker uint8) ([]rc.VideoPacket, error) {
-	if width < 64 || width > 3840 || width%2 != 0 || height < 64 || height > 2160 || height%2 != 0 || fps < 1 || fps > 60 {
+	if min(width, height) < 64 || min(width, height) > 2160 || max(width, height) > 3840 ||
+		width%2 != 0 || height%2 != 0 || fps < 1 || fps > 60 {
 		return nil, rc.ErrInvalid
 	}
 	frames := strconv.Itoa(fps)

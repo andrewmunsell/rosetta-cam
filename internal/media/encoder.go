@@ -32,10 +32,10 @@ func (c Config) Normalize() (Config, error) {
 		c.BitrateKbps = 1500
 	}
 	switch {
-	case c.Width < 16 || c.Width > 3840 || c.Width%2 != 0:
-		return Config{}, errors.New("width must be even and between 16 and 3840")
-	case c.Height < 16 || c.Height > 2160 || c.Height%2 != 0:
-		return Config{}, errors.New("height must be even and between 16 and 2160")
+	case min(c.Width, c.Height) < 16 || c.Width%2 != 0 || c.Height%2 != 0:
+		return Config{}, errors.New("width and height must be even and at least 16")
+	case max(c.Width, c.Height) > 3840 || min(c.Width, c.Height) > 2160:
+		return Config{}, errors.New("video must fit within 3840×2160 or 2160×3840")
 	case c.FPS < 1 || c.FPS > MaxFPS:
 		return Config{}, errors.New("fps must be between 1 and 30")
 	case c.BitrateKbps < 64 || c.BitrateKbps > 50000:
