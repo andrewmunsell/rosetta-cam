@@ -102,13 +102,13 @@ export function usesP2P(client: EufyMega, serial: string, purpose?: 'live') {
 
 // SDK 0.8 can infer wired power from a missing battery capability. Require
 // affirmative evidence from this camera, never from its parent station.
-// 6445 must have been reported before trusting the supply mode default.
+// Both supply modes can have SDK defaults even without a device report.
 function livePower(client: EufyMega, device: Awaited<ReturnType<EufyMega['getDevice']>>, listed: EufyDevice) {
   const battery = device.thingValue?.('device_is_battery_device')
   const supply = device.thingValue?.('device_power_supply_mode')
   const mains = battery === 'false' || battery === '0' ||
     (listed.params?.[6445] !== undefined && (supply === '2' || supply === '5')) ||
-    (supply === undefined && device.thingValue?.('power_source_mode') === '3')
+    (supply === undefined && listed.params?.[2111] !== undefined && device.thingValue?.('power_source_mode') === '3')
   return mains && client.powerTierOf(listed.sn) === 'wired' ? 'wired' : 'battery'
 }
 

@@ -141,7 +141,8 @@ test('only confirmed mains power bypasses the SDK battery cutoff', async t => {
     ['mains', 'wired', 'false', undefined, false, undefined, true],
     ['wired supply', 'wired', 'true', '2', true, undefined, true],
     ['charger', 'wired', 'true', '5', true, undefined, true],
-    ['AC', 'wired', undefined, undefined, false, '3', true],
+    ['unreported AC', 'wired', 'true', undefined, false, '3', false],
+    ['AC', 'wired', 'true', undefined, true, '3', true],
   ] as const) {
     const camera = 'camera'
     const properties: Record<string, string | undefined> = {
@@ -155,7 +156,7 @@ test('only confirmed mains power bypasses the SDK battery cutoff', async t => {
     Object.assign(Reflect.get(client, 'mega'), {
       async post(_: string, path: string) {
         return path.endsWith('/get_devs_list') ? { devices: [{ device_sn: camera, category: 'eufy_security',
-          params: reported ? [{ param_type: 6445, param_value: supply }] : [] }] } : {}
+          params: reported ? [{ param_type: ac ? 2111 : 6445, param_value: ac ?? supply }] : [] }] } : {}
       },
     })
     Object.assign(client, {
