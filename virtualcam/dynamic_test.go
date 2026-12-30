@@ -1,0 +1,146 @@
+package virtualcam
+
+import (
+	"context"
+	"crypto/rand"
+	"net/url"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/pion/rtp"
+
+	rc "rosettacam"
+	"rosettacam/testkit/encoded"
+)
+
+// Keep one reader open through shared and exclusive playback, including a
+// real transcode. Measure the RTP timeline rather than local arrival jitter.
+func TestDynamicRTSPCadence(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil && os.Getenv("ROSETTA_MEDIA_TEST") != "1" {
+		t.Skip("requires ffmpeg with libx264")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	secret := rand.Text()
+	device := newLoopbackDevice(t, "yard", secret)
+	camera := encoded.NewCamera("yard")
+	const sourceFPS = 10
+	clip, err := encoded.Generate(ctx, rc.CodecH264, 320, 180, sourceFPS, 192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := rc.Open(ctx, rc.Config{
+		Cameras:   map[string]rc.Camera{"yard": {Adapter: camera}},
+		Recorders: map[string]rc.Recorder{"device": {Adapter: device, Cameras: []string{"yard"}}},
+		Policy:    rc.Policy{Interval: 50 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := proxy.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-device.Ready():
+	case <-ctx.Done():
+		t.Fatal("device not ready")
+	}
+
+	play := func(query string) (*gortsplib.Client, <-chan uint32) {
+		t.Helper()
+		u, err := base.ParseURL(device.StreamURL() + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.User = url.UserPassword("recorder", secret)
+		tcp := gortsplib.ProtocolTCP
+		c := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host, Protocol: &tcp}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		desc, _, err := c.Describe(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f *format.H264
+		m := desc.FindFormat(&f)
+		if m == nil {
+			t.Fatal("missing H.264")
+		}
+		if _, err := c.Setup(desc.BaseURL, m, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		timestamps := make(chan uint32, 512)
+		c.OnPacketRTP(m, f, func(p *rtp.Packet) {
+			if p.Marker { // one sample per access unit, including fragmented IDRs
+				select {
+				case timestamps <- p.Timestamp:
+				case <-ctx.Done():
+				}
+			}
+		})
+		if _, err := c.Play(nil); err != nil {
+			t.Fatal(err)
+		}
+		return c, timestamps
+	}
+
+	// A change may interrupt a partial second or replace a sleeping image.
+	// Wait for consecutive intervals after the transition.
+	expect := func(stage string, pts <-chan uint32, step uint32, count int) {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		var last, delta uint32
+		first := true
+		for matched := 0; matched < count; {
+			select {
+			case ts := <-pts:
+				if !first {
+					delta = ts - last
+					if delta == 0 || delta > 90000 {
+						t.Fatalf("%s: RTP timeline jumped by %d ticks", stage, delta)
+					}
+					if delta == step {
+						matched++
+					} else {
+						matched = 0
+					}
+				}
+				first, last = false, ts
+			case <-timeout:
+				t.Fatalf("%s: expected %d ticks per frame, last delta %d", stage, step, delta)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+
+	_, dynamic := play("?videozfpsmode=dynamic&videozminfps=1")
+	expect("sleep", dynamic, 90000, 2)
+	plain, fixed := play("")
+	step := uint32(90000 / device.cfg.Video.FPS)
+	expect("mixed dynamic reader", dynamic, step, 4)
+	expect("mixed plain reader", fixed, step, 4)
+	plain.Close()
+	expect("alone again", dynamic, 90000, 1)
+
+	if err := camera.Play(clip); err != nil {
+		t.Fatal(err)
+	}
+	expect("live camera", dynamic, 90000/sourceFPS, 4)
+	if err := camera.Sleep(); err != nil {
+		t.Fatal(err)
+	}
+	expect("return to sleep", dynamic, 90000, 2)
+	if n := device.video.accepts.Load(); n != 2 {
+		t.Fatalf("expected two RTSP connections throughout, got %d", n)
+	}
+}

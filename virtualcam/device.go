@@ -112,7 +112,9 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	start(server.Wait)
 	for i, pipeline := range pipelines {
 		start(func() error {
-			return pipeline.Run(ctx, func(au [][]byte, pts int64) error {
+			return pipeline.RunAdaptive(ctx, func() bool {
+				return server.DynamicFPS(paths[i])
+			}, func(au [][]byte, pts int64) error {
 				return server.PublishPath(paths[i], au, pts)
 			})
 		})
