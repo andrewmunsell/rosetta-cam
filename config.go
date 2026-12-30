@@ -16,6 +16,9 @@ type Config struct {
 
 type Camera struct {
 	Adapter CameraAdapter
+	// SnapshotSchedule is a union of local five-field cron expressions.
+	// An empty slice disables scheduled wakes.
+	SnapshotSchedule []string
 	// Group limits cameras sharing one hub to one simultaneous stream.
 	// An empty group is unconstrained.
 	Group string
@@ -89,16 +92,21 @@ func (cfg Config) Validate() error {
 			return fmt.Errorf("%w: camera %q", ErrInvalid, id)
 		}
 	}
+	background := make(map[string]bool)
 	for id, r := range cfg.Recorders {
 		if !ValidID(id) || r.Adapter == nil || len(r.Cameras) == 0 {
 			return fmt.Errorf("%w: recorder %q", ErrInvalid, id)
 		}
+		_, renders := r.Adapter.(BackgroundRecorder)
 		seen := map[string]bool{}
 		for _, cam := range r.Cameras {
 			if _, ok := cfg.Cameras[cam]; !ok || seen[cam] {
 				return fmt.Errorf("%w: recorder %q mapping %q", ErrInvalid, id, cam)
 			}
 			seen[cam] = true
+			if renders {
+				background[cam] = true
+			}
 		}
 		if len(r.Qualities) > 0 {
 			if len(r.Cameras) != 1 {
@@ -118,6 +126,21 @@ func (cfg Config) Validate() error {
 				}
 				used[q] = true
 			}
+		}
+	}
+	for id, c := range cfg.Cameras {
+		if len(c.SnapshotSchedule) == 0 {
+			continue
+		}
+		if _, err := parseSchedule(c.SnapshotSchedule); err != nil {
+			return fmt.Errorf("%w: cameras.%s.snapshotSchedule: %v", ErrInvalid, id, err)
+		}
+		caps := c.Adapter.Capabilities()
+		if !caps.SnapshotWake && !caps.RemoteWake {
+			return fmt.Errorf("%w: cameras.%s.snapshotSchedule requires an adapter that can wake the camera", ErrInvalid, id)
+		}
+		if !background[id] {
+			return fmt.Errorf("%w: cameras.%s.snapshotSchedule requires a recorder that renders backgrounds", ErrInvalid, id)
 		}
 	}
 	return nil

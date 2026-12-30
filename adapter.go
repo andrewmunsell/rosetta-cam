@@ -58,6 +58,9 @@ type QualityCameraAdapter interface {
 
 type Capabilities struct {
 	RemoteWake bool
+	// SnapshotWake permits a private SnapshotOnly pull independently of
+	// live wake permission. A native still adapter can emit one JPEG.
+	SnapshotWake bool
 }
 
 type OpenMode uint8
@@ -66,6 +69,9 @@ const (
 	// AttachOnly must never issue a wake command.
 	AttachOnly OpenMode = iota
 	AllowWake
+	// SnapshotOnly may wake for a single background image. The core
+	// cancels after the first usable JPEG or independent video picture.
+	SnapshotOnly
 )
 
 type EventKind uint8
@@ -129,6 +135,15 @@ type Frame struct {
 // this recorder. The proxy revokes its outstanding demand on disconnection.
 type RecorderAdapter interface {
 	Run(ctx context.Context, port RecorderPort) error
+}
+
+// BackgroundRecorder is an optional, private status-artwork input. The
+// still must only be used to produce a blurred background. Never expose it
+// as live video, a snapshot response or a recording. Calls may overlap Run
+// and must honor cancellation. Discard captures older than a real session.
+type BackgroundRecorder interface {
+	RecorderAdapter
+	RefreshBackground(ctx context.Context, camera string, capturedAt time.Time, still Frame) error
 }
 
 // RecorderPort grants passive access to mapped cameras. Request requires an

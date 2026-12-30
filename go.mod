@@ -6,6 +6,7 @@ require (
 	github.com/bluenviron/gortsplib/v5 v5.8.0
 	github.com/bluenviron/mediacommon/v2 v2.11.0
 	github.com/pion/rtp v1.10.6
+	github.com/robfig/cron/v3 v3.0.1
 	go.yaml.in/yaml/v4 v4.0.0
 	google.golang.org/protobuf v1.36.8
 )

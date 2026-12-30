@@ -1,0 +1,219 @@
+package rosettacam_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	rc "rosettacam"
+	"rosettacam/internal/picture"
+	"rosettacam/testkit/sim"
+)
+
+// This recorder deliberately knows nothing about ONVIF or the camera brand.
+type backgroundSink struct {
+	*sim.Recorder
+	photos chan rc.Frame
+}
+
+func (s backgroundSink) RefreshBackground(_ context.Context, _ string, _ time.Time, f rc.Frame) error {
+	s.photos <- f
+	return nil
+}
+
+func scheduleConfig(c rc.CameraAdapter, rules ...string) (rc.Config, backgroundSink) {
+	sink := backgroundSink{sim.NewRecorder(200), make(chan rc.Frame, 8)}
+	return rc.Config{
+		Cameras:   map[string]rc.Camera{"a": {Adapter: c, SnapshotSchedule: rules}},
+		Recorders: map[string]rc.Recorder{"cards": {Adapter: sink, Cameras: []string{"a"}}},
+		Policy:    rc.Policy{Interval: time.Second},
+	}, sink
+}
+
+func nextMinute() {
+	now := time.Now()
+	time.Sleep(now.Truncate(time.Minute).Add(time.Minute).Sub(now))
+	synctest.Wait()
+}
+
+func TestPrivateSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := sim.NewCamera("a", sim.CameraConfig{Latency: 2 * sec})
+		cfg, sink := scheduleConfig(c, "*/2 * * * *", "1-2 * * * *")
+		monitor := sim.NewRecorder(200)
+		cfg.Recorders["monitor"] = rc.Recorder{Adapter: monitor, Cameras: []string{"a"}}
+		p := open(t, cfg)
+		defer p.Close()
+		initial := check(t, p, "a", rc.Sleeping, false)
+		if c.Stats().Starts != 0 {
+			t.Fatal("schedule woke on startup")
+		}
+		for i := 1; i <= 2; i++ {
+			nextMinute()
+			check(t, p, "a", rc.Sleeping, false)
+			if !c.Stats().Active {
+				t.Fatal("missed scheduled wake")
+			}
+			time.Sleep(3 * sec)
+			check(t, p, "a", rc.Sleeping, false)
+			if s := c.Stats(); s.Wakes != i || s.Frames != i || s.Stops != i || s.Active {
+				t.Fatalf("wanted one short pull per matching minute, got %+v", s)
+			}
+			if len(sink.photos) != 1 || bytes.Equal((<-sink.photos).JPEG, initial.Frame.JPEG) {
+				t.Fatal("missing private image")
+			}
+		}
+		nextMinute()
+		if c.Stats().Wakes != 2 {
+			t.Fatal("woke outside schedule")
+		}
+		for _, r := range []*sim.Recorder{sink.Recorder, monitor} {
+			for _, u := range r.History("a") {
+				if u.State != rc.Sleeping || u.Motion || u.Fault != "" || u.Frame.Video != nil || !bytes.Equal(u.Frame.JPEG, initial.Frame.JPEG) {
+					t.Fatal("scheduled picture or state leaked to recorder")
+				}
+			}
+		}
+	})
+}
+
+func TestRefreshSkipsLiveOfflineAndDoesNotRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := sim.NewCamera("a", sim.CameraConfig{})
+		cfg, sink := scheduleConfig(c, "* * * * *")
+		p := open(t, cfg)
+		defer p.Close()
+		must(t, c.Offline(true))
+		check(t, p, "a", rc.Unavailable, false)
+		nextMinute()
+		must(t, c.Offline(false))
+		check(t, p, "a", rc.Sleeping, false)
+		if c.Stats().Wakes != 0 {
+			t.Fatal("caught up missed schedule")
+		}
+		time.Sleep(59 * sec)
+		must(t, p.Wake("a", 3*sec))
+		check(t, p, "a", rc.Live, false)
+		nextMinute()
+		check(t, p, "a", rc.Live, false)
+		time.Sleep(4 * sec)
+		check(t, p, "a", rc.Sleeping, false)
+		c.Stall(true)
+		nextMinute()
+		time.Sleep(25 * sec)
+		check(t, p, "a", rc.Sleeping, false)
+		if s := c.Stats(); s.Wakes != 2 || s.Stops != 2 || len(sink.photos) != 0 {
+			t.Fatalf("unexpected retry or takeover: %+v", s)
+		}
+	})
+}
+
+func TestRealDemandPreemptsRefresh(t *testing.T) {
+	for _, other := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			a := sim.NewCamera("a", sim.CameraConfig{Latency: 4 * sec})
+			cfg, sink := scheduleConfig(a, "* * * * *")
+			source := cfg.Cameras["a"]
+			source.Group = "hub"
+			cfg.Cameras["a"] = source
+			id, c := "a", a
+			if other {
+				id, c = "b", sim.NewCamera("b", sim.CameraConfig{})
+				cfg.Cameras[id] = rc.Camera{Adapter: c, Group: "hub"}
+			}
+			p := open(t, cfg)
+			defer p.Close()
+			nextMinute()
+			if !a.Stats().Active {
+				t.Fatal("expected background pull")
+			}
+			must(t, c.Motion(true))
+			synctest.Wait()
+			time.Sleep(5 * sec)
+			check(t, p, id, rc.Live, true)
+			if s := a.Stats(); s.Stops != 1 || len(sink.photos) != 0 {
+				t.Fatalf("private pull did not yield: %+v", s)
+			}
+		})
+	}
+}
+
+func TestRefreshSerializesSharedHub(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := sim.NewCamera("a", sim.CameraConfig{Latency: 2 * sec}), sim.NewCamera("b", sim.CameraConfig{Latency: 2 * sec})
+		cfg, sink := scheduleConfig(a, "* * * * *")
+		for id, c := range map[string]*sim.Camera{"a": a, "b": b} {
+			cfg.Cameras[id] = rc.Camera{Adapter: c, Group: "hub", SnapshotSchedule: []string{"* * * * *"}}
+		}
+		cfg.Recorders["cards"] = rc.Recorder{Adapter: sink, Cameras: []string{"a", "b"}}
+		p := open(t, cfg)
+		defer p.Close()
+		nextMinute()
+		if !a.Stats().Active || b.Stats().Active {
+			t.Fatal("simultaneous hub wakes")
+		}
+		time.Sleep(6 * sec)
+		synctest.Wait()
+		if len(sink.photos) != 2 || b.Stats().Stops != 1 || a.Stats().Stops != 1 {
+			t.Fatal("expected sequential captures")
+		}
+	})
+}
+
+type stillOnly struct{ *sim.Camera }
+
+func (stillOnly) Capabilities() rc.Capabilities { return rc.Capabilities{SnapshotWake: true} }
+func (s stillOnly) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Frame)) error {
+	if mode != rc.SnapshotOnly {
+		return rc.ErrDenied
+	}
+	emit(rc.Frame{JPEG: picture.Live("a", 3)})
+	return nil
+}
+
+func TestSnapshotOnlyPermission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := stillOnly{sim.NewCamera("a", sim.CameraConfig{})}
+		cfg, sink := scheduleConfig(c, "* * * * *")
+		p := open(t, cfg)
+		defer p.Close()
+		if !errors.Is(p.Wake("a", sec), rc.ErrUnsupported) {
+			t.Fatal("snapshot permission granted live wake")
+		}
+		nextMinute()
+		if len(sink.photos) != 1 {
+			t.Fatal("dedicated still source not used")
+		}
+		must(t, c.Motion(true))
+		check(t, p, "a", rc.Sleeping, true)
+	})
+}
+
+func TestSnapshotScheduleValidation(t *testing.T) {
+	camera := sim.NewCamera("a", sim.CameraConfig{})
+	cfg, _ := scheduleConfig(camera)
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"", "@hourly", "60 * * * *", "*/0 * * * *", "* * * * * *", "TZ=UTC", "bad"} {
+		cfg, _ := scheduleConfig(camera, "0 8 * * MON-FRI", rule)
+		if !errors.Is(cfg.Validate(), rc.ErrInvalid) {
+			t.Errorf("accepted %q", rule)
+		}
+	}
+	cfg, _ = scheduleConfig(camera, "0 8 * * MON-FRI")
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Recorders["cards"] = rc.Recorder{Cameras: []string{"a"}, Adapter: sim.NewRecorder(1)}
+	if !errors.Is(cfg.Validate(), rc.ErrInvalid) {
+		t.Fatal("would wake a camera for no renderer")
+	}
+	cfg, _ = scheduleConfig(sim.NewCamera("a", sim.CameraConfig{SelfWakeOnly: true}), "* * * * *")
+	if !errors.Is(cfg.Validate(), rc.ErrInvalid) {
+		t.Fatal("would wake a passive camera")
+	}
+}

@@ -51,9 +51,19 @@ func Open(ctx context.Context, cfg Config) (*Proxy, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	p := &Proxy{ctx: ctx, cancel: cancel, policy: policy, cameras: make(map[string]*source), ports: make(map[string]*port)}
+	started := time.Now()
 	for id, c := range cfg.Cameras {
 		p.ids = append(p.ids, id)
-		p.cameras[id] = &source{Camera: c, remote: c.Adapter.Capabilities().RemoteWake, leases: make(map[session]time.Time), tracks: make(map[string]*track)}
+		caps := c.Adapter.Capabilities()
+		src := &source{Camera: c, remote: caps.RemoteWake, leases: make(map[session]time.Time), tracks: make(map[string]*track)}
+		if len(c.SnapshotSchedule) > 0 {
+			src.snapshots, _ = parseSchedule(c.SnapshotSchedule) // checked by Validate
+			src.snapshots.advance(started)
+			if caps.SnapshotWake {
+				src.snapshots.mode = SnapshotOnly
+			}
+		}
+		p.cameras[id] = src
 	}
 	slices.Sort(p.ids)
 	// Build the union once. A passive monitor follows the first requested

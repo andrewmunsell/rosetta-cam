@@ -21,6 +21,7 @@ const (
 // actually returns, including during shutdown or hub handoff.
 type source struct {
 	Camera
+	snapshots                       snapshotSchedule
 	remote, offline, available      bool
 	motionTriggered                 bool
 	view                            viewState
@@ -270,19 +271,24 @@ func (p *Proxy) reconcile(now time.Time, tick bool) {
 	busy := make(map[string]*source)
 	for _, c := range p.cameras {
 		c.expire(now, p.policy)
-		if c.Group != "" && c.cancel != nil {
+		if c.snapshots.cancel != nil && (c.offline || c.wanted(now)) {
+			c.snapshots.cancel()
+		}
+		if c.Group != "" && (c.cancel != nil || c.snapshots.cancel != nil) {
 			busy[c.Group] = c
 		}
 	}
 	for _, priority := range []bool{true, false} {
 		for _, id := range p.ids {
 			c := p.cameras[id]
-			if c.cancel != nil || c.offline || !c.wanted(now) || now.Before(c.retryAt) || c.priority(now) != priority {
+			if c.cancel != nil || c.snapshots.cancel != nil || c.offline || !c.wanted(now) || now.Before(c.retryAt) || c.priority(now) != priority {
 				continue
 			}
 			if c.Group != "" {
 				if other := busy[c.Group]; other != nil {
-					if priority && !other.priority(now) {
+					if other.snapshots.cancel != nil {
+						other.snapshots.cancel()
+					} else if priority && !other.priority(now) {
 						other.stop()
 					}
 					continue
@@ -294,6 +300,9 @@ func (p *Proxy) reconcile(now time.Time, tick bool) {
 	}
 	for _, id := range p.ids {
 		c := p.cameras[id]
+		if tick && !c.snapshots.next.IsZero() && !now.Before(c.snapshots.next) {
+			p.scheduledSnapshot(id, c, now, busy)
+		}
 		for _, q := range c.qualities {
 			t := c.tracks[q]
 			state, fault := c.status(t, now, p.policy)
