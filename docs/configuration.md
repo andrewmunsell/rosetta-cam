@@ -102,7 +102,7 @@ Each quoted expression has five fields in order — minute, hour, day of month, 
 
 **Battery and privacy.** Each refresh briefly wakes the physical camera for one picture, even without an NVR reader. The adapter chooses the most direct supported method. [Eufy](eufy.md#scheduled-snapshots) currently requires a brief private video pull. The recorder keeps receiving the sleeping card. Only the blurred background changes in the sleeping and waking cards on all profiles, including their ONVIF JPEGs. The scene may still be recognizable and recorded. A refresh preserves the sleep time and never raises motion. Before the first real return to sleep the subtitle stays blank.
 
-**Frame rate.** If the adapter uses video and the input still needs [automatic calibration](#frame-rate-per-stream), the private pull can continue briefly after the first picture. Once the rate is locked or all profiles for that input use numeric rates, the pull stops at the first usable picture. A native still request needs no video and leaves the rate unchanged.
+**Stream measurements.** Video pulls can also supply the [resolution](#resolution-per-stream). If the input still needs an [automatic frame rate](#frame-rate-per-stream), the private pull can continue briefly after the first picture. Once the rate is locked or all profiles for that input use numeric rates, the pull stops at the first usable picture. A native still request needs no video and leaves the rate unchanged.
 
 Live demand takes priority. Rosetta skips unavailable or busy cameras. Scheduled cameras on one hub take turns within the matching minute. A genuine motion event or authorized view can interrupt a refresh and start a normal live session. A failed pull leaves the previous background in place. The deadline is the shorter of `policy.firstFrameTimeout` and `policy.maxLive`. The next attempt waits for the next matching minute.
 
@@ -174,7 +174,7 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 | `name` | Camera ID | Display name, up to 96 bytes. |
 | `identity` | Camera ID | Stable unique ID used for the serial number, UUID and virtual MAC address. Preserve across restarts. |
 | `discoveryInterface` | Disabled | Interface name visible to this process for IPv4 WS-Discovery probes on UDP 3702. Enable only where multicast reaches the NVR. |
-| `video.width`, `video.height` | 1280, 720 | Even dimensions of at least 16 pixels, up to 3840×2160 landscape or 2160×3840 portrait. The encoder preserves aspect ratio and pads the frame. |
+| `video.width`, `video.height` | `auto` | [Learn the resolution](#resolution-per-stream) or set both dimensions. The same settings apply to each named stream. |
 | `video.fps` | `auto` | [Measure once](#frame-rate-per-stream) or override with an integer from 1 to 60. Also applies to `streams.<id>.fps`. |
 | `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
 | `streams` | One profile from `video` | Named profiles for this device. Use either `streams` or `video`. |
@@ -186,6 +186,23 @@ During continuous operation, a recorder that fails after startup goes offline. R
 
 HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a dedicated password per camera. A snapshot, a profile lookup and an RTSP reader all leave the simulated camera asleep until the scenario triggers it.
 
+### Resolution per stream
+
+Omit both dimensions or set `width: auto` and `height: auto`. Rosetta starts with the adapter’s suggested size, or 1280×720 if none is available. It uses the largest picture by pixel count in the first measurement window. Later video scales to that size, even across separate wakes. Restart Rosetta to measure again.
+
+For an automatic main stream and a fixed preview, use these fields under `onvif`. Set the bitrate for each output separately. A higher resolution does not raise the bitrate automatically.
+
+```yaml
+mainStream: detail
+streams:
+  detail: {width: auto, height: auto, fps: auto, bitrateKbps: 8000}
+  preview: {width: 640, height: 360, fps: 5, bitrateKbps: 400}
+```
+
+For a single stream, use `video: {fps: auto, bitrateKbps: 8000}`. To override resolution alone, use a pair such as `video: {width: 1920, height: 1080, fps: auto}`. Use even dimensions of at least 16 pixels, up to 3840×2160 landscape or 2160×3840 portrait. Rosetta fits automatic sizes within these limits and pads the frame to preserve the scene’s aspect ratio.
+
+Resolution and FPS share one sample. When all profiles for the input specify a numeric FPS, Rosetta takes the largest of the first 13 live pictures or the pictures available before the stream ends. A [private video refresh](#scheduled-background-refresh) with a fixed FPS uses just the first usable picture. A camera’s separate still-photo mode never sets the video resolution.
+
 ### Frame rate per stream
 
 Omit `fps` or set `fps: auto` in `video` or in any named stream. Rosetta uses 10 fps provisionally and measures the first real video it receives, including a stream already running at startup. Motion, live view and a [scheduled snapshot](#scheduled-background-refresh) that requires video are equally eligible. Rosetta never wakes a camera just to measure it. A motion alert without video, a status card or a passive RTSP connection cannot set the rate.
@@ -194,7 +211,7 @@ Each input quality gets one [stable measurement](media.md#measuring-the-first-li
 
 Automatic output tops out at 60 fps. The log shows the measured input rate (`measuredFPS`) and the rate used for automatic profiles (`autoFPS`). Higher rates need more encoder capacity.
 
-If the automatic output rate differs from 10 fps, Rosetta updates ONVIF and **restarts only the affected RTSP profiles once**. Readers must reconnect to the same URLs. This can cause a brief gap during live video or while the sleeping card is on screen. Set a numeric value such as `fps: 15` to skip calibration and avoid this reconnect. An explicit override on one profile leaves other profiles free to measure.
+Rosetta applies the measured size and frame rate together. **Only profiles whose output changes restart RTSP, once each.** Readers reconnect to the same URLs. This can cause a brief gap during live video or while the sleeping card is on screen. Set numeric values for width, height and FPS to skip calibration for a profile. Other profiles can still measure the same input.
 
 Measurement works with all [dynamic timing policies](#dynamic-timing-per-camera), including `never` and an NVR that never requests variable timing. With fixed timing, the selected rate applies to both live video and status cards. With dynamic timing, it is the live ceiling.
 
