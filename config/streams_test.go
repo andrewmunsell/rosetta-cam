@@ -47,7 +47,7 @@ func TestStreamSelections(t *testing.T) {
 		}
 	}
 
-	eufy := strings.Replace(withEufy, "device: yard", "device: yard, liveVideo: true", 1) + `  yard-device:
+	eufy := withEufy + `  yard-device:
     type: onvif
     cameras: [garden]
     onvif:

@@ -59,9 +59,6 @@ func Open(ctx context.Context, cfg Config) (*Proxy, error) {
 		if len(c.SnapshotSchedule) > 0 {
 			src.snapshots, _ = parseSchedule(c.SnapshotSchedule) // checked by Validate
 			src.snapshots.advance(started)
-			if caps.SnapshotWake {
-				src.snapshots.mode = SnapshotOnly
-			}
 		}
 		p.cameras[id] = src
 	}
@@ -146,13 +143,18 @@ func (p *Proxy) Snapshot(camera string) (Update, error) {
 }
 
 func clone(u Update) Update {
-	u.Frame.JPEG = bytes.Clone(u.Frame.JPEG)
-	if u.Frame.Video != nil {
-		v := *u.Frame.Video
-		v.Data = bytes.Clone(v.Data)
-		u.Frame.Video = &v
-	}
+	u.Frame = cloneFrame(u.Frame)
 	return u
+}
+
+func cloneFrame(f Frame) Frame {
+	f.JPEG = bytes.Clone(f.JPEG)
+	if f.Video != nil {
+		v := *f.Video
+		v.Data = bytes.Clone(v.Data)
+		f.Video = &v
+	}
+	return f
 }
 
 // Wake requests a timed manual view. Repeated calls can extend the same lease

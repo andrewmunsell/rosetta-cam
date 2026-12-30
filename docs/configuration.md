@@ -56,9 +56,9 @@ Adapter options must be nested under the matching type. Rosetta rejects flat ada
 
 A [Eufy camera](eufy.md) requires a reference in `eufy.account` from `adapters.eufy.accounts` and a local `eufy.device` alias unique within that account. Supply a two-letter uppercase `country`, `stateDir` and `encryptionKeyFile` for each account. Paths resolve relative to the YAML file. For unattended login, set [`credentialsFile`](account-files.md) to a read-only JSON file containing the email and password. Set `eufy.deviceId` on each camera to its serial number, or set [`devicesFile`](account-files.md#separate-device-mappings) on the account for a separate alias-to-ID map. The mapping source is independent of login. If you omit all three settings, pair and choose cameras interactively. Keep passwords and tokens out of YAML.
 
-Only Eufy cameras accept the optional boolean [`eufy.liveVideo`](eufy.md#enable-motion-video). The default, `false`, keeps the camera event-only. Setting it to `true` permits the core to open a stream for motion or authorized library demand. It does not grant wake permission to ONVIF clients. Simulator events cannot target a Eufy source.
+Every configured Eufy camera supports [motion video](eufy.md#motion-video) and authorized library demand. ONVIF clients remain passive. Simulator events cannot target a Eufy source.
 
-For T8160 cameras on a T8030, [`followLiveView: true`](eufy.md#follow-eufy-live-view) also follows external live viewers using a parallel stream. It requires `liveVideo: true` and defaults to false.
+For T8160 cameras on a T8030, [`followLiveView: true`](eufy.md#follow-eufy-live-view) also follows external live viewers using a parallel stream. It defaults to false.
 
 `recorders` is an optional map. Each entry requires a type and a nonempty `cameras` list of distinct configured camera IDs.
 
@@ -102,7 +102,6 @@ cameras:
     eufy:
       account: home
       device: yard
-      liveVideo: true
   garage:
     type: sim
     dynamicTiming: auto

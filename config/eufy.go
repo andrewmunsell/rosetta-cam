@@ -11,7 +11,6 @@ import (
 
 type eufyCamera struct {
 	DeviceRef      `yaml:",inline"`
-	LiveVideo      bool `yaml:"liveVideo"`
 	FollowLiveView bool `yaml:"followLiveView"`
 }
 
@@ -56,13 +55,7 @@ func (d document) bindEufy(paths *accountPaths, plan *Plan) error {
 		if c.DeviceID != nil {
 			a.DeviceIDs[c.Device] = *c.DeviceID
 		}
-		if c.LiveVideo {
-			a.LiveDevices = append(a.LiveDevices, c.Device)
-		}
 		if c.FollowLiveView {
-			if !c.LiveVideo {
-				return fmt.Errorf("cameras.%s.eufy.followLiveView requires liveVideo: true", id)
-			}
 			a.FollowDevices = append(a.FollowDevices, c.Device)
 		}
 		accounts[c.Account] = a

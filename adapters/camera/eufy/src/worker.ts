@@ -4,7 +4,7 @@ import protobuf from 'protobufjs'
 import { liveStream, stationClient } from './live.ts'
 import { Viewers } from './viewers.ts'
 import { serveMedia, type Stream } from './media.ts'
-import { openVault, VaultError, type Account, type Vault } from './state.ts'
+import { openVault, VaultError, type Vault } from './state.ts'
 import { CredentialsError } from '../../shared/credentials.mts'
 import { PairingRequired, prepareAccount, watch, type Transport } from './sdk.ts'
 
@@ -33,11 +33,9 @@ async function initialize(socket: Socket) {
     if (init.version !== version || !init.account || !init.devices?.length) break
     const { country, stateDir, encryptionKeyFile } = init.settings
     if (!country || !stateDir || !encryptionKeyFile) break
-    const live: unknown = JSON.parse(init.settings.liveDevices ?? '[]')
-    if (!Array.isArray(live) || live.some(id => !init.devices.includes(id))) throw new PairingRequired()
     const follow: unknown = JSON.parse(init.settings.followDevices ?? '[]')
-    if (!Array.isArray(follow) || follow.some(id => !live.includes(id))) throw new PairingRequired()
-    return { live, follow, source: init.settings, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
+    if (!Array.isArray(follow) || follow.some(id => !init.devices.includes(id))) throw new PairingRequired()
+    return { follow, source: init.settings, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
   }
   throw new PairingRequired()
 }
@@ -67,7 +65,7 @@ export async function runWorker(transport?: Transport, stream?: Stream, createOb
   }
   const heartbeat = setInterval(() => send('HEARTBEAT'), 10_000)
   try {
-    const { account, devices, live, follow, source } = await initialize(socket)
+    const { account, devices, follow, source } = await initialize(socket)
     socket.on('data', () => socket.destroy()).resume() // only EOF is expected now
     const hasLogin = source.credentialsFile !== undefined
     const session = vault = await openVault(account, hasLogin)
@@ -77,20 +75,18 @@ export async function runWorker(transport?: Transport, stream?: Stream, createOb
       await prepareAccount(account, session, source, devices, controller.signal, transport, true)
     } : undefined
     const bySerial = new Map<string, string>()
+    const byAlias = new Map<string, string>()
     for (const alias of devices) {
       const serial = vault.state.devices[alias]
       if (!serial || bySerial.has(serial)) throw new PairingRequired()
       bySerial.set(serial, alias)
+      byAlias.set(alias, serial)
     }
     const viewers = follow.length ? new Viewers(follow.map(alias => session.state.devices[alias]),
       (serial, active) => send(active ? 'VIEW_START' : 'VIEW_END', bySerial.get(serial))) : undefined
-    if (live.length) {
-      const aliases = new Map<string, string>()
-      for (const alias of live) aliases.set(alias, vault.state.devices[alias])
-      const link = new Socket({ fd: 4, readable: true, writable: true })
-      const pull = stream ?? liveStream(account, vault)
-      media = serveMedia(link, aliases, controller.signal, viewers?.track(pull) ?? pull).then(cancel, cancel)
-    }
+    const link = new Socket({ fd: 4, readable: true, writable: true })
+    const pull = stream ?? liveStream(account, vault)
+    media = serveMedia(link, byAlias, controller.signal, viewers?.track(pull) ?? pull).then(cancel, cancel)
     await watch(account, vault, controller.signal, event => {
       const alias = bySerial.get(event.serial)
       if (!alias) return

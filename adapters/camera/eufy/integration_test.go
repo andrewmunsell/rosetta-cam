@@ -1,4 +1,4 @@
-package eufy_test
+package eufy
 
 import (
 	"bytes"
@@ -22,16 +22,13 @@ import (
 	rc "rosettacam"
 	"rosettacam/internal/picture"
 	"rosettacam/internal/worker"
-	"rosettacam/internal/worker/wire"
 	"rosettacam/testkit/encoded"
-	"rosettacam/testkit/sim"
 	"rosettacam/virtualcam"
 )
 
 // Only the vendor transport is synthetic. Use a real worker process, encrypted
 // account store, socket, encoder and authenticated ONVIF PullPoint on loopback.
-func TestMotionPullPoint(t *testing.T)  { runCamera(t, "events") }
-func TestMotionLiveVideo(t *testing.T)  { runCamera(t, "motion") }
+func TestMotionToONVIF(t *testing.T)    { runCamera(t, "motion") }
 func TestMotionEndsEarly(t *testing.T)  { runCamera(t, "finish") }
 func TestExternalLiveView(t *testing.T) { runCamera(t, "viewer") }
 
@@ -41,7 +38,6 @@ const marker = 168
 
 func runCamera(t *testing.T, mode string) {
 	t.Helper()
-	live := mode != "events"
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	check := exec.CommandContext(ctx, "node", "--input-type=module", "-e", `
@@ -70,28 +66,22 @@ func runCamera(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	init := &wire.Init{
-		Version: worker.Version, Account: "home", Devices: []string{"yard"},
-		Settings: map[string]string{"country": "US", "stateDir": stateDir, "encryptionKeyFile": keyFile},
+	cfg := Account{
+		Name: "home", Devices: []string{"yard"},
+		Country: "US", StateDir: stateDir, EncryptionKeyFile: keyFile,
 	}
-	var capabilities map[string]rc.Capabilities
-	if live {
-		if _, err := exec.LookPath("ffmpeg"); err != nil && os.Getenv("ROSETTA_EUFY_TEST") != "1" {
-			t.Skip("requires FFmpeg with libx265")
-		}
-		clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 1, marker)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, "frame.hevc"), clip[0].Data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		init.Settings["liveDevices"] = `["yard"]`
-		capabilities = map[string]rc.Capabilities{"yard": {RemoteWake: true}}
+	if _, err := exec.LookPath("ffmpeg"); err != nil && os.Getenv("ROSETTA_EUFY_TEST") != "1" {
+		t.Skip("requires FFmpeg with libx265")
+	}
+	clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 1, marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "frame.hevc"), clip[0].Data, 0600); err != nil {
+		t.Fatal(err)
 	}
 	args := []string{fixture, stateDir, keyFile, mode}
 	policy := rc.Policy{AlarmTimeout: 300 * time.Millisecond, MotionHold: 2 * time.Second}
-	var externalView []string
 	switch mode {
 	case "bootstrap":
 		path := filepath.Join(root, "account.credentials.json")
@@ -99,31 +89,29 @@ func runCamera(t *testing.T, mode string) {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		init.Settings["credentialsFile"] = path
-		init.Settings["deviceIds"] = `{"yard":"T8160fixture"}`
+		cfg.CredentialsFile = path
+		cfg.DeviceIDs = map[string]string{"yard": "T8160fixture"}
 	case "finish":
 		// Outlast the test so only a clean upstream end can release this hold.
 		policy.MotionHold = 30 * time.Second
 		policy.RetryDelay = 100 * time.Millisecond
 	case "viewer":
-		externalView = []string{"yard"}
-		init.Settings["followDevices"] = `["yard"]`
+		cfg.FollowDevices = []string{"yard"}
 		// The external viewer should outlast this without firing a motion alarm.
 		policy.MotionHold = 300 * time.Millisecond
 	}
-	account := worker.NewStreaming("node", args, init, capabilities, externalView...)
+	init, capabilities := cfg.workerInit()
+	account := worker.NewStreaming("node", args, init, capabilities, cfg.FollowDevices...)
 	camera := account.Camera("yard")
-	if camera.Capabilities().RemoteWake != live {
+	if !camera.Capabilities().RemoteWake {
 		t.Fatal("incorrect worker wake capability")
 	}
-	observer := sim.NewRecorder(1)
 	secret := rand.Text()
 	device := loopbackCamera(t, secret)
 	proxy, err := rc.Open(ctx, rc.Config{
 		Cameras: map[string]rc.Camera{"yard": {Adapter: camera}},
 		Recorders: map[string]rc.Recorder{
-			"onvif":    {Adapter: device, Cameras: []string{"yard"}},
-			"observer": {Adapter: observer, Cameras: []string{"yard"}},
+			"onvif": {Adapter: device, Cameras: []string{"yard"}},
 		},
 		Policy: policy,
 	})
@@ -155,71 +143,44 @@ func runCamera(t *testing.T, mode string) {
 		}
 	}
 	expect("Initialized", "false")
-	var readVideo func(bool)
 	calls := filepath.Join(root, "calls")
-	if live {
-		readVideo = rtspReader(t, ctx, device.StreamURL(), secret)
-		readVideo(false)
-		if _, err := os.Stat(calls); !os.IsNotExist(err) {
-			t.Fatal("passive RTSP reader woke the camera")
-		}
+	readVideo := rtspReader(t, ctx, device.StreamURL(), secret)
+	readVideo(false)
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("passive RTSP reader woke the camera")
 	}
 	// Release the fixture only after the subscriber has consumed initial state.
-	updates := observer.Observations()
 	if err := os.WriteFile(filepath.Join(root, "trigger"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 
 	slate := picture.Slate("Camera sleeping")
-	if live {
-		if mode == "viewer" {
-			readVideo(true)
-		} else {
-			expect("Changed", "true")
-			readVideo(true)
-			expect("Changed", "false")
-		}
-		readVideo(false)
-		if mode == "viewer" {
-			// The initial false state was consumed before live view. Even a
-			// brief alarm during the session would still be queued here.
-			result := soap(t, ctx, subscription, secret, `<e:PullMessages><e:Timeout>PT0S</e:Timeout><e:MessageLimit>1</e:MessageLimit></e:PullMessages>`)
-			if result.Topic != "" {
-				t.Fatalf("app viewing caused an unexpected ONVIF event: %s", result.Topic)
-			}
-		}
-		state, err := proxy.Snapshot("yard")
-		if err != nil || state.State != rc.Sleeping || !bytes.Equal(state.Frame.JPEG, slate) {
-			t.Fatalf("camera did not return to sleep after video: %s, %v", state.State, err)
-		}
-		want := "start\nstop\n"
-		if mode == "viewer" {
-			want = "start\nviewer left\nstop\n"
-		}
-		if data, err := os.ReadFile(calls); err != nil || string(data) != want {
-			t.Fatalf("expected one wake and one stop, got %q, %v", data, err)
-		}
-		return
+	if mode == "viewer" {
+		readVideo(true)
+	} else {
+		expect("Changed", "true")
+		readVideo(true)
+		expect("Changed", "false")
 	}
-	active := false
-	for {
-		select {
-		case <-ctx.Done():
-			t.Fatal("did not observe a full alarm pulse on the passive recorder")
-		case u := <-updates:
-			if !active && !u.Motion {
-				continue
-			}
-			if u.State != rc.Sleeping || !bytes.Equal(u.Frame.JPEG, slate) {
-				t.Fatalf("motion changed the sleeping slate to %s", u.State)
-			}
-			if !u.Motion {
-				expect("Changed", "true")
-				expect("Changed", "false")
-				return
-			}
-			active = true
+	readVideo(false)
+	if mode == "viewer" {
+		// The initial false state was consumed before live view. Even a
+		// brief alarm during the session would still be queued here.
+		result := soap(t, ctx, subscription, secret, `<e:PullMessages><e:Timeout>PT0S</e:Timeout><e:MessageLimit>1</e:MessageLimit></e:PullMessages>`)
+		if result.Topic != "" {
+			t.Fatalf("app viewing caused an unexpected ONVIF event: %s", result.Topic)
 		}
+	}
+	state, err := proxy.Snapshot("yard")
+	if err != nil || state.State != rc.Sleeping || !bytes.Equal(state.Frame.JPEG, slate) {
+		t.Fatalf("camera did not return to sleep after video: %s, %v", state.State, err)
+	}
+	want := "start\nstop\n"
+	if mode == "viewer" {
+		want = "start\nviewer left\nstop\n"
+	}
+	if data, err := os.ReadFile(calls); err != nil || string(data) != want {
+		t.Fatalf("expected one wake and one stop, got %q, %v", data, err)
 	}
 }
 

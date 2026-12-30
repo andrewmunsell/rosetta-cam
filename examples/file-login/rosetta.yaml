@@ -15,8 +15,7 @@ cameras:
       account: home
       device: yard
       deviceId: "REPLACE_WITH_CAMERA_SERIAL" # Or omit and set devicesFile on the account.
-      liveVideo: true # Set false for motion events only.
-      followLiveView: false # T8160 on T8030 only. Requires liveVideo.
+      followLiveView: false # T8160 on T8030 only.
 recorders:
   monitor: {type: sim, cameras: [yard]}
   yard-device:

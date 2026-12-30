@@ -135,8 +135,7 @@ func (cfg Config) Validate() error {
 		if _, err := parseSchedule(c.SnapshotSchedule); err != nil {
 			return fmt.Errorf("%w: cameras.%s.snapshotSchedule: %v", ErrInvalid, id, err)
 		}
-		caps := c.Adapter.Capabilities()
-		if !caps.SnapshotWake && !caps.RemoteWake {
+		if !c.Adapter.Capabilities().RemoteWake {
 			return fmt.Errorf("%w: cameras.%s.snapshotSchedule requires an adapter that can wake the camera", ErrInvalid, id)
 		}
 		if !background[id] {

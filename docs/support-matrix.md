@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Proposal](proposal.md) · [How to deploy](delivery.md) · [Recorder trigger evidence](architecture.md#recorder-trigger-evidence)
 
-**Virtual camera preview.** ONVIF and RTSP are available for simulated sources and the [Eufy adapter](eufy.md). Eufy motion video requires per-camera opt-in. All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
+**Virtual camera preview.** ONVIF and RTSP are available for simulated sources and the [Eufy adapter](eufy.md). All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
 
 ## Does opening the NVR app wake the camera?
 
@@ -78,7 +78,7 @@ On the same UNVR with UniFi OS 6.1.7, we removed and re-adopted the paired virtu
 
 **Independent decoder check.** A controlled motion pulse started a real HEVC pull from the same camera. An authenticated FFmpeg reader decoded 175 H.264 frames on one connection, including the changing live image. The final ten decoded frames matched the original sleeping loop. The live encoder exited. This check used an isolated loopback reader.
 
-The [SDK fixtures](../adapters/camera/eufy/integration_test.go) verify ONVIF alarm and clear in both event-only and opt-in video modes. The [two-camera test](../virtualcam/multicam_test.go) verifies separate endpoints on one IP in a single proxy. Multi-camera adoption on one IP remains **untested** for both Protect and Frigate. See [addressing options](protect.md#more-cameras-in-the-same-container).
+The [SDK fixtures](../adapters/camera/eufy/integration_test.go) verify ONVIF alarm and clear alongside motion video. The [two-camera test](../virtualcam/multicam_test.go) verifies separate endpoints on one IP in a single proxy. Multi-camera adoption on one IP remains **untested** for both Protect and Frigate. See [addressing options](protect.md#more-cameras-in-the-same-container).
 
 Simulated remote wake is available in tests, and the library exposes a timed wake API. No wake command is exposed by the application.
 

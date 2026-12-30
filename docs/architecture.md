@@ -10,7 +10,7 @@ The recorder reads the mounted secret at startup. It opens its ONVIF service and
 
 Startup waits for the cached status clips. If a live worker fails, the recorder sends a cached status image and can retry at a fresh keyframe. The [configuration guide](configuration.md#onvif-devices) describes the bind addresses, identity, ports and secret format.
 
-The [Eufy worker](eufy.md) supports interactive pairing, [file-based provisioning](account-files.md), encrypted storage, push events and opt-in motion video. The [worker protocol](../internal/worker/wire/worker.proto) keeps optional binary video on a separate socket. Go and Node both enforce an explicit per-account list of cameras allowed to wake. Accounts with no live cameras receive only the event channel. The rest of this document includes planned controls and future vendor integration.
+The [Eufy worker](eufy.md) supports interactive pairing, [file-based provisioning](account-files.md), encrypted storage, push events and motion video. The [worker protocol](../internal/worker/wire/worker.proto) keeps optional binary video on a separate socket. Go and Node both enforce an explicit per-account list of cameras allowed to wake. Accounts with no live cameras receive only the event channel. The rest of this document includes planned controls and future vendor integration.
 
 ## Ownership and dependency boundaries
 

@@ -32,6 +32,7 @@ func ValidID(s string) bool { return idPattern.MatchString(s) }
 // Watch and Stream must return promptly on cancellation. Each callback is
 // serial and must stop before return. Watch reports initial health (Offline
 // with a fresh ID), current conditions, then changes without opening video.
+// Never report the adapter's own pulls as Available or ExternalView.
 // Stream returns nil when the source ends normally, ending motion and external
 // view demand. Explicit recorder and manual leases have their own lifetimes.
 // Return an error for an interrupted stream that can be retried. ErrDenied
@@ -58,9 +59,6 @@ type QualityCameraAdapter interface {
 
 type Capabilities struct {
 	RemoteWake bool
-	// SnapshotWake permits a private SnapshotOnly pull independently of
-	// live wake permission. A native still adapter can emit one JPEG.
-	SnapshotWake bool
 }
 
 type OpenMode uint8
@@ -69,9 +67,6 @@ const (
 	// AttachOnly must never issue a wake command.
 	AttachOnly OpenMode = iota
 	AllowWake
-	// SnapshotOnly may wake for a single background image. The core
-	// cancels after the first usable JPEG or independent video picture.
-	SnapshotOnly
 )
 
 type EventKind uint8

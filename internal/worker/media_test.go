@@ -83,69 +83,6 @@ func TestMediaSessionIsolation(t *testing.T) {
 	<-w.done
 }
 
-func TestPrivateSnapshotScope(t *testing.T) {
-	init := &wire.Init{Devices: []string{"yard", "live", "passive", "events"}}
-	a := NewStreaming("", nil, init, map[string]rc.Capabilities{
-		"yard": {SnapshotWake: true}, "live": {RemoteWake: true}, "passive": {},
-	}, "yard")
-	c := a.Camera("yard")
-	a.devices["yard"].online = true
-	for _, mode := range []rc.OpenMode{rc.AllowWake, rc.AttachOnly} {
-		if err := c.Stream(t.Context(), mode, nil); !errors.Is(err, rc.ErrUnsupported) {
-			t.Fatalf("snapshot-only camera accepted live mode %v: %v", mode, err)
-		}
-	}
-	for _, kind := range []wire.Kind{wire.Kind_AVAILABLE, wire.Kind_UNAVAILABLE, wire.Kind_VIEW_START, wire.Kind_VIEW_END} {
-		if err := a.dispatch(&wire.Event{Version: Version, Device: "yard", Kind: kind}); !errors.Is(err, rc.ErrInvalid) {
-			t.Fatalf("snapshot-only camera accepted event %v: %v", kind, err)
-		}
-	}
-	for _, alias := range []string{"live", "passive", "events"} {
-		if err := a.Camera(alias).Stream(t.Context(), rc.SnapshotOnly, nil); !errors.Is(err, rc.ErrUnsupported) {
-			t.Fatalf("unexpected snapshot permission on %s: %v", alias, err)
-		}
-	}
-	if err := a.Camera("passive").Stream(t.Context(), rc.AttachOnly, nil); !errors.Is(err, rc.ErrUnavailable) {
-		t.Fatalf("lost passive attachment: %v", err)
-	}
-
-	host, peer := net.Pipe()
-	defer peer.Close()
-	control, child := net.Pipe()
-	defer child.Close()
-	a.devices["yard"].sub = &subscription{}
-	defer a.attachMedia(&mediaLink{Conn: host, streams: make(map[uint64]*pull)}, control)()
-	peer.SetDeadline(time.Now().Add(5 * time.Second))
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	result := make(chan error, 1)
-	var data []byte
-	go func() {
-		result <- c.Stream(ctx, rc.SnapshotOnly, func(f rc.Frame) {
-			data = f.Video.Data
-			cancel()
-		})
-	}()
-	var cmd wire.Media
-	if err := readMessage(peer, &cmd); err != nil || cmd.Op != wire.Media_WAKE || cmd.Device != "yard" {
-		t.Fatalf("snapshot wake: %v %v", cmd.Op, err)
-	}
-	cmd.Op, cmd.Size = wire.Media_HEVC, 4
-	if err := writeMessage(peer, &cmd); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := peer.Write([]byte("data")); err != nil {
-		t.Fatal(err)
-	}
-	var stop wire.Media
-	if err := readMessage(peer, &stop); err != nil || stop.Op != wire.Media_STOP || stop.Session != cmd.Session {
-		t.Fatalf("snapshot stop: %v %v", stop.Op, err)
-	}
-	if err := <-result; !errors.Is(err, context.Canceled) || string(data) != "data" {
-		t.Fatalf("snapshot frame: %q, %v", data, err)
-	}
-}
-
 func TestMediaEnd(t *testing.T) {
 	host, peer := net.Pipe()
 	defer peer.Close()

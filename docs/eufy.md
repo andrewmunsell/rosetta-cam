@@ -2,13 +2,13 @@
 
 [Configuration](configuration.md) · [Example](../examples/eufy.yaml) · [Recorder support](support-matrix.md)
 
-Pair a Eufy Security account and expose each mapped camera as a separate ONVIF device in one container. By default, motion raises an ONVIF alarm while the picture stays on **Camera sleeping**. Enable live video for individual cameras to switch the same RTSP stream to real footage on motion.
+Pair a Eufy Security account and expose each mapped camera as a separate ONVIF device in one container. Motion raises an ONVIF alarm and starts a bounded video pull for every configured camera.
 
 For automated setup, use a [mounted credentials file](account-files.md) with Docker, Compose or Kubernetes. For a private terminal, follow [Pair in Docker](#pair-in-docker).
 
-## Enable motion video
+## Motion video
 
-For an existing installation, keep the account name, aliases, encryption key, state directory, ONVIF identity and ports. Change the camera entry in the mounted YAML and restart the service. No new pairing is needed for a valid saved session.
+The camera mapping enables motion video. Cameras sharing a HomeBase should share a group.
 
 ```yaml
 cameras:
@@ -18,7 +18,6 @@ cameras:
     eufy:
       account: home
       device: yard
-      liveVideo: true
 ```
 
 A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** during startup and switches to the [live H.264 output](media.md) once the source can be decoded. It stops the SDK consumer and disconnects its station session at release. The sleeping image resumes on the existing connection.
@@ -27,7 +26,7 @@ A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** dur
 - **Early stream end.** After video arrives, a station stop without an error or a peer close releases the motion hold. Rosetta Cam waits for fresh motion before waking the camera again. Eufy can also end a stream during a reconnect, so this signal alone cannot confirm physical sleep. Failed starts, timeouts and explicit SDK errors remain retryable within the hold.
 - **Hub capacity.** Give cameras on the same HomeBase the same `group` to allow one pull at a time. A competing camera can run out of hold time while waiting. Concurrent live video on one HomeBase remains unverified.
 - **App views.** Opening Protect, an RTSP reader or a snapshot URL stays passive. See below to follow a view opened from Eufy.
-- **Failures.** A missing stream or lost connection can show **Unavailable**. Look for `stream_ended`, `first_frame_timeout`, `stalled` or `offline` in the monitor log. Consider `policy.retryDelay: 5s` to space retries during a hold. Disable `liveVideo` if a device repeatedly fails to stream.
+- **Failures.** A missing stream or lost connection can show **Unavailable**. Look for `stream_ended`, `first_frame_timeout`, `stalled` or `offline` in the monitor log. Consider `policy.retryDelay: 5s` to space retries during a hold.
 
 ## Stream quality
 
@@ -39,7 +38,7 @@ The tested T8160 reports live quality choices including Auto, 4K, Low, Medium an
 
 ## Follow Eufy live view
 
-For an eufyCam 3 (T8160) on a HomeBase 3 (T8030), enable both options in the camera’s `eufy` section. `followLiveView` defaults to false.
+For an eufyCam 3 (T8160) on a HomeBase 3 (T8030), set `followLiveView: true` in the camera’s `eufy` section. `followLiveView` defaults to false.
 
 ```yaml
 cameras:
@@ -49,7 +48,6 @@ cameras:
     eufy:
       account: home
       device: yard
-      liveVideo: true
       followLiveView: true
 ```
 
@@ -94,7 +92,7 @@ For the sample, manually adopt `$RC_IP:8081` with username `rosetta` and the sep
 
 1. Watch for `sleeping motion=false` after the initial offline transition. This means the push client logged in. It does not establish the camera's physical health or power state.
 2. Check that the recorder shows **Camera sleeping**. An unavailable slate indicates loss of push coverage or an account problem. A brief initial sleeping frame can precede the first health report.
-3. Trigger a real detection and confirm a notification in the vendor app. Look for `motion=true` followed by `motion=false` in the monitor log and a matching alarm on the NVR. With video enabled, also check for `waking`, `live` and a return to `sleeping`. Confirm the actual pictures in the recorder since the log reports source state. Each accepted pulse resets `policy.alarmTimeout` (10 seconds by default). Confirm clocks and notification settings if no pulse arrives. An initial false state alone proves only that a subscription was created.
+3. Trigger a real detection and confirm a notification in the vendor app. Look for `motion=true` followed by `motion=false` in the monitor log and a matching alarm on the NVR. Check for `waking`, `live` and a return to `sleeping`. Confirm the actual pictures in the recorder since the log reports source state. Each accepted pulse resets `policy.alarmTimeout` (10 seconds by default). Confirm clocks and notification settings if no pulse arrives. An initial false state alone proves only that a subscription was created.
 
 The worker accepts visual detections recognized by the pinned SDK, including motion and person detections. Unknown events, unassigned cameras and station-only alerts without an assigned camera identifier are ignored. The event channel carries no thumbnail, audio or video. Only authorized pulls send video over a separate private socket. Offline periods may lose events.
 
@@ -117,4 +115,4 @@ ROSETTA_EUFY_TEST=1 make test
 export PATH="$PWD/native/media:$PATH"
 ```
 
-The [integration tests](../adapters/camera/eufy/integration_test.go) replace vendor network calls with fixtures. They restore encrypted state, decode a detection through the SDK and check the authenticated ONVIF alarm and clear. The event-only test verifies a constant sleeping image. The live tests verify one wake and one stop for both hold expiry and early source completion. An authenticated RTSP decoder follows the switch to HEVC input transcoded to H.264 and back to sleep. The environment variable makes missing prerequisites a test failure. For native pairing point `ROSETTA_CAM_CONFIG` at a YAML file with local paths and run `go run ./cmd/rosetta pair eufy home`, then `go run ./cmd/rosetta run`.
+The [integration tests](../adapters/camera/eufy/integration_test.go) replace vendor network calls with fixtures. They restore encrypted state, decode a detection through the SDK and check the authenticated ONVIF alarm and clear. The live tests verify one wake and one stop for both hold expiry and early source completion. An authenticated RTSP decoder follows the switch to HEVC input transcoded to H.264 and back to sleep. The environment variable makes missing prerequisites a test failure. For native pairing point `ROSETTA_CAM_CONFIG` at a YAML file with local paths and run `go run ./cmd/rosetta pair eufy home`, then `go run ./cmd/rosetta run`.

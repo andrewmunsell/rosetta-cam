@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	rc "rosettacam"
-	"rosettacam/internal/picture"
 	"rosettacam/testkit/sim"
 )
 
@@ -42,7 +42,8 @@ func nextMinute() {
 func TestPrivateSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := sim.NewCamera("a", sim.CameraConfig{Latency: 2 * sec})
-		cfg, sink := scheduleConfig(c, "*/2 * * * *", "1-2 * * * *")
+		first, second := time.Now().Add(time.Minute).Minute(), time.Now().Add(2*time.Minute).Minute()
+		cfg, sink := scheduleConfig(c, fmt.Sprintf("%d * * * *", second), fmt.Sprintf("%d,%d * * * *", first, second))
 		monitor := sim.NewRecorder(200)
 		cfg.Recorders["monitor"] = rc.Recorder{Adapter: monitor, Cameras: []string{"a"}}
 		p := open(t, cfg)
@@ -160,35 +161,6 @@ func TestRefreshSerializesSharedHub(t *testing.T) {
 		if len(sink.photos) != 2 || b.Stats().Stops != 1 || a.Stats().Stops != 1 {
 			t.Fatal("expected sequential captures")
 		}
-	})
-}
-
-type stillOnly struct{ *sim.Camera }
-
-func (stillOnly) Capabilities() rc.Capabilities { return rc.Capabilities{SnapshotWake: true} }
-func (s stillOnly) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Frame)) error {
-	if mode != rc.SnapshotOnly {
-		return rc.ErrDenied
-	}
-	emit(rc.Frame{JPEG: picture.Live("a", 3)})
-	return nil
-}
-
-func TestSnapshotOnlyPermission(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := stillOnly{sim.NewCamera("a", sim.CameraConfig{})}
-		cfg, sink := scheduleConfig(c, "* * * * *")
-		p := open(t, cfg)
-		defer p.Close()
-		if !errors.Is(p.Wake("a", sec), rc.ErrUnsupported) {
-			t.Fatal("snapshot permission granted live wake")
-		}
-		nextMinute()
-		if len(sink.photos) != 1 {
-			t.Fatal("dedicated still source not used")
-		}
-		must(t, c.Motion(true))
-		check(t, p, "a", rc.Sleeping, true)
 	})
 }
 

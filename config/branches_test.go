@@ -18,7 +18,7 @@ cameras:
   garden:
     type: eufy
     group: hub
-    eufy: {account: home, device: yard, liveVideo: true, followLiveView: true}
+    eufy: {account: home, device: yard, followLiveView: true}
   gate: {type: sim, sim: {selfWakeOnly: true}}
 recorders:
   monitor: {type: sim, cameras: [garden, gate], sim: {history: 8}}
@@ -49,8 +49,8 @@ func TestTypedAdapterSections(t *testing.T) {
 func TestAdapterSectionErrors(t *testing.T) {
 	for _, edit := range [][2]string{
 		{"group: hub", "group: hub\n    sim: {latency: 0s}"},
-		{"group: hub", "group: hub\n    liveVideo: false"},
-		{"eufy: {account: home, device: yard, liveVideo: true, followLiveView: true}", "account: home\n    device: yard"},
+		{"group: hub", "group: hub\n    followLiveView: false"},
+		{"eufy: {account: home, device: yard, followLiveView: true}", "account: home\n    device: yard"},
 		{"sim: {selfWakeOnly: true}", "selfWakeOnly: true"},
 		{"sim: {history: 8}", "history: 8"},
 		{"capture: {directory: recordings}", "directory: recordings"},

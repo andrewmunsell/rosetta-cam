@@ -24,7 +24,6 @@ cameras:
       account: home
       device: yard
       deviceId: "REPLACE_WITH_CAMERA_SERIAL"
-      liveVideo: true
 ```
 
 Keep the YAML in version control if you are comfortable storing camera IDs there. Otherwise use a [separate mapping file](#separate-device-mappings). Keep the following three files outside your checkout and restrict access to the service user. All paths can also be relative to the YAML file.

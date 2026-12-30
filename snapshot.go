@@ -13,12 +13,11 @@ import (
 type snapshotSchedule struct {
 	rules  []cron.Schedule
 	next   time.Time
-	mode   OpenMode
 	cancel context.CancelFunc // holds the hub until the private pull returns
 }
 
 func parseSchedule(expressions []string) (snapshotSchedule, error) {
-	s := snapshotSchedule{mode: AllowWake}
+	var s snapshotSchedule
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 	for i, expr := range expressions {
 		if len(strings.Fields(expr)) != 5 || strings.ContainsAny(expr, "=@") {
@@ -59,10 +58,10 @@ func (p *Proxy) scheduledSnapshot(id string, c *source, now time.Time, busy map[
 	if !eligible || other != nil {
 		return
 	}
-	var outputs []BackgroundRecorder
+	var outputs []*port
 	for _, port := range p.ports {
 		if port.cameras[id] != nil && port.background != nil {
-			outputs = append(outputs, port.background)
+			outputs = append(outputs, port)
 		}
 	}
 	if len(outputs) == 0 {
@@ -74,7 +73,7 @@ func (p *Proxy) scheduledSnapshot(id string, c *source, now time.Time, busy map[
 	ctx, cancel := context.WithTimeout(p.ctx, min(p.policy.FirstFrameTimeout, p.policy.MaxLive))
 	s.cancel = cancel
 	p.wg.Go(func() {
-		still, ok := captureStill(ctx, c.Adapter, s.mode)
+		still, ok := captureStill(ctx, c.Adapter)
 		p.mu.Lock()
 		s.cancel = nil
 		valid := ctx.Err() == nil
@@ -87,20 +86,25 @@ func (p *Proxy) scheduledSnapshot(id string, c *source, now time.Time, busy map[
 		// This path never touches the normal source, FPS meter, recorder
 		// queues, snapshots or motion events. Only renderers get the still.
 		for _, output := range outputs {
-			if err := output.RefreshBackground(p.ctx, id, now, still); err != nil && p.ctx.Err() == nil {
+			select {
+			case <-output.closed:
+				continue
+			default:
+			}
+			if err := output.background.RefreshBackground(p.ctx, id, now, cloneFrame(still)); err != nil && p.ctx.Err() == nil {
 				log.Printf("camera=%s background refresh failed", id)
 			}
 		}
 	})
 }
 
-// Adapters with a native snapshot can return immediately. For streaming
-// adapters, stop as soon as one self-contained picture can be decoded.
-func captureStill(parent context.Context, camera CameraAdapter, mode OpenMode) (Frame, bool) {
+// Stop the ordinary camera adapter as soon as one self-contained
+// picture can be decoded. Never submit these frames as live input.
+func captureStill(parent context.Context, camera CameraAdapter) (Frame, bool) {
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	var still Frame
-	_ = camera.Stream(ctx, mode, func(f Frame) {
+	_ = camera.Stream(ctx, AllowWake, func(f Frame) {
 		if ctx.Err() != nil {
 			return
 		}

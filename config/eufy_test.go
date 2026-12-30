@@ -25,7 +25,7 @@ recorders:
   monitor: {type: sim, cameras: [garden, front, side]}
 `
 
-func TestPassiveEufyConfiguration(t *testing.T) {
+func TestEufyConfiguration(t *testing.T) {
 	t.Setenv("PATH", "")
 	path := writeConfig(t, withEufy)
 	p, err := config.Load(path)
@@ -43,15 +43,17 @@ func TestPassiveEufyConfiguration(t *testing.T) {
 	if p.Config.Cameras["garden"].Group != "hub" || !p.Config.Cameras["side"].Adapter.Capabilities().RemoteWake {
 		t.Fatal("mixed adapters bound incorrectly")
 	}
+	if len(a.FollowDevices) != 0 || p.Config.Recorders["monitor"].AllowDemand {
+		t.Fatal("live video granted external viewer detection or recorder wake permission")
+	}
+	// Neither validation nor pre-watch capability checks can start Node.
 	for _, id := range []string{"garden", "front"} {
 		adapter := p.Config.Cameras[id].Adapter
-		if adapter.Capabilities().RemoteWake {
-			t.Fatal("unexpected wake")
+		if !adapter.Capabilities().RemoteWake {
+			t.Errorf("missing wake capability for %s", id)
 		}
-		for _, mode := range []rc.OpenMode{rc.AttachOnly, rc.AllowWake} {
-			if err := adapter.Stream(t.Context(), mode, nil); !errors.Is(err, rc.ErrUnsupported) {
-				t.Fatalf("stream mode %v: %v", mode, err)
-			}
+		if err := adapter.Stream(t.Context(), rc.AllowWake, nil); !errors.Is(err, rc.ErrUnavailable) {
+			t.Errorf("pre-watch stream %s: %v", id, err)
 		}
 	}
 	if _, err := config.Load("../examples/eufy.yaml"); err != nil {
@@ -59,50 +61,17 @@ func TestPassiveEufyConfiguration(t *testing.T) {
 	}
 }
 
-func TestEufyLiveVideoOptIn(t *testing.T) {
-	t.Setenv("PATH", "")
-	data := strings.Replace(withEufy, "device: yard", "device: yard, liveVideo: true", 1)
-	data = strings.Replace(data, "device: gate", "device: gate, liveVideo: false", 1)
-	p, err := config.Load(writeConfig(t, data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if live := p.Pairers["eufy"]["home"].(eufy.Account).LiveDevices; len(live) != 1 || live[0] != "yard" {
-		t.Fatalf("unexpected streaming aliases: %v", live)
-	}
-	if len(p.Pairers["eufy"]["home"].(eufy.Account).FollowDevices) != 0 {
-		t.Fatal("live video alone enabled external viewer detection")
-	}
-	// Neither validation nor pre-watch capability checks can start Node.
-	for id, enabled := range map[string]bool{"garden": true, "front": false} {
-		adapter := p.Config.Cameras[id].Adapter
-		if adapter.Capabilities().RemoteWake != enabled {
-			t.Errorf("incorrect wake capability for %s", id)
-		}
-		want := rc.ErrUnsupported
-		if enabled {
-			want = rc.ErrUnavailable
-		}
-		if err := adapter.Stream(t.Context(), rc.AllowWake, nil); !errors.Is(err, want) {
-			t.Errorf("pre-watch stream %s: got %v, want %v", id, err, want)
-		}
-	}
-	if p.Config.Recorders["monitor"].AllowDemand {
-		t.Fatal("enabling live video granted a recorder wake permission")
-	}
-}
-
 func TestEufyFollowLiveViewOptIn(t *testing.T) {
 	t.Setenv("PATH", "")
-	data := strings.Replace(withEufy, "device: yard", "device: yard, liveVideo: true, followLiveView: true", 1)
-	data = strings.Replace(data, "device: gate", "device: gate, liveVideo: true, followLiveView: false", 1)
+	data := strings.Replace(withEufy, "device: yard", "device: yard, followLiveView: true", 1)
+	data = strings.Replace(data, "device: gate", "device: gate, followLiveView: false", 1)
 	p, err := config.Load(writeConfig(t, data))
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := p.Pairers["eufy"]["home"].(eufy.Account)
-	if len(a.LiveDevices) != 2 || len(a.FollowDevices) != 1 || a.FollowDevices[0] != "yard" {
-		t.Fatalf("unexpected live and follow aliases: %v %v", a.LiveDevices, a.FollowDevices)
+	if len(a.FollowDevices) != 1 || a.FollowDevices[0] != "yard" {
+		t.Fatalf("unexpected follow aliases: %v", a.FollowDevices)
 	}
 	if p.Config.Recorders["monitor"].AllowDemand {
 		t.Fatal("following live view granted a recorder wake permission")
@@ -117,14 +86,11 @@ func TestEufyErrors(t *testing.T) {
 		{"secrets/key", "data/home/key"}, {"secrets/key", "./data/other/../home/key"},
 		{"type: sim", "type: sim, account: home"}, {"device: gate", "device: gate, interval: 1s"},
 		{"device: yard", "device: yard, wakeOnMotion: true"},
-		{"type: sim", "type: sim, liveVideo: true"},
-		{"type: sim", "type: sim, liveVideo: false"},
 		{"type: sim", "type: sim, followLiveView: true"},
 		{"type: sim", "type: sim, followLiveView: false"},
-		{"device: yard", "device: yard, liveVideo: auto"},
-		{"device: yard", "device: yard, followLiveView: true"},
-		{"device: yard", "device: yard, liveVideo: false, followLiveView: true"},
-		{"device: yard", "device: yard, liveVideo: true, followLiveView: auto"},
+		{"device: yard", "device: yard, liveVideo: true"},
+		{"device: yard", "device: yard, liveVideo: false"},
+		{"device: yard", "device: yard, followLiveView: auto"},
 		{"device: yard", "device: yard, codec: h265"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/home, encryptionKeyFile: second.key}\ncameras:\n"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/other, encryptionKeyFile: secrets/key}\ncameras:\n"},

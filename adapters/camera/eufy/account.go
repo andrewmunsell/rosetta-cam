@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,11 +29,7 @@ type Account struct {
 	DevicesFile       string            `json:"-"`
 	DeviceIDs         map[string]string `json:"-"`
 	Devices           []string          `json:"-"`
-	// LiveDevices and SnapshotDevices authorize independent uses of the
-	// same private SDK media socket. Leave both empty for events only.
-	LiveDevices     []string `json:"-"`
-	SnapshotDevices []string `json:"-"`
-	// FollowDevices opts a subset of LiveDevices into following external viewers.
+	// FollowDevices opts assigned cameras into following external viewers.
 	FollowDevices []string `json:"-"`
 }
 
@@ -48,7 +43,6 @@ func script(name string) string {
 	return filepath.Join("/opt/rosetta/adapters/camera/eufy/src", name)
 }
 
-// Derive the Go capabilities and the worker's allowlist from the same set.
 func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 	init := &wire.Init{
 		Account: a.Name, Devices: a.Devices,
@@ -66,30 +60,18 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 		ids, _ := json.Marshal(a.DeviceIDs)
 		init.Settings["deviceIds"] = string(ids)
 	}
-	caps := make(map[string]rc.Capabilities)
+	caps := make(map[string]rc.Capabilities, len(a.Devices))
+	var follow []string
 	for _, alias := range a.Devices {
-		permissions := rc.Capabilities{
-			RemoteWake:   slices.Contains(a.LiveDevices, alias),
-			SnapshotWake: slices.Contains(a.SnapshotDevices, alias),
-		}
-		if permissions.RemoteWake || permissions.SnapshotWake {
-			caps[alias] = permissions
+		caps[alias] = rc.Capabilities{RemoteWake: true}
+		if slices.Contains(a.FollowDevices, alias) {
+			follow = append(follow, alias)
 		}
 	}
-	if len(caps) > 0 {
-		media := slices.Sorted(maps.Keys(caps))
-		aliases, _ := json.Marshal(media) // []string always encodes
-		init.Settings["liveDevices"] = string(aliases)
-		var follow []string
-		for _, alias := range media {
-			if caps[alias].RemoteWake && slices.Contains(a.FollowDevices, alias) {
-				follow = append(follow, alias)
-			}
-		}
-		if len(follow) > 0 {
-			aliases, _ := json.Marshal(follow)
-			init.Settings["followDevices"] = string(aliases)
-		}
+	if len(follow) > 0 {
+		slices.Sort(follow)
+		aliases, _ := json.Marshal(follow)
+		init.Settings["followDevices"] = string(aliases)
 	}
 	return init, caps
 }
