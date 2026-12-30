@@ -76,6 +76,10 @@ static int decode(Worker *w, enum AVCodecID id)
             return ret;
     }
 
+    // Each status PNG is a complete image. Without the key flag libavcodec
+    // can add the new pixels to the previous image as a PNG delta frame.
+    if (id == AV_CODEC_ID_PNG)
+        w->packet->flags |= AV_PKT_FLAG_KEY;
     int ret = avcodec_send_packet(w->decoder, w->packet);
     if (ret < 0)
         return ret;

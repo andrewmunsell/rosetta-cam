@@ -90,6 +90,19 @@ class Protocol(unittest.TestCase):
         self.assertEqual(len(result.stdout), offset)
         return replies
 
+    def test_independent_png_cards(self):
+        # The second PNG must replace the first even at matching dimensions.
+        req = []
+        for color in ("white", "black"):
+            req += [message(PNG, fixture(PNG, "320x180", color)[0]), message(IDR_TICK)]
+        for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+            with self.subTest(backend=backend):
+                frames = self.exchange(req, backend, device)
+                raw = grayscale("h264", frames[1] + frames[3])
+                self.assertEqual(len(raw), 2 * 320 * 180)
+                self.assertGreater(raw[0], 235)
+                self.assertLess(raw[320 * 180], 20)
+
     def test_change_rate_without_new_decoder(self):
         for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
             with self.subTest(backend=backend):
