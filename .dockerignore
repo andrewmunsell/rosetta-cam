@@ -18,3 +18,7 @@
 !adapters/camera/eufy/tsconfig.json
 !adapters/camera/eufy/src/*.ts
 !adapters/camera/eufy/test/*.ts
+!native/media/Makefile
+!native/media/*.h
+!native/media/*.c
+!native/media/test.py

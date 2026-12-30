@@ -4,15 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"testing/iotest"
 	"time"
 
+	rc "rosettacam"
 	"rosettacam/internal/picture"
 )
 
@@ -27,17 +25,8 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
-func TestSplitStream(t *testing.T) {
-	// Mix long and short start codes. The final incomplete picture is discarded.
-	wire := []byte{0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x65, 0, 0, 3, 1, 0xab, 0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41}
-	var got [][][]byte
-	err := readStream(iotest.OneByteReader(bytes.NewReader(wire)), func(au [][]byte) error { got = append(got, au); return nil })
-	if !errors.Is(err, io.ErrUnexpectedEOF) || len(got) != 1 || len(got[0]) != 2 || !bytes.Equal(got[0][1], []byte{0x65, 0, 0, 3, 1, 0xab}) {
-		t.Fatalf("access units %x: %v", got, err)
-	}
-}
-
-func TestClockedH264(t *testing.T) {
+func TestNativeH264(t *testing.T) {
+	requireWorker(t)
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires ffmpeg with libx264")
 	}
@@ -45,18 +34,19 @@ func TestClockedH264(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	frames := [][]byte{picture.Slate("Camera sleeping"), picture.Slate("Waking camera"), picture.Live("yard", 1), picture.Slate("Unavailable"), picture.Slate("Camera sleeping")}
-	i := 0
-	next := func() []byte {
-		f := frames[min(i/5, len(frames)-1)]
-		i++
-		return f
+	n, err := startNative(ctx, cfg, "software", "")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer n.close()
 	var wire bytes.Buffer
-	done := errors.New("received expected frames")
-	count := 0
-	err := Run(ctx, cfg, next, func(au [][]byte, pts int64) error {
-		if pts != int64(count*90000/cfg.FPS) {
-			return fmt.Errorf("frame %d: timestamp %d", count, pts)
+	for count := range 25 {
+		if err := n.feed(rc.Frame{JPEG: frames[count/5]}); err != nil {
+			t.Fatal(err)
+		}
+		au, err := n.encode()
+		if err != nil {
+			t.Fatal(err)
 		}
 		var sps, pps, idr bool
 		for _, nal := range au {
@@ -72,16 +62,8 @@ func TestClockedH264(t *testing.T) {
 			wire.Write(nal)
 		}
 		if idr != (count%cfg.FPS == 0) || idr && (!sps || !pps) {
-			return fmt.Errorf("frame %d: bad random access point (SPS=%t PPS=%t IDR=%t)", count, sps, pps, idr)
+			t.Fatalf("frame %d: bad random access point (SPS=%t PPS=%t IDR=%t)", count, sps, pps, idr)
 		}
-		count++
-		if count == 25 {
-			return done
-		}
-		return nil
-	})
-	if !errors.Is(err, done) {
-		t.Fatalf("encode after %d frames: %v", count, err)
 	}
 	// Confirm one decoder can follow every transition and see the live picture.
 	decode := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror", "-f", "h264", "-i", "pipe:0", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1")
@@ -110,7 +92,7 @@ func TestClockedH264(t *testing.T) {
 func TestCancellationUnblocksPipes(t *testing.T) {
 	// A stuck encoder reads no input and emits nothing, blocking both ends.
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "rosetta-media"), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -118,29 +100,31 @@ func TestCancellationUnblocksPipes(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	data := make([]byte, 1<<20)
-	err := Run(ctx, Config{}, func() []byte { return data }, func([][]byte, int64) error { return nil })
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 3*time.Second {
+	n, err := startNative(ctx, small, "software", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = n.exchange(feedJPEG, data)
+	n.close()
+	if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) || time.Since(started) > 3*time.Second {
 		t.Fatalf("shutdown after %v: %v", time.Since(started), err)
 	}
 }
 
 func TestMissingEncoder(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	err := Run(t.Context(), Config{}, nil, nil)
+	_, err := startNative(t.Context(), small, "software", "")
 	if !errors.Is(err, exec.ErrNotFound) {
 		t.Fatal(err)
 	}
 }
 
 func TestDefaultStartupAndStop(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("requires ffmpeg with libx264")
-	}
+	requireWorker(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	slate := picture.Slate("Camera sleeping")
 	start := time.Now()
-	err := Run(ctx, Config{}, func() []byte { return slate }, func(au [][]byte, pts int64) error {
+	err := NewPipeline(Config{}, Acceleration{}, nil).Run(ctx, func(au [][]byte, pts int64) error {
 		t.Logf("first access unit after %s", time.Since(start))
 		cancel()
 		return nil

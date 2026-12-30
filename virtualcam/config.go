@@ -20,21 +20,31 @@ import (
 // Video fixes the output for the entire lifetime of the device.
 type Video = media.Config
 
+// Acceleration selects the media worker backend.
+type Acceleration = media.Acceleration
+
+// Limiter caps concurrent live transcodes across a set of virtual cameras.
+type Limiter = media.Limiter
+
+func NewLimiter(n int) (*Limiter, error) { return media.NewLimiter(n) }
+
 // Config contains no credentials other than a username and secret file path.
 // The advertised address is independent of the bind address for Docker NAT.
 type Config struct {
-	Name                string `yaml:"name"`
-	Identity            string `yaml:"identity"`
-	ListenHost          string `yaml:"listenHost"`
-	AdvertisedHost      string `yaml:"advertisedHost"`
-	ONVIFPort           int    `yaml:"onvifPort"`
-	RTSPPort            int    `yaml:"rtspPort"`
-	AdvertisedONVIFPort int    `yaml:"advertisedOnvifPort"`
-	AdvertisedRTSPPort  int    `yaml:"advertisedRtspPort"`
-	DiscoveryInterface  string `yaml:"discoveryInterface"`
-	Username            string `yaml:"username"`
-	PasswordFile        string `yaml:"passwordFile"`
-	Video               Video  `yaml:"video"`
+	Limiter             *Limiter     `yaml:"-"`
+	Acceleration        Acceleration `yaml:"-"`
+	Name                string       `yaml:"name"`
+	Identity            string       `yaml:"identity"`
+	ListenHost          string       `yaml:"listenHost"`
+	AdvertisedHost      string       `yaml:"advertisedHost"`
+	ONVIFPort           int          `yaml:"onvifPort"`
+	RTSPPort            int          `yaml:"rtspPort"`
+	AdvertisedONVIFPort int          `yaml:"advertisedOnvifPort"`
+	AdvertisedRTSPPort  int          `yaml:"advertisedRtspPort"`
+	DiscoveryInterface  string       `yaml:"discoveryInterface"`
+	Username            string       `yaml:"username"`
+	PasswordFile        string       `yaml:"passwordFile"`
+	Video               Video        `yaml:"video"`
 }
 
 // Device is a single-use RecorderAdapter. It never requests a wake.
@@ -104,6 +114,10 @@ func New(camera string, cfg Config) (*Device, error) {
 	b[6] = b[6]&15 | 128
 	b[8] = b[8]&63 | 128
 	b[16] = b[16]&0xfc | 2
+	cfg.Acceleration, err = cfg.Acceleration.Normalize()
+	if err != nil {
+		return nil, err
+	}
 	return &Device{camera: camera, cfg: cfg, ready: make(chan struct{}),
 		uuid: fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16]),
 		mac:  net.HardwareAddr(b[16:22]).String()}, nil

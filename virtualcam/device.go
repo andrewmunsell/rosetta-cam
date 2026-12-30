@@ -2,13 +2,11 @@ package virtualcam
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os/exec"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	rc "rosettacam"
@@ -27,7 +25,7 @@ func (d *Device) Run(ctx context.Context, port rc.RecorderPort) error {
 	if err != nil {
 		return err
 	}
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	if _, err := exec.LookPath("rosetta-media"); err != nil {
 		return fmt.Errorf("H.264 encoder: %w", err)
 	}
 	listen := net.ListenConfig{}
@@ -49,15 +47,14 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	if err != nil {
 		return err
 	}
-	var frame atomic.Pointer[rc.Frame]
-	frame.Store(&first.Frame)
-	latest := func() []byte { return frame.Load().JPEG }
 	cfg := d.cfg
+	pipeline := media.NewPipeline(cfg.Video, cfg.Acceleration, cfg.Limiter)
+	pipeline.Submit(first)
 	handler := onvif.New(onvif.Config{
 		ID: cfg.Identity, Name: cfg.Name, UUID: d.uuid, MAC: d.mac, Host: cfg.AdvertisedHost,
 		BaseURL: d.baseURL(), StreamURL: d.StreamURL(), Username: cfg.Username, Password: secret,
 		Width: cfg.Video.Width, Height: cfg.Video.Height, FPS: cfg.Video.FPS, BitrateKbps: cfg.Video.BitrateKbps,
-		Snapshot: latest,
+		Snapshot: pipeline.Snapshot,
 	})
 	handler.SetMotion(first.Motion, first.At)
 	server, err := rtsp.Start(video, "/"+d.camera, cfg.Username, secret)
@@ -85,12 +82,12 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			if u.Camera != d.camera {
 				return fmt.Errorf("unexpected camera on device port")
 			}
-			frame.Store(&u.Frame)
+			pipeline.Submit(u)
 			handler.SetMotion(u.Motion, u.At)
 		}
 	})
 	start(server.Wait)
-	start(func() error { return encode(ctx, cfg.Video, latest, server.Publish) })
+	start(func() error { return pipeline.Run(ctx, server.Publish) })
 	select {
 	case <-ctx.Done():
 	case <-server.Ready():
@@ -111,29 +108,4 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 		return parent.Err()
 	}
 	return context.Cause(ctx)
-}
-
-// Restart a failed child without replacing the stream or its subscribers.
-// Stop on a persistent failure rather than advertising a frozen feed.
-func encode(ctx context.Context, cfg Video, latest func() []byte, publish func([][]byte, int64) error) error {
-	retries := 0
-	for {
-		started := time.Now()
-		err := media.Run(ctx, cfg, latest, publish)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Since(started) > time.Minute {
-			retries = 0
-		}
-		if retries >= 2 || errors.Is(err, exec.ErrNotFound) {
-			return fmt.Errorf("H.264 encoder: %w", err)
-		}
-		retries++
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Duration(retries) * time.Second):
-		}
-	}
 }

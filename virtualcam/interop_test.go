@@ -55,6 +55,7 @@ func (d *loopbackDevice) Run(ctx context.Context, port rc.RecorderPort) error {
 
 func newLoopbackDevice(t *testing.T, camera, secret string) *loopbackDevice {
 	t.Helper()
+	requireMedia(t)
 	control, video := reservePort(t), reservePort(t)
 	path := filepath.Join(t.TempDir(), "password")
 	if err := os.WriteFile(path, []byte(secret+"\n"), 0600); err != nil {

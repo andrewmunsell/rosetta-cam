@@ -35,11 +35,11 @@ func TestMotionPullPoint(t *testing.T) {
         if (major < 24 || (major === 24 && minor < 5)) process.exit(1)
         import.meta.resolve('protobufjs')
         import.meta.resolve('@mega-yfue/eufy-sdk')`)
-	_, ffmpeg := exec.LookPath("ffmpeg")
-	if err := check.Run(); err != nil || ffmpeg != nil {
-		const message = "requires Node >=24.5, npm ci in adapters/camera/eufy and FFmpeg"
+	_, mediaWorker := exec.LookPath("rosetta-media")
+	if err := check.Run(); err != nil || mediaWorker != nil {
+		const message = "requires Node >=24.5, npm ci in adapters/camera/eufy and rosetta-media"
 		if os.Getenv("ROSETTA_EUFY_TEST") == "1" {
-			t.Fatalf("%s (node: %v, ffmpeg: %v)", message, err, ffmpeg)
+			t.Fatalf("%s (node: %v, mediaWorker: %v)", message, err, mediaWorker)
 		}
 		t.Skip(message)
 	}

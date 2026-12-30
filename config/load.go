@@ -32,6 +32,12 @@ type Plan struct {
 }
 
 type document struct {
+	Media struct {
+		Acceleration virtualcam.Acceleration `yaml:"acceleration"`
+		Limits       struct {
+			MaxConcurrentTranscodes int `yaml:"maxConcurrentTranscodes"`
+		} `yaml:"limits"`
+	} `yaml:"media"`
 	Adapters   adapters            `yaml:"adapters"`
 	APIVersion string              `yaml:"apiVersion"`
 	Policy     rc.Policy           `yaml:"policy"`
@@ -100,6 +106,14 @@ func (d document) build(base string) (*Plan, error) {
 		return nil, fmt.Errorf("apiVersion must be %q", Version)
 	}
 	cfg := rc.Config{Policy: d.Policy, Cameras: make(map[string]rc.Camera), Recorders: make(map[string]rc.Recorder)}
+	acceleration, err := d.Media.Acceleration.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	limit, err := virtualcam.NewLimiter(d.Media.Limits.MaxConcurrentTranscodes)
+	if err != nil {
+		return nil, err
+	}
 	accounts, err := d.eufyAccounts(base)
 	if err != nil {
 		return nil, err
@@ -141,6 +155,7 @@ func (d document) build(base string) (*Plan, error) {
 				return nil, fmt.Errorf("recorders.%s: onvif cannot use allowDemand, history or directory", id)
 			}
 			opts := *r.ONVIF
+			opts.Acceleration, opts.Limiter = acceleration, limit
 			if strings.TrimSpace(opts.PasswordFile) != "" && !filepath.IsAbs(opts.PasswordFile) {
 				opts.PasswordFile = filepath.Join(base, opts.PasswordFile)
 			}

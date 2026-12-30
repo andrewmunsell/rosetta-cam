@@ -25,11 +25,20 @@ func reservePort(t *testing.T) net.Listener {
 	return l
 }
 
+func requireMedia(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("rosetta-media"); err != nil {
+		if os.Getenv("ROSETTA_MEDIA_TEST") == "1" {
+			t.Fatal(err)
+		}
+		t.Skip("use make test to include native media tests")
+	}
+}
+
 func localDevice(t *testing.T, ctl, video net.Listener) *Device {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg required")
-	}
+	requireMedia(t)
+
 	cfg := exampleConfig()
 	cfg.AdvertisedHost = "127.0.0.1"
 	cfg.ONVIFPort = ctl.Addr().(*net.TCPAddr).Port
