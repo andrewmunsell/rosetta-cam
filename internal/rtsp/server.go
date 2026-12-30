@@ -93,6 +93,10 @@ func StartMulti(listener net.Listener, paths []string, username, password string
 		Handler:     s,
 		RTSPAddress: listener.Addr().String(),
 		Listen:      func(string, string) (net.Listener, error) { return listener, nil },
+		// Publish queues a whole picture in one burst. An 8 MiB IDR needs
+		// about 5,800 fragments at 1,448 bytes each. gortsplib requires a
+		// power of two and still disconnects readers that fall behind.
+		WriteQueueSize: 8192,
 		// FFmpeg supports the legacy RTSP Digest challenge. Do not offer Basic.
 		AuthMethods: []auth.Method{auth.MethodDigestMD5},
 	}

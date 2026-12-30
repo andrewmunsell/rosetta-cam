@@ -15,6 +15,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/pion/rtp"
 
@@ -114,15 +115,34 @@ func TestStalledReaderIsIsolated(t *testing.T) {
 	}
 	first := receive(t, fast)
 
-	// Exceed gortsplib's 256-packet send queue. Drain the other connection
-	// after every publish so only the stalled reader should be disconnected.
-	for i := 1; i <= 300; i++ {
-		if err := s.Publish(predicted, int64(i+1)*9000); err != nil {
+	// A synthetic 6 MiB IDR bursts into over 4,000 RTP fragments.
+	// Two pictures must overflow only the blocked reader's queue.
+	idr := bytes.Repeat([]byte{0x88}, 6<<20)
+	copy(idr, keyframe[2])
+	large := [][]byte{keyframe[0], keyframe[1], idr}
+	decoder, err := (&format.H264{PacketizationMode: 1}).CreateDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := first
+	for i, want := range [][][]byte{large, large, predicted} {
+		if err := s.Publish(want, int64(i+2)*9000); err != nil {
 			t.Fatal(err)
 		}
-		p := receive(t, fast)
-		if p.SSRC != first.SSRC || p.SequenceNumber != first.SequenceNumber+uint16(i) {
-			t.Fatalf("healthy reader lost continuity at packet %d", i)
+		for {
+			p := receive(t, fast)
+			if p.SSRC != first.SSRC || p.SequenceNumber != prev.SequenceNumber+1 {
+				t.Fatalf("healthy reader lost continuity during picture %d", i)
+			}
+			prev = p
+			got, ts, err := decoder.Decode2(p)
+			if errors.Is(err, rtph264.ErrMorePacketsNeeded) {
+				continue
+			}
+			if err != nil || ts != first.Timestamp+uint32(i+1)*9000 || !reflect.DeepEqual(got, want) {
+				t.Fatalf("healthy reader received an invalid picture %d: %v", i, err)
+			}
+			break
 		}
 	}
 	select {
@@ -241,7 +261,12 @@ func openReader(t *testing.T, addr, path string, params [][]byte) (*gortsplib.Cl
 		t.Fatal(err)
 	}
 	packets := make(chan *rtp.Packet, 8)
-	c.OnPacketRTP(media, f, func(p *rtp.Packet) { packets <- p.Clone() })
+	c.OnPacketRTP(media, f, func(p *rtp.Packet) {
+		select {
+		case packets <- p.Clone():
+		case <-t.Context().Done(): // release the reader if a test fails mid-picture
+		}
+	})
 	if _, err := c.Play(nil); err != nil {
 		t.Fatal(err)
 	}
