@@ -4,7 +4,7 @@
 
 Rosetta Cam will let an NVR treat a sleeping battery or solar camera like an always-connected ONVIF camera. The proxy will serve a static **Camera sleeping** image, attach to a self-waking source or request live video from a wake-capable source on motion or explicit demand, and return to the image when the wake period ends. The NVR keeps the same RTSP session throughout.
 
-This is the target design. See the [current implementation and quick start](../README.md) for working commands.
+This is the target design. See the [project overview](../README.md) for current features and the [developer guide](development.md) for working commands.
 
 [NVR × camera support matrix](support-matrix.md) · [Architecture and security](architecture.md) · [Deployment, releases and milestones](delivery.md)
 

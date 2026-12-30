@@ -1,6 +1,6 @@
 # NVR × camera platform support
 
-[Quick start](../README.md) · [Proposal](proposal.md) · [How to deploy](delivery.md) · [Recorder trigger evidence](architecture.md#recorder-trigger-evidence)
+[Getting started](../README.md#getting-started) · [Proposal](proposal.md) · [How to deploy](delivery.md) · [Recorder trigger evidence](architecture.md#recorder-trigger-evidence)
 
 **Virtual camera preview.** ONVIF and RTSP are available for simulated sources and the [Eufy adapter](eufy.md). All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
 

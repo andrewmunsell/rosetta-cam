@@ -1,8 +1,8 @@
 # Deployment and delivery
 
-[Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
+[Getting started](../README.md#getting-started) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
 
-The [container workflow](../.github/workflows/images.yml) builds the current [Dockerfile](../Dockerfile). For a real camera, use the [Docker, Compose and Kubernetes account examples](account-files.md). The [virtual camera trial](protect.md) and [offline quick start](../README.md#run-in-one-container) work without a camera account. The later sections describe the planned production interface.
+The [container workflow](../.github/workflows/images.yml) builds the current [Dockerfile](../Dockerfile). For a real camera, use the [Docker, Compose and Kubernetes account examples](account-files.md). The [virtual camera trial](protect.md) and [offline self-check](development.md#run-the-offline-self-check) work without a camera account. The later sections describe the planned production interface.
 
 ## One container for every platform combination
 

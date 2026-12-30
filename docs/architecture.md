@@ -1,6 +1,6 @@
 # Architecture and security
 
-[Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Deployment and delivery](delivery.md)
+[Getting started](../README.md#getting-started) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Deployment and delivery](delivery.md)
 
 ## Current virtual cameras
 

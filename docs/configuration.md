@@ -325,11 +325,10 @@ For adoption and soak tests, set `simulation.repeatEvery` to a period such as `3
 Mount the file read-only and set the environment variable to its **container path**. The offline example below disables networking. For ONVIF, publish the two TCP ports, mount the password file and use [the networked example](../examples/protect.yaml).
 
 ```sh
-docker build -t rosetta-cam:sim-local .
 docker run --rm --read-only --network=none --cap-drop=ALL \
   -v "$PWD/examples/rosetta.yaml:/etc/rosetta.yaml:ro" \
   -e ROSETTA_CAM_CONFIG=/etc/rosetta.yaml \
-  rosetta-cam:sim-local
+  ghcr.io/andrewmunsell/rosetta-cam:latest
 ```
 
 For recording, mount a separate writable output directory and use an absolute path there. In Kubernetes, mount a ConfigMap containing the YAML and point the same environment variable at its file. Use a Job for a finite simulation so it does not restart indefinitely.

@@ -1,6 +1,6 @@
 # Try Rosetta Cam with UniFi Protect
 
-[Quick start](../README.md) · [YAML reference](configuration.md) · [Compatibility](support-matrix.md)
+[Getting started](../README.md#getting-started) · [YAML reference](configuration.md) · [Compatibility](support-matrix.md)
 
 The [sample](../examples/protect.yaml) runs one simulated yard camera continuously. Its schedule supplies motion, live video, an outage and recovery. No vendor account, camera hardware or simulator commands are needed.
 
@@ -18,26 +18,27 @@ For cameras adopted with the earlier build, try a fresh adoption if events remai
 
 Use a trusted recorder network. HTTP and RTSP authenticate clients but carry unencrypted traffic. Limit the published ports to the recorder using your network firewall. Use a dedicated password and keep the camera host and recorder clocks synchronized.
 
-Run these commands from the repository root as a non-root user. Set `RC_IP` to an IPv4 address **already assigned to the Docker host** that the recorder can reach. The example address is reserved for documentation. Choose unused TCP ports or change the mappings as described below.
+You’ll need Docker, OpenSSL and the [sample YAML file](../examples/protect.yaml). Run the commands from the repository root as a non-root user. If you downloaded just the YAML, run them in its directory and change `examples/protect.yaml` to `protect.yaml`.
+
+Set `RC_IP` to an IPv4 address **already assigned to the Docker host** that the recorder can reach. Use `127.0.0.1` for a test on the same machine. The example address is reserved for documentation. Check that TCP ports 8080 and 8554 are free.
 
 ```sh
 export RC_IP=192.0.2.10  # replace before running
-export RC_DIR="$HOME/.config/rosetta-cam"
+export RC_DIR="$HOME/.config/rosetta-demo"
 mkdir -p "$RC_DIR"
 chmod 700 "$RC_DIR"
 sed "s/192\.0\.2\.10/$RC_IP/" examples/protect.yaml > "$RC_DIR/protect.yaml"
 (umask 077; set -C; openssl rand -hex 16 > "$RC_DIR/yard.password")
-docker build -t rosetta-cam:local .
-docker run --rm --name rosetta-cam --read-only \
+docker run --rm --name rosetta-demo --read-only \
   --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
   -v "$RC_DIR:/config:ro" -e ROSETTA_CAM_CONFIG=/config/protect.yaml \
   -p "$RC_IP:8080:8080/tcp" -p "$RC_IP:8554:8554/tcp" \
-  rosetta-cam:local run
+  ghcr.io/andrewmunsell/rosetta-cam:latest run
 ```
 
 Generate the password once. The command refuses to overwrite it. The image defaults to UID 10001. The user override lets the process read the owner-only bind mount. Keep the files separate from your source checkout and container image. On restart, reuse the same configuration and credentials.
 
-For a local Go build, follow the [native build instructions](media.md#development-and-verification), including the PATH setting, then use `ROSETTA_CAM_CONFIG="$RC_DIR/protect.yaml" go run ./cmd/rosetta run`. For a host process, replace `listenHost: 0.0.0.0` with the specific LAN IP to restrict the listeners. For an entirely local test, use `127.0.0.1` for both the advertised and published address.
+For a local Go build, follow the [native build instructions](media.md#development-and-verification), including the PATH setting, then use `ROSETTA_CAM_CONFIG="$RC_DIR/protect.yaml" go run ./cmd/rosetta run`. For a host process, replace `listenHost: 0.0.0.0` with the specific LAN IP to restrict the listeners. For details on compiling and testing the image yourself, see the [developer guide](development.md#run-the-offline-self-check).
 
 ## Check connectivity
 
@@ -50,6 +51,8 @@ curl --fail --digest --user rosetta "http://$RC_IP:8080/snapshot.jpg" -o yard.jp
 Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The sample explicitly selects video-only H.264 Baseline at 1280×720 and 10 fps. Snapshots of the status cards match the profile resolution. Compressed live sources generate 480×270 JPEG previews on demand. The server returns URLs without credentials.
 
 ## Adopt the virtual camera
+
+Use the ports from your configuration. The simulator uses ONVIF port `8080` and video port `8554`. The [Eufy example](../examples/eufy.yaml) uses `8081` and `8555` instead.
 
 1. In Protect, enable **Settings → System → Discover Third-Party Cameras**. Open **UniFi Devices**. [Ubiquiti's guide](https://help.ui.com/hc/en-us/articles/26301104828439-Third-Party-Cameras-in-UniFi-Protect) describes the discovery and adoption controls.
 2. The Docker example uses manual adoption. Choose **Advanced Adoption** and enter the Docker host address and ONVIF port, for example `192.0.2.10:8080`. The ONVIF device service is `http://<host-ip>:8080/onvif/device_service`. Use the **ONVIF port** here. If your version only accepts an IP address, use a free external port 80 with `-p "$RC_IP:80:8080/tcp"` and set `advertisedOnvifPort: 80` under `onvif`.

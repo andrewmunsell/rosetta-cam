@@ -69,9 +69,13 @@ An external viewer starts a separate video pull or shares Rosetta Cam's existing
 
 ## Pair in Docker
 
-Use a Eufy account with access to the cameras and their notifications. Prefer a dedicated shared account if it has the required permissions. The account country must match the Eufy region. Allow outbound HTTPS to Eufy and Google, and TLS to Google push on TCP 5228. The worker uses Eufy cloud notifications. A HomeBase address alone cannot authenticate it. Live video additionally needs Eufy SDK connectivity to the selected camera or station. The SDK resolves the route from account data. The adapter disables LAN discovery broadcasts and does not guarantee a LAN-only path.
+Use a Eufy account that can view the cameras and receive motion notifications. Prefer a dedicated shared account if it has the required permissions. The account country must match the Eufy region. Allow outbound HTTPS to Eufy and Google, and TLS to Google push on TCP 5228. The worker uses Eufy cloud notifications. A HomeBase address alone cannot authenticate it. Live video additionally needs Eufy SDK connectivity to the selected camera or station. The SDK resolves the route from account data. The adapter disables LAN discovery broadcasts and does not guarantee a LAN-only path.
 
-From the repository root, set the host address to an assigned LAN IPv4 address reachable by the NVR. Restrict the two published ports to trusted clients. ONVIF HTTP and RTSP traffic is unencrypted. Run the following once as the non-root owner of the files. Edit the country and aliases before starting if needed.
+You’ll need Docker, OpenSSL and the [Eufy example](../examples/eufy.yaml). Run these commands from the repository root as a non-root user. If you downloaded just the YAML, run them in its directory and change `examples/eufy.yaml` to `eufy.yaml`.
+
+Replace `192.0.2.10` in the first line with your Docker host’s LAN IPv4 address. Your recorder needs to reach that address on TCP ports 8081 and 8555. Restrict those ports to trusted clients because ONVIF HTTP and RTSP traffic is unencrypted.
+
+Run this once to prepare the configuration and secrets. Keep the encryption key for future restarts and upgrades.
 
 ```sh
 export RC_IP=192.0.2.10
@@ -83,14 +87,20 @@ mkdir -p "$RC_DIR/data" "$RC_DIR/secrets"
   openssl rand 32 > "$RC_DIR/secrets/eufy.key" &&
   openssl rand -hex 16 > "$RC_DIR/secrets/yard.password"
 )
-docker build -t rosetta-cam:local .
+```
+
+Edit `$RC_DIR/eufy.yaml` before starting. Check `country` (the example uses `US`) and the camera names. To show live video in Protect when someone opens the camera in the Eufy app, see [Follow Eufy live view](#follow-eufy-live-view).
+
+Start the container and follow the pairing prompts.
+
+```sh
 docker run -d --name rosetta-cam --read-only \
   --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
   -e ROSETTA_CAM_CONFIG=/config/eufy.yaml \
   -v "$RC_DIR/eufy.yaml:/config/eufy.yaml:ro" \
   -v "$RC_DIR/secrets:/run/secrets:ro" -v "$RC_DIR/data:/data" \
   -p "$RC_IP:8081:8081/tcp" -p "$RC_IP:8555:8555/tcp" \
-  rosetta-cam:local run
+  ghcr.io/andrewmunsell/rosetta-cam:latest run
 docker exec -it rosetta-cam /rosetta pair eufy home
 docker restart rosetta-cam
 docker logs --tail 20 rosetta-cam
