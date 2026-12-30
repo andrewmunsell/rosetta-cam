@@ -54,10 +54,10 @@ export class Viewers {
   }
 
   track(stream: Stream): Stream {
-    return async (serial, signal, emit) => {
-      if (!this.selected.has(serial)) return stream(serial, signal, emit)
+    return async (serial, signal, emit, trace) => {
+      if (!this.selected.has(serial)) return stream(serial, signal, emit, trace)
       this.pulling.add(serial)
-      try { await stream(serial, signal, emit) }
+      try { await stream(serial, signal, emit, trace) }
       finally {
         this.pulling.delete(serial)
         this.released.set(serial, performance.now() + 3000)

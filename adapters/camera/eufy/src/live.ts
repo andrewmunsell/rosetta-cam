@@ -1,10 +1,12 @@
 import {
   EufyMega, MemorySessionStore, type EufyDevice, type LiveStreamConsumer, type LiveVideoFrame, type PersistedSession,
+  type Logger,
 } from '@mega-yfue/eufy-sdk'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startup } from './sdk.ts'
 import type { Account, Vault } from './state.ts'
 import type { Stream } from './media.ts'
+import type { Trace } from './trace.ts'
 
 const prefix = Buffer.from([0, 0, 1])
 const startCode = Buffer.from([0, 0, 0, 1])
@@ -92,7 +94,7 @@ export async function cloudInventory(client: EufyMega, signal: AbortSignal) {
 }
 
 export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal,
-                                    { devices, registry }: Awaited<ReturnType<typeof cloudInventory>>) {
+                                    { devices, registry }: Awaited<ReturnType<typeof cloudInventory>>, trace?: Trace) {
   signal.throwIfAborted()
   const listed = devices.find(d => d.sn === serial)
   if (!listed) throw new Error('Paired camera unavailable')
@@ -114,9 +116,12 @@ export async function resolveCamera(client: EufyMega, serial: string, signal: Ab
     // 200 ms. Keep the SDK's 10 s bound, including the initial key lookup.
     // With sessionPerCamera off, live() uses this pull's existing station.
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+    trace?.('connect-start')
     await startup(client.connectStation(serial, deadline), deadline)
     deadline.throwIfAborted()
+    trace?.('station-ready')
   }
+  trace?.('live-request')
   return camera.live({ signal, powered: 'battery', lingerMs: 0, preBufferSeconds: 0 })
 }
 
@@ -125,13 +130,13 @@ type Pull = {
   close: () => Promise<void>
 }
 
-export function stationClient(account: Account, vault: Vault) {
+export function stationClient(account: Account, vault: Vault, logger?: Logger) {
   const session = vault.state.session as { cloud?: PersistedSession } | undefined
   if (!session?.cloud) throw new Error('Camera session unavailable')
   const store = new MemorySessionStore()
   store.save(structuredClone(session.cloud))
   return new EufyMega({
-    email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid,
+    email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid, logger,
     autoRealtime: false, pollMs: 0, storedSnapshotCache: false, noBroadcast: true,
     // A pull and the optional control listener each own a separate client.
     sessionPerCamera: false,
@@ -154,10 +159,10 @@ export async function releasePull(client: {
 
 // Each wake owns its client. Release the consumer AND close its station
 // even when cancellation races startup.
-export function liveStream(create: () => Pull): Stream {
-  return async (serial, signal, emit) => {
+export function liveStream(create: (trace?: Trace) => Pull): Stream {
+  return async (serial, signal, emit, trace) => {
     if (signal.aborted) return
-    const pull = create()
+    const pull = create(trace)
     const done = Promise.withResolvers<void>()
     let handle: Awaited<ReturnType<Pull['open']>> | undefined
     const stop = () => done.resolve()

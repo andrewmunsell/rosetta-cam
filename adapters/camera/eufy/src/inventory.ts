@@ -1,6 +1,7 @@
 import { isSessionValid, SessionExpiredError, type PersistedSession } from '@mega-yfue/eufy-sdk'
 import { cloudInventory, liveStream, releasePull, resolveCamera, stationClient } from './live.ts'
 import { startup } from './sdk.ts'
+import { LiveLog, type Trace } from './trace.ts'
 import type { Account, Vault } from './state.ts'
 
 // One unused cloud-only client per account, refreshed at the SDK's normal
@@ -38,7 +39,9 @@ export function preparePulls(account: Account, vault: Vault, signal: AbortSignal
     const { session, devices } = vault.state
     const cloud = (session as { cloud?: PersistedSession })?.cloud ?? null
     if (!isSessionValid(cloud)) throw new Error('Camera session unavailable')
-    const client = create(account, vault)
+    const log = new LiveLog()
+    const client = create(account, vault, log.logger)
+    let warm = false
     const started = Date.now()
     const cancel = new AbortController()
     const authorized = generation.signal
@@ -59,12 +62,13 @@ export function preparePulls(account: Account, vault: Vault, signal: AbortSignal
     const deadline = AbortSignal.any([signal, authorized, cancel.signal, AbortSignal.timeout(30_000)])
     const inventory = startup(cloudInventory(client, deadline), deadline).then(result => {
       if (!valid() || result.registry.lastRefreshPartial !== false) throw new Error('Incomplete camera inventory')
+      warm = true
       return result
     }, error => {
       if (error instanceof SessionExpiredError) denied()
       throw error
     })
-    return { client, cancel, authorized, valid, inventory }
+    return { client, cancel, authorized, valid, inventory, log, get warm() { return warm } }
   }
 
   function start() {
@@ -80,11 +84,13 @@ export function preparePulls(account: Account, vault: Vault, signal: AbortSignal
     } catch { schedule(retry) }
   }
 
-  function take() {
+  function take(trace?: Trace) {
     if (ready && !ready.valid()) discard()
     // Taking the in-flight preparation avoids a duplicate cloud scan on
     // startup. Concurrent wakes each need their own client and stop path.
     const slot = ready ?? prepare()
+    slot.log.mark = trace
+    trace?.(slot.warm ? 'warm' : 'cold')
     clearTimeout(timer)
     timer = undefined
     ready = undefined
@@ -98,9 +104,11 @@ export function preparePulls(account: Account, vault: Vault, signal: AbortSignal
         if (!slot.valid() || !Object.values(vault.state.devices).includes(serial)) {
           throw new Error('Camera authorization changed')
         }
-        return resolveCamera(slot.client, serial, active, inventory)
+        trace?.('inventory-ready')
+        return resolveCamera(slot.client, serial, active, inventory, trace)
       },
       async close() {
+        slot.log.mark = undefined
         slot.cancel.abort()
         await releasePull(slot.client)
       },

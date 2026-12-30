@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Socket } from 'node:net'
-import { duplexPair } from 'node:stream'
+import { duplexPair, PassThrough } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import protobuf from 'protobufjs'
 import { serveMedia, type Stream } from '../src/media.ts'
+import { LiveLog, startTrace } from '../src/trace.ts'
 
 const schema = protobuf.loadSync(fileURLToPath(
   new URL('../../../../internal/worker/wire/worker.proto', import.meta.url)))
@@ -22,10 +23,10 @@ function command(device: string, session: string, op: number, version = 1) {
   return Buffer.concat([header, data])
 }
 
-function fixture(t: TestContext, stream: Stream) {
+function fixture(t: TestContext, stream: Stream, trace?: typeof startTrace) {
   const [host, worker] = duplexPair()
   const parent = new AbortController()
-  const done = serveMedia(worker as Socket, aliases, parent.signal, stream)
+  const done = serveMedia(worker as Socket, aliases, parent.signal, stream, trace)
   t.after(async () => {
     parent.abort()
     host.destroy()
@@ -48,6 +49,31 @@ function fixture(t: TestContext, stream: Stream) {
   }
   return { host, receive, parent, done }
 }
+
+test('wake diagnostics allow only the local session, elapsed time and first occurrence of known stages',
+  { timeout }, async t => {
+    const output = new PassThrough()
+    const { host, receive } = fixture(t, async (_, __, emit, trace) => {
+      const log = new LiveLog()
+      const detail = { phase: 'first-keyframe', source: 'private', waitedMs: -42, raw: 'secret' }
+      log.logger.debug('[live] start trace', detail)
+      log.mark = trace
+      log.logger.warn('camera error', detail)
+      log.logger.debug('[live] start trace', { ...detail, phase: 'private' })
+      log.logger.debug('wrong message', { phase: 'session-connected' })
+      for (let i = 0; i < 2; i++) {
+        log.logger.debug('[live] start trace', detail)
+        emit({ codec: 'h264', data: Buffer.from([1]) })
+      }
+    }, session => startTrace(session, output))
+    host.write(command('yard', '42', Op.WAKE))
+    for (const op of [Op.H264, Op.H264, Op.END]) assert.equal((await receive()).op, op)
+    const lines = output.read().toString().trim().split('\n')
+    assert.equal(lines.length, 4)
+    for (const [i, stage] of ['wake', 'first-keyframe', 'first-packet', 'ended'].entries()) {
+      assert.match(lines[i], new RegExp('^RC1 42 ' + stage + ' [0-9]+$'))
+    }
+  })
 
 test('fragmented requests preserve aliases, 64-bit session IDs and both frame types', { timeout }, async t => {
   const active = new Map<string, AbortSignal>()

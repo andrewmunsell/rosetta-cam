@@ -9,6 +9,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -100,8 +101,16 @@ func runCamera(t *testing.T, mode string) {
 		// The external viewer should outlast this without firing a motion alarm.
 		policy.MotionHold = 300 * time.Millisecond
 	}
+	trace := mode == "motion"
+	if trace {
+		t.Setenv("ROSETTA_CAM_TRACE_PERFORMANCE", "1")
+	} else {
+		t.Setenv("ROSETTA_CAM_TRACE_PERFORMANCE", "")
+	}
 	init, capabilities := cfg.workerInit()
 	account := worker.NewStreaming("node", args, init, capabilities, cfg.FollowDevices...)
+	var diagnostics bytes.Buffer
+	account.TraceOutput = func() io.Writer { return &traceWriter{logger: log.New(&diagnostics, "", 0)} }
 	camera := boundCamera{account.Camera("yard")}
 	if !camera.Capabilities().RemoteWake {
 		t.Fatal("incorrect worker wake capability")
@@ -121,6 +130,15 @@ func runCamera(t *testing.T, mode string) {
 	defer func() {
 		if err := proxy.Close(); err != nil {
 			t.Error(err)
+		}
+		if trace {
+			for _, stage := range []string{"wake", "first-packet", "stopped"} {
+				if strings.Count(diagnostics.String(), " stage="+stage+" ") != 1 {
+					t.Errorf("expected one %s timing", stage)
+				}
+			}
+		} else if diagnostics.Len() > 0 {
+			t.Error("unrequested performance diagnostics")
 		}
 	}()
 	select {

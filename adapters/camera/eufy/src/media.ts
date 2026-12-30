@@ -1,6 +1,7 @@
 import type { Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import protobuf from 'protobufjs'
+import type { Trace } from './trace.ts'
 
 const schema = protobuf.loadSync(fileURLToPath(
   new URL('../../../../internal/worker/wire/worker.proto', import.meta.url)))
@@ -13,10 +14,10 @@ const maxBuffered = 16 << 20
 type Frame = { codec: 'h264' | 'h265'; data: Buffer; ptsMs?: number }
 // Resolve when the source finishes normally. Reject on faults so the host
 // can retry while the original request is still active.
-export type Stream = (serial: string, signal: AbortSignal, emit: (frame: Frame) => void) => Promise<void>
+export type Stream = (serial: string, signal: AbortSignal, emit: (frame: Frame) => void, trace?: Trace) => Promise<void>
 
 // Keep all 64 bits of the host's session ID, including in STOP comparisons.
-type Request = { device: string; session: string; op: number; version: number; size: number }
+type Request = { device: string; session: string; op: number; version: number; size: number; trace?: Trace }
 type Pull = { session: string; controller: AbortController; done: Promise<void>; next?: Request }
 
 function write(socket: Socket, request: Request, frame?: Frame, completed?: boolean): boolean {
@@ -48,7 +49,7 @@ function write(socket: Socket, request: Request, frame?: Frame, completed?: bool
 // Alias resolution happens entirely inside the worker. The serial never goes
 // on the wire, even if an SDK error includes it.
 export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, string>,
-                                 signal: AbortSignal, stream: Stream): Promise<void> {
+                                 signal: AbortSignal, stream: Stream, trace?: (session: string) => Trace): Promise<void> {
   const pulls = new Map<string, Pull>()
   const close = () => {
     socket.destroy()
@@ -67,16 +68,24 @@ export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, st
     const active = pulls.get(device)
     if (op === Op.STOP) {
       if (active?.session === session) active.controller.abort()
-      else if (active?.next?.session === session) active.next = undefined
+      else if (active?.next?.session === session) {
+        active.next.trace?.('stopped')
+        active.next = undefined
+      }
       return
     }
     if (active?.session === session || active?.next?.session === session) return
     const serial = aliases.get(device)
     if (!serial || op !== Op.WAKE) return end(request)
+    request.trace ??= trace?.(session)
+    request.trace?.('wake')
     if (active) {
       // STOP returns to the host before the SDK finishes closing. Reserve
       // one cancelable successor without delaying commands for other cameras.
-      if (!active.controller.signal.aborted || active.next) return end(request)
+      if (!active.controller.signal.aborted || active.next) {
+        request.trace?.('failed')
+        return end(request)
+      }
       active.next = request
       return
     }
@@ -93,11 +102,12 @@ export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, st
           if (!write(socket, request, frame)) {
             controller.abort()
             end(request)
-          }
-        })
+          } else request.trace?.('first-packet')
+        }, request.trace)
         completed = true
       } catch { /* Report SDK failure as END for this session only. */ }
     }).finally(() => {
+      request.trace?.(controller.signal.aborted ? 'stopped' : completed ? 'ended' : 'failed')
       const next = pulls.get(device)?.next
       pulls.delete(device)
       if (!controller.signal.aborted) {

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import protobuf from 'protobufjs'
 import { stationClient } from './live.ts'
 import { preparePulls } from './inventory.ts'
+import { startTrace } from './trace.ts'
 import { Viewers } from './viewers.ts'
 import { serveMedia, type Stream } from './media.ts'
 import { openVault, VaultError, type Vault } from './state.ts'
@@ -88,7 +89,8 @@ export async function runWorker(transport?: Transport, stream?: Stream, createOb
     const link = new Socket({ fd: 4, readable: true, writable: true })
     const inventory = preparePulls(account, session, controller.signal)
     const pull = stream ?? inventory.stream
-    media = serveMedia(link, byAlias, controller.signal, viewers?.track(pull) ?? pull).then(cancel, cancel)
+    const trace = source.tracePerformance === '1' ? startTrace : undefined
+    media = serveMedia(link, byAlias, controller.signal, viewers?.track(pull) ?? pull, trace).then(cancel, cancel)
     await watch(account, vault, controller.signal, event => {
       const alias = bySerial.get(event.serial)
       if (!alias) return

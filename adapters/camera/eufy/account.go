@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +54,9 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 	if a.CredentialsFile != "" {
 		init.Settings["credentialsFile"] = a.CredentialsFile
 	}
+	if os.Getenv("ROSETTA_CAM_TRACE_PERFORMANCE") == "1" {
+		init.Settings["tracePerformance"] = "1"
+	}
 	if a.DevicesFile != "" {
 		init.Settings["devicesFile"] = a.DevicesFile
 	}
@@ -85,6 +89,9 @@ func (a Account) Validate() error {
 func (a Account) Bind() map[string]rc.CameraAdapter {
 	init, caps := a.workerInit()
 	w := worker.NewStreaming("node", []string{script("watch.ts")}, init, caps, a.FollowDevices...)
+	if init.Settings["tracePerformance"] == "1" {
+		w.TraceOutput = func() io.Writer { return &traceWriter{logger: log.Default()} }
+	}
 	out := make(map[string]rc.CameraAdapter, len(a.Devices))
 	for _, alias := range a.Devices {
 		out[alias] = boundCamera{w.Camera(alias)}

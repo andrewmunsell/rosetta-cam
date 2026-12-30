@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises'
 import { SessionExpiredError, type EufyMega } from '@mega-yfue/eufy-sdk'
 import { preparePulls } from '../src/inventory.ts'
 import { stationClient } from '../src/live.ts'
+import type { Trace } from '../src/trace.ts'
 
 const minute = 60_000
 const account = { name: 'fixture', country: 'US', stateDir: '', encryptionKeyFile: '' }
@@ -49,9 +50,9 @@ function fixture(t: TestContext) {
       })
       return client
     })
-  function pull(serial = 'camera') {
+  function pull(serial = 'camera', trace?: Trace) {
     const ctrl = new AbortController()
-    const done = calls.stream(serial, ctrl.signal, () => assert.fail())
+    const done = calls.stream(serial, ctrl.signal, () => assert.fail(), trace)
     return { done, stop: () => ctrl.abort() }
   }
   async function tick(ms = 0) {
@@ -69,9 +70,11 @@ test('one cloud-only warmup per account, no inline discovery on a ready pull, in
   await setImmediate()
   assert.deepEqual(f.scans, [1])
   assert.deepEqual(f.opened, [])
-  const first = f.pull()
+  const stages: string[] = []
+  const first = f.pull('camera', stage => stages.push(stage))
   await setImmediate()
   assert.deepEqual(f.opened, [[1, 'camera']])
+  assert.deepEqual(stages, ['warm', 'inventory-ready', 'live-request'])
   assert.deepEqual(f.scans, [1])
   await f.tick()
   assert.deepEqual(f.scans, [1, 2])
@@ -96,10 +99,12 @@ test('a cold wake takes the in-flight scan, cancellation cannot start late media
   const waiting = Promise.withResolvers<string[]>()
   f.cloud.scan = () => waiting.promise
   f.start()
-  const first = f.pull()
+  const stages: string[] = []
+  const first = f.pull('camera', stage => stages.push(stage))
   const second = f.pull('other')
   await setImmediate()
   assert.deepEqual(f.scans, [1, 2])
+  assert.deepEqual(stages, ['cold'])
   first.stop()
   await f.tick()
   await first.done
