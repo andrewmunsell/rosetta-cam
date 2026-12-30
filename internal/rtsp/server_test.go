@@ -473,6 +473,40 @@ func TestMultipleMounts(t *testing.T) {
 	}
 }
 
+func TestIdleMountSkipsPacketsAndKeepsCurrentSDP(t *testing.T) {
+	s, addr := startServer(t)
+	if err := s.Publish(keyframe, 0); err != nil {
+		t.Fatal(err)
+	}
+	changed := [][]byte{bytes.Clone(keyframe[0]), keyframe[1], keyframe[2]}
+	changed[0][3]++
+	if err := s.Publish(changed, 9000); err != nil {
+		t.Fatal(err)
+	}
+	pts := int64(9000)
+	allocs := testing.AllocsPerRun(100, func() {
+		pts += 9000
+		if err := s.Publish(changed, pts); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("unread stream allocated %.1f objects per access unit", allocs)
+	}
+	late := playPath(t, addr, "/yard", changed)
+	if err := s.Publish(changed, pts+9000); err != nil {
+		t.Fatal(err)
+	}
+	first := receive(t, late)
+	if err := s.Publish(predicted, pts+18000); err != nil {
+		t.Fatal(err)
+	}
+	second := receive(t, late)
+	if second.SequenceNumber != first.SequenceNumber+1 || second.Timestamp-first.Timestamp != 9000 {
+		t.Fatal("reader following idle interval lost RTP continuity")
+	}
+}
+
 func TestTwoReadersAndEncoderRestart(t *testing.T) {
 	s, addr := startServer(t)
 	if err := s.Publish(keyframe, 0); err != nil {

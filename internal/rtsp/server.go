@@ -178,11 +178,8 @@ func (s *Server) PublishPath(path string, au [][]byte, pts int64) error {
 	if len(au) == 0 {
 		return errors.New("empty H.264 access unit")
 	}
+	initializing := m.stream == nil
 	if err := m.updateParameters(s.srv, au); err != nil || m.stream == nil {
-		return err
-	}
-	packets, err := m.encoder.Encode(au)
-	if err != nil {
 		return err
 	}
 	now := time.Now()
@@ -195,6 +192,16 @@ func (s *Server) PublishPath(path string, au [][]byte, pts int64) error {
 			delta = max(1, int64(now.Sub(m.lastNTP)*9/(100*time.Microsecond)))
 		}
 		m.timestamp += uint32(delta)
+	}
+	// Seed RTP-Info on each new stream. Between readers only the clock
+	// and current SDP are needed. SETUP registers a reader before PLAY.
+	if !initializing && len(m.readers) == 0 {
+		m.lastPTS, m.lastNTP = pts, now
+		return nil
+	}
+	packets, err := m.encoder.Encode(au)
+	if err != nil {
+		return err
 	}
 	for _, packet := range packets {
 		packet.Timestamp = m.timestamp
