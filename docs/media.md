@@ -58,9 +58,17 @@ The YAML loader sets the binding's `Recorder.Qualities` to `device.Qualities()`.
 - Source PTS and DTS are optional metadata. The proxy owns the output clock. Dynamic playback can use bounded source time differences to smooth arrival jitter. A recorder can observe a live source before the first output picture decodes. The legacy JPEG capture recorder and core snapshots use the supplied JPEG or a generic live card for compressed sources. Authenticated ONVIF snapshots can request a decoded preview.
 - Vendor processes opt into [media transport](../internal/worker/wire/worker.proto) separately. File descriptor 3 carries account events. File descriptor 4 carries session-scoped attach, wake, stop and end messages and raw compressed payloads with bounded protobuf headers. An event-only worker receives no media socket.
 
+## Measuring the first live input
+
+With [`fps: auto`](configuration.md#frame-rate-per-stream), each virtual camera measures real frames once per input quality, before sending them to its output profiles. This requires no RTSP readers. Measurement works with fixed and dynamic output. [Tests cover both orders](../virtualcam/trigger_test.go) of motion and external viewing, including a second session at a different rate.
+
+The [meter](../virtualcam/measure.go) prefers source presentation timestamps and falls back to arrival intervals. It ignores repeated video sequences and duplicate JPEGs. It averages two consecutive groups of six frame intervals when their durations agree within 12.5%, rounds to the nearest whole fps and limits the result to 1–30 fps. A discontinuity or the end of a short session clears an incomplete sample. Once locked, the meter releases its sample history and ignores later sessions for the life of the process.
+
+While waiting, Rosetta serves the initial 10 fps profile. If the estimate differs, Rosetta prepares new status loops in the background and changes the live encoder rate without reopening the camera or discarding the decoder. At the first independent H.264 picture at the new rate, it updates ONVIF and restarts that RTSP path. Readers reconnect to the same URL with new codec parameters. Profiles with a numeric override and profiles already at the measured rate stay connected.
+
 ## Automatic frame rate selection
 
-With the default [per-camera policy](configuration.md#dynamic-timing-per-camera), the profile runs at its configured frame rate until all readers request dynamic timing. The [RTSP server](../internal/rtsp/server.go) checks each successful authenticated `SETUP`. A client can explicitly request the following [Axis-style URL parameters](https://developer.axis.com/vapix/network-video/zipstream-technology/).
+With the default [per-camera policy](configuration.md#dynamic-timing-per-camera), the profile runs at its measured or configured frame rate until all readers request dynamic timing. The [RTSP server](../internal/rtsp/server.go) checks each successful authenticated `SETUP`. A client can explicitly request the following [Axis-style URL parameters](https://developer.axis.com/vapix/network-video/zipstream-technology/).
 
 ```text
 rtsp://<host>:8554/yard?videozfpsmode=dynamic&videozminfps=1
@@ -71,7 +79,7 @@ The track's SETUP query must preserve both parameters. A minimum of `0` is also 
 Readers on the same profile share one H.264 stream. In `auto` mode an ordinary reader restores the normal cadence, and disconnecting it allows dynamic operation again. A reader on another profile has no effect. The `always` and `never` overrides ignore reader requests. No capture or additional encoder starts when a reader joins.
 
 - Stable sleeping, waking and unavailable cards repeat their independent keyframe once per second. Card changes can send a fresh keyframe sooner. Motion and new frames are checked at the normal rate.
-- Live video follows source updates up to the profile's configured `fps`. Rosetta skips duplicate encoder ticks before encoding and consumes compressed reference pictures in order. Multiple frames arriving before one tick can produce only the latest picture. A stalled live input gets a heartbeat after a second while the camera state machine handles timeouts.
+- Live video follows source updates up to the profile's measured or configured rate. Rosetta skips duplicate encoder ticks before encoding and consumes compressed reference pictures in order. It can hold one picture from a burst for the next tick. A stalled live input gets a heartbeat after a second while the camera state machine handles timeouts.
 - The Eufy adapter uses differences between valid device timestamps, falling back to arrival intervals. The media pipeline bounds clock corrections to less than one output tick. Missing, reordered or discontinuous timestamps fall back to the local clock. JPEG simulators use the proxy's JPEG update clock.
 - The output keeps a continuous 90 kHz RTP timeline. Dynamic mode starts on an independent frame with compatible H.264 timing. Incompatible encoder timing keeps regular output. Reduced frame count does not imply a proportional reduction in bandwidth. A full keyframe still travels each second.
 
@@ -81,11 +89,11 @@ Readers on the same profile share one H.264 stream. In `auto` mode an ordinary r
 
 On startup the [cache](../internal/media/cache.go) draws the blue sleeping, waking and unavailable cards at each output resolution. The worker receives lossless PNG artwork and encodes a closed, one-second group of H.264 pictures per card. Matching profiles can share these generic loops. Each has its own playback position and RTP timestamps.
 
-When live video ends, each profile takes one final picture from its decoder, including any frames queued after the last output tick. A usable snapshot can serve as a fallback. Rosetta [softens and dims the scene](../internal/picture/backdrop.go), then draws the moon, text and corners at the profile’s resolution. While the replacement loop is being encoded, the previous sleeping card can briefly appear. The replacement starts with a keyframe and stays on the same RTSP connection. The waking and unavailable cards keep their blue backgrounds.
+When live video ends, each profile takes one final picture from its decoder, including any frames queued after the last output tick. A usable snapshot can serve as a fallback. Rosetta [softens and dims the scene](../internal/picture/backdrop.go) once and draws the sleeping and waking overlays on that same background at the profile's resolution. The previous sleeping card can appear briefly while the selected encoder prepares both loops. Rosetta switches the pair together. Each starts with a keyframe. The unavailable card remains blue.
 
 The [sleeping subtitle](configuration.md#sleeping-timestamp) uses the first sleeping update after live video, even when the decoder finishes later. Profiles sharing an input use the same transition time. Repeated updates, new viewers and unsuccessful wake attempts leave that time alone. Rosetta draws the subtitle once as part of the artwork for both H.264 and JPEG.
 
-The [personalized loop and JPEG](../internal/media/sleep.go) are private to one camera profile. A failed capture leaves the previous personalized card in place. If no picture has been captured, an observed sleep time can appear on blue. Restarting Rosetta clears the image and time. No camera request is made to refresh a sleeping view. The encoder exits after preparing the loop and Go handles timing and packet delivery. ONVIF status snapshots match the requested profile resolution. Live JPEG previews remain 480×270.
+The [personalized loops and JPEGs](../internal/media/sleep.go) are private to one camera profile. A failed capture leaves the previous pair in place. If no picture has been captured, an observed sleep time can appear on blue. Restarting Rosetta clears the image and time. No camera request is made to refresh a sleeping view. The encoder exits after preparing the loops and Go handles timing and packet delivery. ONVIF status snapshots match the requested profile resolution. Live JPEG previews remain 480×270.
 
 **Privacy.** A slight blur preserves scene detail. Anyone who can watch the stream or fetch a snapshot can still recognize the last view. Rosetta keeps this card in memory only. Recordings and snapshots retained by a recorder have their own lifecycle.
 

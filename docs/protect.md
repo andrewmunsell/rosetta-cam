@@ -47,7 +47,7 @@ From a machine with access to the camera, request the current JPEG. curl prompts
 curl --fail --digest --user rosetta "http://$RC_IP:8080/snapshot.jpg" -o yard.jpg
 ```
 
-Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The profile is video-only H.264 Baseline at 1280×720 and 10 fps by default. Snapshots of the status cards match the profile resolution. Compressed live sources generate 480×270 JPEG previews on demand. The server returns URLs without credentials.
+Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The sample explicitly selects video-only H.264 Baseline at 1280×720 and 10 fps. Snapshots of the status cards match the profile resolution. Compressed live sources generate 480×270 JPEG previews on demand. The server returns URLs without credentials.
 
 ## Adopt the virtual camera
 
@@ -70,6 +70,8 @@ If you added a profile after adoption and only High appears, try removing and re
 For diagnostics, set `ROSETTA_CAM_TRACE_PROFILES=1` on the Rosetta Cam container and filter its logs for `profile trace`. This logs authenticated profile selections and RTSP setup paths. A profile listing alone does not confirm playback. Check for a separate `RTSP SETUP` for each path. The trace is off by default.
 
 ### Lower the frame rate while asleep
+
+Choose the [live rate per stream](configuration.md#frame-rate-per-stream) separately. With `fps: auto`, look for `measuredFPS` in the log on the first live session. If the rate differs from the initial 10 fps, the affected profile reconnects once. Protect reconnected automatically in the Yard test. A numeric `fps` avoids this initial interruption.
 
 On our [tested UNVR](support-matrix.md#variable-frame-rate), Protect could play and record the variable frame rate but did not request it. To enable it, add `dynamicTiming: always` under `cameras.yard` in the YAML and restart Rosetta. Check both live view and playback through a motion event. This affects all readers on this camera. Remove the setting to return to automatic selection, or choose `never` to require fixed timing.
 

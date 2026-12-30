@@ -96,9 +96,9 @@ cameras:
 | --- | --- |
 | `auto` or omitted | Only switch a profile when every connected reader of that profile [explicitly requests dynamic timing](media.md#automatic-frame-rate-selection). An ordinary reader restores the normal rate. |
 | `always` | Use dynamic timing for all readers, including clients that make no request. Choose this after checking live view and recorded playback on every downstream recorder. [Our Protect test](support-matrix.md#variable-frame-rate) used this behavior. |
-| `never` | Keep the configured frame rate even when a reader requests dynamic timing. |
+| `never` | Keep the measured or manually selected frame rate through sleep, wake and live video, even when a reader requests dynamic timing. |
 
-In dynamic mode, stable status cards run at **1 fps**. A change of picture can arrive sooner. Live video follows available source frames up to each profile's `fps`. To preserve a 15 fps source, set the main stream's `fps` to at least 15. A 5 fps preview stays capped at 5. Encoder metadata that cannot safely support variable timing keeps the regular rate. The setting does not change when a camera wakes or sleeps.
+In dynamic mode, stable status cards run at **1 fps**. A change of picture can arrive sooner. Live video follows available frames up to the [rate selected for each stream](#frame-rate-per-stream). For example, a 15 fps camera can supply an automatic main profile and a preview capped at 5 fps. Encoder metadata that cannot safely support variable timing keeps the regular rate.
 
 ### ONVIF devices
 
@@ -116,7 +116,7 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 | `identity` | Camera ID | Stable unique ID used for the serial number, UUID and virtual MAC address. Preserve across restarts. |
 | `discoveryInterface` | Disabled | Interface name visible to this process for IPv4 WS-Discovery probes on UDP 3702. Enable only where multicast reaches the NVR. |
 | `video.width`, `video.height` | 1280, 720 | Even dimensions, 16–3840 by 16–2160. The encoder preserves aspect ratio and pads the frame. |
-| `video.fps` | 10 | Normal rate from 1 to 30 fps. This is also the live ceiling for [dynamic playback](media.md#automatic-frame-rate-selection). |
+| `video.fps` | `auto` | [Measure once](#frame-rate-per-stream) or override with an integer from 1 to 30. Also applies to `streams.<id>.fps`. |
 | `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
 | `streams` | One profile from `video` | Named profiles for this device. Use either `streams` or `video`. |
 | `mainStream` | Required for multiple profiles | Name of the stream to publish first and serve at the original camera URL. |
@@ -124,6 +124,16 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 Validation checks the settings and rejects duplicate identities and overlapping endpoints. Startup reads each secret, binds the ports and prepares the cached H.264 status images with `rosetta-media`. Rotate credentials by replacing the mounted file and restarting. The first video keyframe must be ready on every device before the scheduled events begin. If startup fails, the configured run exits with a recorder error.
 
 HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a dedicated password per camera. A snapshot, a profile lookup and an RTSP reader all leave the simulated camera asleep until the scenario triggers it.
+
+### Frame rate per stream
+
+Omit `fps` or set `fps: auto` in `video` or in any named stream. Rosetta uses 10 fps provisionally and measures the first real video it receives, including a stream already running at startup. **Motion and live view are equally eligible.** Rosetta never wakes a camera to measure it. A motion alert without video, a status card or a passive RTSP connection cannot set the rate.
+
+Each input quality gets one [stable measurement](media.md#measuring-the-first-live-input). Automatic profiles sharing that input keep the same rate in memory until Rosetta exits. If a session ends too soon to measure, Rosetta waits for enough video in a later session. To relearn a rate after changing camera settings, restart Rosetta.
+
+If the measured rate differs from 10 fps, Rosetta updates ONVIF and **restarts only the affected RTSP profiles once**. Readers must reconnect to the same URLs. This can cause a brief gap in the first recording. Set a numeric value such as `fps: 15` to skip calibration and avoid this reconnect. An explicit override on one profile leaves other profiles free to measure.
+
+Measurement works with all [dynamic timing policies](#dynamic-timing-per-camera), including `never` and an NVR that never requests variable timing. With fixed timing, the selected rate applies to both live video and status cards. With dynamic timing, it is the live ceiling.
 
 ### Stream qualities and main stream
 
@@ -133,7 +143,7 @@ To add a preview to a camera, replace the existing `video` block under `recorder
 mainStream: detail
 streams:
   preview: {width: 640, height: 360, fps: 5, bitrateKbps: 400}
-  detail: {width: 1280, height: 720, fps: 10, bitrateKbps: 1500}
+  detail: {width: 1280, height: 720, fps: auto, bitrateKbps: 1500}
 ```
 
 For a camera named `yard`, ONVIF Media and Media2 return these profiles in order. Each profile has its own encoder settings and authenticated snapshot URL. The camera identity, motion events, credentials and ports are shared.
@@ -145,14 +155,14 @@ For a camera named `yard`, ONVIF Media and Media2 return these profiles in order
 
 Any stream can be main, including a lower resolution. Changing `mainStream` switches what the original URL serves. The other profiles follow in alphabetical order. An NVR may choose its own profile or cache previous URLs. A single entry becomes main automatically. Use one or more distinct IDs of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. The name `main` is reserved for the primary stream.
 
-Every profile automatically uses its own [blurred last frame](media.md#what-runs-while-the-camera-sleeps) for the sleeping background. No YAML change is required. After a restart the background stays blue until a live picture becomes available.
+Every profile automatically uses its own [blurred last frame](media.md#what-runs-while-the-camera-sleeps) for both sleeping and waking backgrounds. No YAML change is required. After a restart the background stays blue until a live picture becomes available.
 
 **Selecting camera inputs.** Set `sourceQuality` on a stream to request a quality the adapter can deliver concurrently. Omit it or use `default` for the ordinary input. Reusing an input across outputs requires only one copy from the camera. Unsupported quality IDs fail validation before starting the camera. The output fields use the same units and ranges as `video`.
 
 ```yaml
 mainStream: detail
 streams:
-  detail: {sourceQuality: high}
+  detail: {sourceQuality: high, fps: auto}
   grid: {sourceQuality: medium, fps: 5}
   preview: {sourceQuality: low}
 ```

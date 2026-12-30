@@ -30,6 +30,8 @@ A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** dur
 
 The Eufy adapter supplies one live input per camera, called `default`. Use [named ONVIF streams](configuration.md#stream-qualities-and-main-stream) to produce several resolutions, frame rates or bitrates from that pull. All outputs share the camera's wake, motion hold and release. Selecting a larger output cannot add detail missing from the source.
 
+With [`fps: auto`](configuration.md#frame-rate-per-stream), the first usable video from a motion pull or a followed Eufy live view sets the rate for this input until Rosetta exits. The adapter uses camera timestamp differences when available. A notification alone cannot supply a measurement. A numeric override such as `fps: 5` can cap the preview while the main stream uses the measured rate.
+
 The tested T8160 reports live quality choices including Auto, 4K, Low, Medium and High. SDK 0.8.0 exposes these as camera settings, with another setting for recording quality. Its live pull has no independent quality selector. Rosetta Cam leaves both settings alone and rejects requests for named native qualities such as `sourceQuality: low` on Eufy.
 
 ## Follow Eufy live view

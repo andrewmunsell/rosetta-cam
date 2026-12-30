@@ -16,7 +16,7 @@ recorders:
       mainStream: detail
       streams:
         preview: {sourceQuality: low}
-        detail: {sourceQuality: high}
+        detail: {sourceQuality: high, fps: auto}
         grid: {sourceQuality: medium, fps: 5}
   log: {type: sim, cameras: [yard]}
 simulation:
