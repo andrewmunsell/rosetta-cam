@@ -15,11 +15,27 @@ import (
 	"rosettacam/internal/picture"
 )
 
-// A sleeping card belongs to one output for its lifetime. Retain only the
-// composed image and its video loop, never an unblurred camera frame.
-type sleepCard struct {
+type statusCard struct {
 	loop []h264.AnnexB
 	jpeg []byte
+}
+
+// Both cards belong to one profile. Swap them together so an immediate
+// wake can never reveal a different scene or need a live encoder.
+type viewCards struct {
+	sleeping, waking statusCard
+}
+
+func (c *viewCards) forState(state rc.State) *statusCard {
+	if c != nil {
+		switch state {
+		case rc.Sleeping:
+			return &c.sleeping
+		case rc.Waking:
+			return &c.waking
+		}
+	}
+	return nil
 }
 
 // A live decoder can still have a job in flight when the camera stops.
@@ -105,7 +121,7 @@ func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, k pro
 		case <-ctx.Done():
 			return
 		case view := <-views:
-			card, err := makeSleepCard(ctx, k, view.image, fallback, clock.subtitle(view.since))
+			card, err := buildViewCards(ctx, k, view.image, fallback, clock.subtitle(view.since))
 			if ctx.Err() != nil {
 				return
 			}
@@ -115,14 +131,14 @@ func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, k pro
 			}
 			p.mu.Lock()
 			if p.viewEpoch == view.epoch {
-				p.sleeping = card
+				p.personal = card
 			}
 			p.mu.Unlock()
 		}
 	}
 }
 
-func makeSleepCard(ctx context.Context, k profile, data []byte, fallback bool, subtitle string) (*sleepCard, error) {
+func buildViewCards(ctx context.Context, k profile, data []byte, fallback bool, subtitle string) (*viewCards, error) {
 	var src image.Image
 	if len(data) > 0 {
 		// Bound allocation even if a worker supplied an invalid JPEG.
@@ -135,22 +151,37 @@ func makeSleepCard(ctx context.Context, k profile, data []byte, fallback bool, s
 			return nil, err
 		}
 	}
-	art := picture.RenderSleepingSince(src, k.Width, k.Height, subtitle)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	sleeping, waking := picture.RenderStatusPair(src, k.Width, k.Height, subtitle)
+	var card viewCards
+	var err error
+	if card.sleeping, err = encodeStatus(ctx, k, sleeping, fallback); err != nil {
+		return nil, err
+	}
+	if card.waking, err = encodeStatus(ctx, k, waking, fallback); err != nil {
+		return nil, err
+	}
+	return &card, nil
+}
+
+func encodeStatus(ctx context.Context, k profile, art image.Image, fallback bool) (statusCard, error) {
+	if err := ctx.Err(); err != nil {
+		return statusCard{}, err
+	}
 	loop, err := encodeCard(ctx, k, art)
 	if err != nil && ctx.Err() == nil && k.backend == "intel" && fallback {
-		log.Printf("Intel sleeping card unavailable (%v), switching to software for this card", err)
+		log.Printf("Intel status card unavailable (%v), switching to software for this card", err)
 		k.backend, k.device = "software", ""
 		loop, err = encodeCard(ctx, k, art)
 	}
 	if err != nil {
-		return nil, err
+		return statusCard{}, err
 	}
 	var snap bytes.Buffer
 	if err = jpeg.Encode(&snap, art, &jpeg.Options{Quality: 88}); err != nil {
-		return nil, err
+		return statusCard{}, err
 	}
-	return &sleepCard{loop: loop, jpeg: snap.Bytes()}, nil
+	return statusCard{loop: loop, jpeg: snap.Bytes()}, nil
 }

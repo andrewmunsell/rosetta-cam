@@ -66,7 +66,7 @@ type Pipeline struct {
 	viewEpoch   uint64
 	hasPicture  bool
 	ending      *lastView
-	sleeping    *sleepCard
+	personal    *viewCards
 	preview     []byte
 	previewTime time.Time
 	wantPreview chan struct{}
@@ -166,8 +166,8 @@ func (p *Pipeline) Snapshot() []byte {
 	}
 	// A transition can interrupt a live readback. Recheck the state
 	// under the lock before choosing the image.
-	if p.state == rc.Sleeping && p.sleeping != nil {
-		data := p.sleeping.jpeg
+	if card := p.personal.forState(p.state); card != nil {
+		data := card.jpeg
 		p.mu.Unlock()
 		return data
 	}
@@ -481,7 +481,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		cancelRender()
 		renderer.Wait()
 		p.mu.Lock()
-		p.views, p.sleeping, p.ending = nil, nil, nil
+		p.views, p.personal, p.ending = nil, nil, nil
 		p.viewEpoch, p.hasPicture = 0, false
 		p.state, p.last = rc.Sleeping, rc.Frame{}
 		p.mu.Unlock()
@@ -501,7 +501,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		stop()
 	}()
 	var previous rc.State
-	var previousCard *sleepCard
+	var previousCard *statusCard
 	var status statusCadence
 	var retry time.Time
 	rate := cfg.FPS
@@ -588,11 +588,12 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		}
 		if state != rc.Live {
 			loop := cards[state]
-			if state == rc.Sleeping && p.sleeping != nil {
-				loop = p.sleeping.loop
+			card := p.personal.forState(state)
+			if card != nil {
+				loop = card.loop
 			}
-			changed := state != previous || state == rc.Sleeping && previousCard != p.sleeping
-			previousCard = p.sleeping
+			changed := state != previous || previousCard != card
+			previousCard = card
 			r.au = status.next(loop, changed, dynamic)
 			if len(r.au) == 0 {
 				p.mu.Unlock()
