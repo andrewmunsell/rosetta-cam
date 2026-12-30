@@ -1,7 +1,8 @@
 import { Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import protobuf from 'protobufjs'
-import { liveStream, stationClient } from './live.ts'
+import { stationClient } from './live.ts'
+import { preparePulls } from './inventory.ts'
 import { Viewers } from './viewers.ts'
 import { serveMedia, type Stream } from './media.ts'
 import { openVault, VaultError, type Vault } from './state.ts'
@@ -85,12 +86,14 @@ export async function runWorker(transport?: Transport, stream?: Stream, createOb
     const viewers = follow.length ? new Viewers(follow.map(alias => session.state.devices[alias]),
       (serial, active) => send(active ? 'VIEW_START' : 'VIEW_END', bySerial.get(serial))) : undefined
     const link = new Socket({ fd: 4, readable: true, writable: true })
-    const pull = stream ?? liveStream(account, vault)
+    const inventory = preparePulls(account, session, controller.signal)
+    const pull = stream ?? inventory.stream
     media = serveMedia(link, byAlias, controller.signal, viewers?.track(pull) ?? pull).then(cancel, cancel)
     await watch(account, vault, controller.signal, event => {
       const alias = bySerial.get(event.serial)
       if (!alias) return
       send(event.kind.toUpperCase(), alias, event.id, event.at)
+      if (!stream && event.kind === 'online') inventory.start()
       if (viewers && event.kind !== 'motion') {
         viewers.health(event.serial, event.kind === 'online')
         if (event.kind === 'online') {

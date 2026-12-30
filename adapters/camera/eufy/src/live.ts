@@ -1,5 +1,5 @@
 import {
-  EufyMega, MemorySessionStore, type LiveStreamConsumer, type LiveVideoFrame, type PersistedSession,
+  EufyMega, MemorySessionStore, type EufyDevice, type LiveStreamConsumer, type LiveVideoFrame, type PersistedSession,
 } from '@mega-yfue/eufy-sdk'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startup } from './sdk.ts'
@@ -81,9 +81,8 @@ export function videoPackets(emit: Parameters<Stream>[2], now = () => performanc
 export async function cloudInventory(client: EufyMega, signal: AbortSignal) {
   signal.throwIfAborted()
   const registry = Reflect.get(client, 'registry') as {
-    getDevices(readParams: boolean): Promise<{
-      sn: string; stationSn?: string; channel?: number; realtime?: string; p2pDid?: string
-    }[]>
+    getDevices(readParams: boolean): Promise<EufyDevice[]>
+    lastRefreshPartial: boolean
     serialForFrame(station: string, channel: number): string | undefined
   } | undefined
   if (!client.loggedIn || !registry?.getDevices) throw new Error('Camera session unavailable')
@@ -92,8 +91,9 @@ export async function cloudInventory(client: EufyMega, signal: AbortSignal) {
   return { devices, registry }
 }
 
-export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal) {
-  const { devices, registry } = await cloudInventory(client, signal)
+export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal,
+                                    { devices, registry }: Awaited<ReturnType<typeof cloudInventory>>) {
+  signal.throwIfAborted()
   const listed = devices.find(d => d.sn === serial)
   if (!listed) throw new Error('Paired camera unavailable')
   const device = await client.getDevice(serial)
@@ -152,18 +152,12 @@ export async function releasePull(client: {
   await client.disconnect()
 }
 
-function createPull(account: Account, vault: Vault): Pull {
-  const client = stationClient(account, vault)
-  return { open: (serial, signal) => resolveCamera(client, serial, signal), close: () => releasePull(client) }
-}
-
-// Instantiate the SDK only for a granted wake. Its private in-memory session
-// cannot overwrite the push worker's saved credentials. A stop must release
-// the consumer AND close its station even when cancellation races startup.
-export function liveStream(account: Account, vault: Vault, create = createPull): Stream {
+// Each wake owns its client. Release the consumer AND close its station
+// even when cancellation races startup.
+export function liveStream(create: () => Pull): Stream {
   return async (serial, signal, emit) => {
     if (signal.aborted) return
-    const pull = create(account, vault)
+    const pull = create()
     const done = Promise.withResolvers<void>()
     let handle: Awaited<ReturnType<Pull['open']>> | undefined
     const stop = () => done.resolve()

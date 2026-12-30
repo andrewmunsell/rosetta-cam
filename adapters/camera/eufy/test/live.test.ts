@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import type { LiveStreamConsumer } from '@mega-yfue/eufy-sdk'
-import { liveStream, releasePull, resolveCamera, stationClient, videoPackets } from '../src/live.ts'
+import type { EufyMega, LiveStreamConsumer } from '@mega-yfue/eufy-sdk'
+import { cloudInventory, liveStream, releasePull, resolveCamera as resolve, stationClient, videoPackets } from '../src/live.ts'
 import type { Vault } from '../src/state.ts'
 
 const account = { name: 'test', country: 'US', stateDir: '', encryptionKeyFile: '' }
@@ -18,6 +18,10 @@ const vault: Vault = {
 
 function nal(...bytes: number[]) {
   return Buffer.from([0, 0, 0, 1, ...bytes])
+}
+
+async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal) {
+  return resolve(client, serial, signal, await cloudInventory(client, signal))
 }
 
 function packetTimes(samples: [arrival: number, stamp?: number][]) {
@@ -280,7 +284,7 @@ test('only a clean upstream end after video completes a pull, and every exit rel
     const ctrl = new AbortController()
     const events = new EventEmitter()
     let opens = 0, stops = 0, closes = 0, frames = 0
-    const stream = liveStream(account, vault, () => ({
+    const stream = liveStream(() => ({
       async open(sn, signal) {
         assert.equal(sn, 'camera')
         assert.equal(signal, ctrl.signal)
@@ -307,7 +311,7 @@ test('abort during startup disconnects immediately and stops a late consumer', a
   const ctrl = new AbortController()
   const opening = Promise.withResolvers<LiveStreamConsumer>()
   let closed = 0, stopped = 0
-  const stream = liveStream(account, vault, () => ({
+  const stream = liveStream(() => ({
     open: () => opening.promise,
     async close() { closed++ },
   }))
