@@ -264,10 +264,103 @@ func TestProfileTrace(t *testing.T) {
 	if _, err := anonymous.Setup(path, desc.Medias[0], 0, 0); err == nil {
 		t.Fatal("anonymous setup succeeded")
 	}
+	// gortsplib rejects an unknown track after authenticating the reader.
+	// It must neither affect the profile cadence nor produce a success trace.
+	bad, u := client(t, "reader:pass@"+addr+"/yard?videozfpsmode=dynamic&videozminfps=1")
+	desc, _, err = bad.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc.Medias[0].Control = "trackID=42"
+	if _, err := bad.Setup(desc.BaseURL, desc.Medias[0], 0, 0); err == nil || s.DynamicFPS("/yard") {
+		t.Fatal("invalid track enabled dynamic FPS")
+	}
 	play(t, addr)
-	if got := out.String(); got != "profile trace RTSP SETUP mount=\"/yard\"\n" {
+	playPath(t, addr, "/yard?token=secret&videozfpsmode=dynamic&videozminfps=1", keyframe)
+	if got := out.String(); got != "profile trace RTSP SETUP mount=\"/yard\" dynamicFPS=false\n"+
+		"profile trace RTSP SETUP mount=\"/yard\" dynamicFPS=true\n" {
 		t.Fatalf("unexpected trace %q", got)
 	}
+}
+
+func TestDynamicFPS(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := rtsp.StartMulti(ln, []string{"/yard", "/yard/low"}, "reader", "pass")
+	if err != nil {
+		ln.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, path := range []string{"/yard", "/yard/low"} {
+		if err := s.PublishPath(path, keyframe, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addr := "reader:pass@" + ln.Addr().String()
+	const dynamic = "?videozfpsmode=dynamic&videozminfps=1"
+	c, u := client(t, addr+"/yard"+dynamic)
+	desc, _, err := c.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.DynamicFPS("/yard") || s.DynamicFPS("/missing") {
+		t.Fatal("DESCRIBE alone should not enable dynamic FPS")
+	}
+	if _, err := c.Setup(desc.BaseURL, desc.Medias[0], 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !s.DynamicFPS("/yard") || s.DynamicFPS("/yard/low") {
+		t.Fatal("SETUP did not enable dynamic FPS only on its own profile")
+	}
+	if _, err := c.Play(nil); err != nil {
+		t.Fatal(err)
+	}
+	playPath(t, ln.Addr().String(), "/yard/low", keyframe)
+	second, u := client(t, addr+"/yard?videozminfps=0&videozfpsmode=dynamic")
+	desc, _, err = second.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Setup(desc.BaseURL, desc.Medias[0], 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !s.DynamicFPS("/yard") || s.DynamicFPS("/yard/low") {
+		t.Fatal("independent profile or second dynamic reader disabled dynamic FPS")
+	}
+	// A client may describe a dynamic stream, then omit the request in
+	// SETUP. Honor the actual track request before the reader begins PLAY.
+	fixed, u := client(t, addr+"/yard"+dynamic)
+	desc, _, err = fixed.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc.BaseURL.RawQuery = ""
+	desc.BaseURL.Path = "/yard/"
+	if _, err := fixed.Setup(desc.BaseURL, desc.Medias[0], 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if s.DynamicFPS("/yard") {
+		t.Fatal("fixed reader did not restore default cadence")
+	}
+	// A server observes client teardown asynchronously.
+	waitFor := func(want bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for s.DynamicFPS("/yard") != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("dynamic FPS did not return to %v after teardown", want)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	fixed.Close()
+	waitFor(true)
+	second.Close()
+	c.Close()
+	waitFor(false)
 }
 
 func TestMultipleMounts(t *testing.T) {

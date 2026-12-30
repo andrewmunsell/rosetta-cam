@@ -9,6 +9,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"net"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -47,6 +48,7 @@ type mount struct {
 	stream    *gortsplib.ServerStream
 	media     *description.Media
 	encoder   *rtph264.Encoder
+	readers   map[*gortsplib.ServerSession]bool
 	lastPTS   int64
 	lastNTP   time.Time
 	timestamp uint32
@@ -81,7 +83,10 @@ func StartMulti(listener net.Listener, paths []string, username, password string
 		if _, ok := s.mounts[name]; ok {
 			return nil, fmt.Errorf("duplicate RTSP mount %q", name)
 		}
-		s.mounts[name] = &mount{path: name, timestamp: rand.Uint32()}
+		s.mounts[name] = &mount{
+			path: name, timestamp: rand.Uint32(),
+			readers: make(map[*gortsplib.ServerSession]bool),
+		}
 	}
 	s.pending.Store(int64(len(paths)))
 	s.srv = &gortsplib.Server{
@@ -256,11 +261,86 @@ func (s *Server) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Re
 
 func (s *Server) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 	resp, stream, err := s.lookup(ctx.Conn, ctx.Request, ctx.Path)
-	if stream != nil && os.Getenv("ROSETTA_CAM_TRACE_PROFILES") == "1" {
-		// Use only the configured mount after successful authentication.
-		log.Printf("profile trace RTSP SETUP mount=%q", s.mounts[ctx.Path].path)
+	if stream != nil {
+		// gortsplib checks the requested track after OnSetup. Stage only the
+		// capability until we know whether the SETUP actually succeeded.
+		ctx.Conn.SetUserData(setupRequest{dynamic: requestsDynamicFPS(ctx.Query)})
 	}
 	return resp, stream, err
+}
+
+// Accept an explicit Axis-style request for dynamic video down to one
+// frame per second. Ignore unrelated options, but fail closed on duplicate
+// parameters, malformed queries or any other Zipstream settings.
+func requestsDynamicFPS(query string) bool {
+	if query == "" || strings.HasPrefix(query, "&") || strings.HasSuffix(query, "&") || strings.Contains(query, "&&") {
+		return false
+	}
+	q, err := url.ParseQuery(query)
+	if err != nil || q.Get("videozfpsmode") != "dynamic" {
+		return false
+	}
+	if minFPS := q.Get("videozminfps"); minFPS != "0" && minFPS != "1" {
+		return false
+	}
+	for key, values := range q {
+		if key == "" || strings.TrimSpace(key) != key || len(values) != 1 {
+			return false
+		}
+		if strings.HasPrefix(strings.ToLower(key), "videoz") && key != "videozfpsmode" && key != "videozminfps" {
+			return false
+		}
+	}
+	return true
+}
+
+type setupRequest struct{ dynamic bool }
+
+// OnResponse runs before the reply is sent. Requests are serialized on
+// each connection, and a successful SETUP has now bound its session.
+func (s *Server) OnResponse(conn *gortsplib.ServerConn, res *base.Response) {
+	req, ok := conn.UserData().(setupRequest)
+	if !ok {
+		return
+	}
+	conn.SetUserData(nil)
+	session := conn.Session()
+	if res.StatusCode != base.StatusOK || session == nil {
+		return
+	}
+	m := s.mounts[session.Path()]
+	m.mu.Lock()
+	m.readers[session] = req.dynamic
+	m.mu.Unlock()
+	if os.Getenv("ROSETTA_CAM_TRACE_PROFILES") == "1" {
+		// Never log the URL, which may include credentials or other tokens.
+		log.Printf("profile trace RTSP SETUP mount=%q dynamicFPS=%t", m.path, req.dynamic)
+	}
+}
+
+func (s *Server) OnSessionClose(ctx *gortsplib.ServerHandlerOnSessionCloseCtx) {
+	if m := s.mounts[ctx.Session.Path()]; m != nil {
+		m.mu.Lock()
+		delete(m.readers, ctx.Session)
+		m.mu.Unlock()
+	}
+}
+
+// DynamicFPS reports whether every established reader explicitly requested
+// dynamic FPS on this shared output. Empty mounts use the default cadence.
+func (s *Server) DynamicFPS(path string) bool {
+	m := s.mounts[path]
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, dynamic := range m.readers {
+		if !dynamic {
+			return false
+		}
+	}
+	return !m.closed && len(m.readers) > 0
 }
 
 func (s *Server) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
