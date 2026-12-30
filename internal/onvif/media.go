@@ -17,6 +17,7 @@ func (h *Handler) mediaCapabilities(v2 bool) string {
 	return fmt.Sprintf(`<trt:Capabilities SnapshotUri="true"><trt:ProfileCapabilities MaximumNumberOfProfiles="%d"/><trt:StreamingCapabilities RTPMulticast="false" RTP_TCP="false" RTP_RTSP_TCP="true"/></trt:Capabilities>`, len(h.cfg.Profiles))
 }
 
+// Caller holds profilesMu for the copy, never for snapshot acquisition.
 func (h *Handler) profile(token string) (Profile, bool) {
 	if token == "" {
 		return h.cfg.Profiles[0], true
@@ -151,6 +152,9 @@ func (h *Handler) media(op operation, v2 bool) (string, string) {
 		}
 		token = op.Token
 	}
+	// Keep the source, rates and encoder options consistent for this reply.
+	h.profilesMu.RLock()
+	defer h.profilesMu.RUnlock()
 	profiles := h.cfg.Profiles
 	if token != "" {
 		p, ok := h.profile(token)

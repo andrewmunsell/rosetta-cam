@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,7 +26,7 @@ const (
 	maxRequest       = 64 << 10
 )
 
-// Profile describes one fixed H.264 output and its passive JPEG snapshot.
+// Profile describes one H.264 output and its passive JPEG snapshot.
 type Profile struct {
 	Token, Name, StreamURL          string
 	Width, Height, FPS, BitrateKbps int
@@ -43,9 +44,26 @@ type Config struct {
 }
 
 type Handler struct {
-	cfg    Config
-	auth   authState
-	events eventState
+	cfg        Config
+	profilesMu sync.RWMutex // only the FPS field of each profile can change
+	auth       authState
+	events     eventState
+}
+
+// SetFrameRate publishes a discovered output rate for subsequent Media and
+// Media2 queries. The profile token, URLs and snapshot callback stay stable.
+func (h *Handler) SetFrameRate(token string, fps int) {
+	if fps <= 0 || token == "" {
+		return
+	}
+	h.profilesMu.Lock()
+	defer h.profilesMu.Unlock()
+	for i := range h.cfg.Profiles {
+		if h.cfg.Profiles[i].Token == token {
+			h.cfg.Profiles[i].FPS = fps
+			return
+		}
+	}
 }
 
 func New(cfg Config) *Handler {
@@ -152,7 +170,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid profile", http.StatusBadRequest)
 			return
 		}
+		h.profilesMu.RLock()
 		profile, ok := h.profile(query.Get("profile"))
+		h.profilesMu.RUnlock()
 		if !ok {
 			http.NotFound(w, r)
 			return

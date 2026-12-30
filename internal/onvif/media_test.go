@@ -1,9 +1,11 @@
 package onvif
 
 import (
+	"encoding/xml"
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -48,6 +50,69 @@ func multiConfig() Config {
 			Width: 320, Height: 180, FPS: 5, BitrateKbps: 200},
 	}
 	return cfg
+}
+
+func TestSetFrameRate(t *testing.T) {
+	cfg := multiConfig()
+	h := New(cfg)
+	h.SetFrameRate("high", 24)
+	h.SetFrameRate("unknown", 29)
+	h.SetFrameRate("high", 0)
+	if cfg.Profiles[1].FPS != 15 {
+		t.Fatal("changed caller's profile")
+	}
+	for _, service := range []string{"media", "media2"} {
+		path := "/onvif/" + service + "_service"
+		run := func(body string) string { return call(t, h, path, body, 200) }
+		for _, op := range []string{"<GetProfiles/>", "<GetVideoEncoderConfigurations/>"} {
+			got := run(op)
+			for _, fps := range []int{8, 24, 5} {
+				if strings.Count(got, fmt.Sprintf("<tt:FrameRateLimit>%d<", fps)) != 1 {
+					t.Fatalf("%s %s: wrong profile rates: %s", service, op, got)
+				}
+			}
+		}
+		opt := run("<GetVideoEncoderConfigurationOptions><ConfigurationToken>encoder-high</ConfigurationToken></GetVideoEncoderConfigurationOptions>")
+		want := "<tt:FrameRateRange><tt:Min>24</tt:Min><tt:Max>24</tt:Max>"
+		if service == "media2" {
+			want = `GovLengthRange="24 24" FrameRatesSupported="24"`
+		}
+		if !strings.Contains(opt, want) || !strings.Contains(run("<GetVideoSources/>"), "<tt:Framerate>24<") {
+			t.Fatalf("%s: stale source rate or encoder options: %s", service, opt)
+		}
+	}
+	h.SetFrameRate("high", 6)
+	if !strings.Contains(call(t, h, "/onvif/media_service", "<GetVideoSources/>", 200), "<tt:Framerate>8<") {
+		t.Fatal("source did not use the maximum of the updated rates")
+	}
+}
+
+func TestConcurrentFrameRates(t *testing.T) {
+	h := New(multiConfig())
+	var group sync.WaitGroup
+	for _, name := range []string{"main", "high", "low"} {
+		group.Go(func() {
+			for i := range 100 {
+				h.SetFrameRate(name, 20+i%2)
+			}
+		})
+	}
+	for _, name := range []string{"GetProfiles", "GetVideoSources", "GetVideoEncoderConfigurationOptions"} {
+		group.Go(func() {
+			op := operation{XMLName: xml.Name{Local: name}}
+			for i := range 100 {
+				if reply, fault := h.media(op, i%2 == 0); fault != "" || reply == "" {
+					t.Errorf("%s failed during update: %s", name, fault)
+					return
+				}
+			}
+		})
+	}
+	group.Wait()
+	got := call(t, h, "/onvif/media2_service", "<GetProfiles/>", 200)
+	if strings.Count(got, "<tt:FrameRateLimit>21<") != 3 {
+		t.Fatal("lost a concurrent profile update")
+	}
 }
 
 func TestMultipleProfiles(t *testing.T) {
