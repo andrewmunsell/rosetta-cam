@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package rosetta.worker.v1;
+option go_package = "rosettacam/internal/worker/wire";
+
+// An inherited Unix socket (fd 3) carries one Init, then Events in the
+// opposite direction until EOF. Each frame has a big-endian uint32 byte
+// length followed by at most 64 KiB of protobuf. No credentials or media.
+message Init {
+  uint32 version = 1;
+  string account = 2;
+  repeated string devices = 3; // provisioned aliases only
+  map<string, string> settings = 4; // non-secret options and file paths
+}
+
+enum Kind {
+  UNKNOWN = 0;
+  ONLINE = 1;
+  OFFLINE = 2;
+  MOTION = 3;
+  HEARTBEAT = 4;
+  DENIED = 5;
+  RETRY = 6;
+}
+
+message Event {
+  uint32 version = 1;
+  string device = 2;
+  Kind kind = 3;
+  string id = 4;
+  int64 at_ms = 5; // zero uses receipt time
+}
