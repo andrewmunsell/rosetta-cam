@@ -40,11 +40,12 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 ## Adapter settings
 
-`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group` and `dynamicTiming`. Other fields in this table are simulator settings.
+`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `activityIndicator` and `dynamicTiming`. Other fields in this table are simulator settings.
 
 | Camera field | Default | Meaning |
 | --- | --- | --- |
 | `group` | Independent | Cameras in the same named group share one upstream slot. |
+| `activityIndicator` | `true` | Show [alternating blocks](#activity-indicator-per-camera) on every status card for this camera. |
 | `dynamicTiming` | `auto` | [Frame rate policy](#dynamic-timing-per-camera) for all ONVIF profiles of this camera. Choose `auto`, `always` or `never`. |
 | `selfWakeOnly` | false | When true, the camera requires an `available` event before video can start. Motion still raises an alarm. |
 | `codec` | jpeg | Choose `jpeg`, `h264` or `h265`. Compressed modes generate a ten-frame 720p loop on the first unstalled frame of each session. |
@@ -71,6 +72,18 @@ To capture the minimal example, add this entry inside `recorders`.
 ```
 
 For an additional capture of **all** cameras, use `run -out NEW_DIRECTORY`. This flag uses the working directory for relative paths and reserves the recorder ID `cli-capture`. Both capture modes require a positive `simulation.duration` to bound disk use.
+
+### Activity indicator per camera
+
+By default, two blocks in the upper-right corner alternate once per second on sleeping, waking and unavailable views. Set `activityIndicator: false` under a camera ID to hide both blocks on all its RTSP streams and ONVIF snapshots. Restart Rosetta to apply the change. Live footage, the sleeping timestamp and frame rates stay unchanged.
+
+The [multi-camera example](../examples/multi-camera.yaml) keeps the default on Yard and hides the blocks on Gate.
+
+```yaml
+cameras:
+  yard: {type: eufy, account: home, device: back, group: homebase}
+  gate: {type: sim, activityIndicator: false}
+```
 
 ### Dynamic timing per camera
 

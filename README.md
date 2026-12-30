@@ -2,7 +2,7 @@
 
 **Virtual camera preview · Go 1.26+ · [MIT](LICENSE)**
 
-Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A recorder sees a sleeping image, a waking image, then live frames. Two small blocks in the upper-right corner of each status image alternate once a second so you can spot a frozen feed. Motion alarms can arrive before video. A recorder can stay connected through a camera outage and recovery.
+Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A recorder sees a sleeping image, a waking image, then live frames. By default, two small blocks in the upper-right corner of each status image alternate once a second so you can spot a frozen feed. You can [disable the indicator per camera](docs/configuration.md#activity-indicator-per-camera). Motion alarms can arrive before video. A recorder can stay connected through a camera outage and recovery.
 
 The Go proxy exposes authenticated ONVIF devices with continuous H.264 over RTSP/TCP, JPEG snapshots and PullPoint motion events. All cameras, recorders and media workers run in **one container**. The [native libav worker](docs/media.md) accepts JPEG, H.264 and H.265. Software transcoding is the default. The Intel VA-API image is available for hardware testing.
 
