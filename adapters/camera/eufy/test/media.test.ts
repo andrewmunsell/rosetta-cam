@@ -43,7 +43,7 @@ function fixture(t: TestContext, stream: Stream) {
     const length = (await read(4)).readUInt32BE()
     const msg = Media.toObject(Media.decode(await read(length)), { longs: String, defaults: true })
     assert.equal(msg.version, 1)
-    return { device: msg.device, session: msg.session, op: msg.op,
+    return { device: msg.device, session: msg.session, op: msg.op, completed: msg.completed,
       pts: msg.ptsNs, dts: msg.dtsNs, data: await read(msg.size) }
   }
   return { host, receive, parent, done }
@@ -65,8 +65,8 @@ test('fragmented requests preserve aliases, 64-bit session IDs and both frame ty
   await setImmediate()
   assert.equal(active.size, 0)
   host.write(Buffer.concat([open.subarray(7), command('gate', '2', Op.WAKE)]))
-  assert.deepEqual(await receive(), { device: 'yard', session: id, op: Op.H264, pts: '12500000', dts: '12500000', data })
-  assert.deepEqual(await receive(), { device: 'gate', session: '2', op: Op.HEVC, pts: '12500000', dts: '12500000', data })
+  assert.deepEqual(await receive(), { device: 'yard', session: id, op: Op.H264, completed: false, pts: '12500000', dts: '12500000', data })
+  assert.deepEqual(await receive(), { device: 'gate', session: '2', op: Op.HEVC, completed: false, pts: '12500000', dts: '12500000', data })
   host.write(Buffer.concat([command('yard', '2', Op.STOP), command('gate', '2', Op.STOP)]))
   await setImmediate()
   assert.equal(active.get('serial-b')?.aborted, true)
@@ -89,9 +89,21 @@ test('unknown aliases, passive attach and overlapping sessions never start a str
   for (const session of ['1', '2', '4']) {
     const msg = await receive()
     assert.equal(msg.op, Op.END)
+    assert.equal(msg.completed, false)
     assert.equal(msg.session, session)
   }
   assert.deepEqual(calls, ['serial-a'])
+})
+
+test('normal source completion follows the final frame with a clean END', { timeout }, async t => {
+  const { host, receive } = fixture(t, async (_serial, _signal, emit) => {
+    emit({ codec: 'h264', data: Buffer.from([1]) })
+  })
+  host.write(command('yard', '1', Op.WAKE))
+  assert.equal((await receive()).op, Op.H264)
+  assert.deepEqual(await receive(), {
+    device: 'yard', session: '1', op: Op.END, completed: true, data: Buffer.alloc(0), pts: '0', dts: '0',
+  })
 })
 
 test('STOP cancels pending startup, ignores late frames and permits a fresh wake', { timeout }, async t => {
@@ -114,7 +126,9 @@ test('STOP cancels pending startup, ignores late frames and permits a fresh wake
   late.resolve()
   await setImmediate()
   host.write(command('yard', '2', Op.WAKE))
-  assert.deepEqual(await receive(), { device: 'yard', session: '2', op: Op.END, data: Buffer.alloc(0), pts: '0', dts: '0' })
+  assert.deepEqual(await receive(), {
+    device: 'yard', session: '2', op: Op.END, completed: false, data: Buffer.alloc(0), pts: '0', dts: '0',
+  })
   assert.equal(starts, 2)
 })
 
@@ -124,8 +138,11 @@ test('oversized or empty frames stop just the bad session', { timeout }, async t
     if (!signal.aborted) await once(signal, 'abort')
   })
   host.write(Buffer.concat([command('yard', '1', Op.WAKE), command('gate', '2', Op.WAKE)]))
-  assert.equal((await receive()).op, Op.END)
-  assert.equal((await receive()).op, Op.END)
+  for (let i = 0; i < 2; i++) {
+    const msg = await receive()
+    assert.equal(msg.op, Op.END)
+    assert.equal(msg.completed, false)
+  }
 })
 
 test('a stalled socket bounds queued frames and aborts the stream', { timeout }, async t => {

@@ -105,11 +105,20 @@ export function liveStream(account: Account, vault: Vault, create = createPull):
           return
         }
         handle = consumer
+        let delivered = false
         consumer.on('error', done.reject)
-        consumer.on('stop', stop)
+        consumer.on('stop', reason => {
+          // A station can end a working stream with no reason or a peer END.
+          // Neither proves sleep. Keep failed starts and transport loss retryable.
+          if (signal.aborted || delivered && (reason === undefined || reason === 'peer-closed')) stop()
+          else done.reject(new Error('Camera stream interrupted'))
+        })
         consumer.on('video', frame => {
           if (signal.aborted) return
-          try { packet(frame) } catch (err) { done.reject(err) }
+          try {
+            packet(frame)
+            delivered = true
+          } catch (err) { done.reject(err) }
         })
       }).catch(done.reject)
       await done.promise

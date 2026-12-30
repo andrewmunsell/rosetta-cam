@@ -11,13 +11,15 @@ const maxPicture = 8 << 20
 const maxBuffered = 16 << 20
 
 type Frame = { codec: 'h264' | 'h265'; data: Buffer; ptsMs?: number }
+// Resolve when the source finishes normally. Reject on faults so the host
+// can retry while the original request is still active.
 export type Stream = (serial: string, signal: AbortSignal, emit: (frame: Frame) => void) => Promise<void>
 
 // Keep all 64 bits of the host's session ID, including in STOP comparisons.
 type Request = { device: string; session: string; op: number; version: number; size: number }
 type Pull = { session: string; controller: AbortController; done: Promise<void> }
 
-function write(socket: Socket, request: Request, frame?: Frame): boolean {
+function write(socket: Socket, request: Request, frame?: Frame, completed?: boolean): boolean {
   if (socket.destroyed || !socket.writable) return false
   if (frame && (frame.codec !== 'h264' && frame.codec !== 'h265' || !Buffer.isBuffer(frame.data))) return false
   const op = !frame ? Op.END : frame.codec === 'h264' ? Op.H264 : Op.HEVC
@@ -25,7 +27,7 @@ function write(socket: Socket, request: Request, frame?: Frame): boolean {
   const ptsNs = Math.round((frame?.ptsMs ?? 0) * 1e6)
   if (frame && (!size || size > maxPicture || !(Math.abs(ptsNs) < 2 ** 63))) return false
   const header = Media.encode(Media.fromObject({
-    version: 1, session: request.session, device: request.device, op, size,
+    version: 1, session: request.session, device: request.device, op, size, completed,
     ptsNs: String(ptsNs), dtsNs: String(ptsNs),
   })).finish()
   if (header.length > maxHeader || socket.writableLength + 4 + header.length + size > maxBuffered) return false
@@ -52,8 +54,8 @@ export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, st
     socket.destroy()
     for (const { controller } of pulls.values()) controller.abort()
   }
-  function end(request: Request) {
-    if (!write(socket, request)) close()
+  function end(request: Request, completed = false) {
+    if (!write(socket, request, undefined, completed)) close()
   }
   function command(request: Request) {
     const { device, session, op } = request
@@ -74,6 +76,7 @@ export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, st
     if (!serial || op !== Op.WAKE || active) return end(request)
 
     const controller = new AbortController()
+    let completed = false
     const done = Promise.resolve().then(async () => {
       if (controller.signal.aborted) return
       try {
@@ -86,12 +89,13 @@ export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, st
             end(request)
           }
         })
+        completed = true
       } catch { /* Report SDK failure as END for this session only. */ }
     }).finally(() => {
       pulls.delete(device)
       if (!controller.signal.aborted) {
         controller.abort()
-        end(request)
+        end(request, completed)
       }
     })
     pulls.set(device, { session, controller, done })

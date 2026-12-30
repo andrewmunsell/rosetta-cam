@@ -30,12 +30,13 @@ import (
 
 // Only the vendor transport is synthetic. Use a real worker process, encrypted
 // account store, socket, encoder and authenticated ONVIF PullPoint on loopback.
-func TestMotionPullPoint(t *testing.T) { runMotion(t, false) }
-func TestMotionLiveVideo(t *testing.T) { runMotion(t, true) }
+func TestMotionPullPoint(t *testing.T) { runMotion(t, false, false) }
+func TestMotionLiveVideo(t *testing.T) { runMotion(t, true, false) }
+func TestMotionEndsEarly(t *testing.T) { runMotion(t, true, true) }
 
 const marker = 168
 
-func runMotion(t *testing.T, live bool) {
+func runMotion(t *testing.T, live, endsEarly bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -84,7 +85,15 @@ func runMotion(t *testing.T, live bool) {
 		init.Settings["liveDevices"] = `["yard"]`
 		capabilities = map[string]rc.Capabilities{"yard": {RemoteWake: true}}
 	}
-	account := worker.NewStreaming("node", []string{fixture, stateDir, keyFile}, init, capabilities)
+	args := []string{fixture, stateDir, keyFile}
+	policy := rc.Policy{AlarmTimeout: 300 * time.Millisecond, MotionHold: 2 * time.Second}
+	if endsEarly {
+		args = append(args, "finish")
+		// Outlast the test so only a clean upstream end can release this hold.
+		policy.MotionHold = 30 * time.Second
+		policy.RetryDelay = 100 * time.Millisecond
+	}
+	account := worker.NewStreaming("node", args, init, capabilities)
 	camera := account.Camera("yard")
 	if camera.Capabilities().RemoteWake != live {
 		t.Fatal("incorrect worker wake capability")
@@ -98,7 +107,7 @@ func runMotion(t *testing.T, live bool) {
 			"onvif":    {Adapter: device, Cameras: []string{"yard"}},
 			"observer": {Adapter: observer, Cameras: []string{"yard"}},
 		},
-		Policy: rc.Policy{AlarmTimeout: 300 * time.Millisecond, MotionHold: 2 * time.Second},
+		Policy: policy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +160,7 @@ func runMotion(t *testing.T, live bool) {
 		readVideo(false)
 		state, err := proxy.Snapshot("yard")
 		if err != nil || state.State != rc.Sleeping || !bytes.Equal(state.Frame.JPEG, slate) {
-			t.Fatalf("camera did not return to sleep after hold: %s, %v", state.State, err)
+			t.Fatalf("camera did not return to sleep after video: %s, %v", state.State, err)
 		}
 		if data, err := os.ReadFile(calls); err != nil || string(data) != "start\nstop\n" {
 			t.Fatalf("expected one wake and one stop, got %q, %v", data, err)

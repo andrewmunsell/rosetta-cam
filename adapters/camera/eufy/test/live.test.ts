@@ -88,8 +88,19 @@ test('only the requested serial can open live media, with no P2P inventory reads
   }
 })
 
-test('consumer is stopped and station released on cancellation, errors and upstream end', async () => {
-  for (const outcome of ['abort', 'error', 'stop', 'av1']) {
+test('only a clean upstream end after video completes a pull, and every exit releases the station', async () => {
+  for (const { action, reason, video, retry } of [
+    { action: 'abort', reason: 'local', video: false, retry: false },
+    { action: 'abort', reason: 'local', video: true, retry: false },
+    { action: 'error', video: true, retry: true },
+    { action: 'av1', video: true, retry: true },
+    { reason: 'peer-closed', video: false, retry: true },
+    { reason: 'peer-closed', video: true, retry: false },
+    { reason: 'timed-out', video: true, retry: true },
+    { reason: 'local', video: true, retry: true },
+    { video: false, retry: true },
+    { video: true, retry: false },
+  ]) {
     const ctrl = new AbortController()
     const events = new EventEmitter()
     let opens = 0, stops = 0, closes = 0, frames = 0
@@ -105,13 +116,14 @@ test('consumer is stopped and station released on cancellation, errors and upstr
     assert.equal(opens, 0)
     const task = stream('camera', ctrl.signal, () => { frames++ })
     await setImmediate()
-    events.emit('video', { codec: 'h264', data: nal(0x65, 0x80) })
-    if (outcome === 'abort') ctrl.abort()
-    else if (outcome === 'av1') events.emit('video', { codec: 'av1', data: Buffer.alloc(4) })
-    else events.emit(outcome, new Error('fixture'))
-    if (outcome === 'error' || outcome === 'av1') await assert.rejects(task)
+    if (video) events.emit('video', { codec: 'h264', data: nal(0x65, 0x80) })
+    if (action === 'abort') ctrl.abort()
+    else if (action === 'error') events.emit('error', new Error('fixture'))
+    else if (action === 'av1') events.emit('video', { codec: 'av1', data: Buffer.alloc(4) })
+    events.emit('stop', reason)
+    if (retry) await assert.rejects(task)
     else await task
-    assert.deepEqual([opens, frames, stops, closes], [1, 1, 1, 1])
+    assert.deepEqual([opens, frames, stops, closes], [1, Number(video), 1, 1])
   }
 })
 

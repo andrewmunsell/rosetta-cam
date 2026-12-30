@@ -8,7 +8,7 @@ import { openVault } from '../src/state.ts'
 import { runWorker } from '../src/worker.ts'
 import type { Stream } from '../src/media.ts'
 
-const [, , stateDir, encryptionKeyFile] = process.argv
+const [, , stateDir, encryptionKeyFile, mode] = process.argv
 const vault = await openVault({ name: 'home', country: 'US', stateDir, encryptionKeyFile }, true)
 const cloud: PersistedSession = {
   userId: 'fixture', accountUserId: 'fixture', authToken: 'token', region: 'us-pr', countryCode: 'US',
@@ -47,7 +47,7 @@ const transport: Transport = {
 }
 
 // Use the same serial as the synthetic push. Keep sending a real HEVC IDR
-// until the proxy explicitly releases this stream over the media socket.
+// until the proxy releases the stream or the camera ends it first.
 const stream: Stream = async (serial, signal, emit) => {
   if (serial !== 'fake-serial') throw new Error('incorrect device selected')
   const log = join(stateDir, '..', 'calls')
@@ -55,15 +55,18 @@ const stream: Stream = async (serial, signal, emit) => {
   appendFileSync(log, 'start\n')
   await new Promise<void>(resolve => {
     let ptsMs = 0
+    const stop = () => {
+      clearInterval(timer)
+      signal.removeEventListener('abort', stop)
+      appendFileSync(log, 'stop\n')
+      resolve()
+    }
     const timer = setInterval(() => {
       emit({ codec: 'h265', data, ptsMs })
       ptsMs += 100
+      if (mode === 'finish' && ptsMs >= 1500) stop()
     }, 100)
-    signal.addEventListener('abort', () => {
-      clearInterval(timer)
-      appendFileSync(log, 'stop\n')
-      resolve()
-    }, { once: true })
+    signal.addEventListener('abort', stop, { once: true })
   })
 }
 
