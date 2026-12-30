@@ -69,6 +69,9 @@ func TestEufyLiveVideoOptIn(t *testing.T) {
 	if live := p.Eufy["home"].LiveDevices; len(live) != 1 || live[0] != "yard" {
 		t.Fatalf("unexpected streaming aliases: %v", live)
 	}
+	if len(p.Eufy["home"].FollowDevices) != 0 {
+		t.Fatal("live video alone enabled external viewer detection")
+	}
 	// Neither validation nor pre-watch capability checks can start Node.
 	for id, enabled := range map[string]bool{"garden": true, "front": false} {
 		adapter := p.Config.Cameras[id].Adapter
@@ -88,6 +91,23 @@ func TestEufyLiveVideoOptIn(t *testing.T) {
 	}
 }
 
+func TestEufyFollowLiveViewOptIn(t *testing.T) {
+	t.Setenv("PATH", "")
+	data := strings.Replace(withEufy, "device: yard", "device: yard, liveVideo: true, followLiveView: true", 1)
+	data = strings.Replace(data, "device: gate", "device: gate, liveVideo: true, followLiveView: false", 1)
+	p, err := config.Load(writeConfig(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := p.Eufy["home"]
+	if len(a.LiveDevices) != 2 || len(a.FollowDevices) != 1 || a.FollowDevices[0] != "yard" {
+		t.Fatalf("unexpected live and follow aliases: %v %v", a.LiveDevices, a.FollowDevices)
+	}
+	if p.Config.Recorders["monitor"].AllowDemand {
+		t.Fatal("following live view granted a recorder wake permission")
+	}
+}
+
 func TestEufyErrors(t *testing.T) {
 	for _, change := range [][2]string{
 		{"device: gate", "device: yard"}, {"device: yard", "device: bad/alias"},
@@ -98,7 +118,12 @@ func TestEufyErrors(t *testing.T) {
 		{"device: yard", "device: yard, wakeOnMotion: true"},
 		{"type: sim", "type: sim, liveVideo: true"},
 		{"type: sim", "type: sim, liveVideo: false"},
+		{"type: sim", "type: sim, followLiveView: true"},
+		{"type: sim", "type: sim, followLiveView: false"},
 		{"device: yard", "device: yard, liveVideo: auto"},
+		{"device: yard", "device: yard, followLiveView: true"},
+		{"device: yard", "device: yard, liveVideo: false, followLiveView: true"},
+		{"device: yard", "device: yard, liveVideo: true, followLiveView: auto"},
 		{"device: yard", "device: yard, codec: h265"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/home, encryptionKeyFile: second.key}\ncameras:\n"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/other, encryptionKeyFile: secrets/key}\ncameras:\n"},

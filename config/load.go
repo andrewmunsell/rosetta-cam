@@ -48,15 +48,16 @@ type document struct {
 }
 
 type camera struct {
-	Codec        rc.Codec      `yaml:"codec"`
-	Account      string        `yaml:"account"`
-	Device       string        `yaml:"device"`
-	LiveVideo    *bool         `yaml:"liveVideo"`
-	Type         string        `yaml:"type"`
-	Group        string        `yaml:"group"`
-	SelfWakeOnly bool          `yaml:"selfWakeOnly"`
-	Latency      time.Duration `yaml:"latency"`
-	Interval     time.Duration `yaml:"interval"`
+	Codec          rc.Codec      `yaml:"codec"`
+	Account        string        `yaml:"account"`
+	Device         string        `yaml:"device"`
+	LiveVideo      *bool         `yaml:"liveVideo"`
+	FollowLiveView *bool         `yaml:"followLiveView"`
+	Type           string        `yaml:"type"`
+	Group          string        `yaml:"group"`
+	SelfWakeOnly   bool          `yaml:"selfWakeOnly"`
+	Latency        time.Duration `yaml:"latency"`
+	Interval       time.Duration `yaml:"interval"`
 }
 
 type recorder struct {

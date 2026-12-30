@@ -54,8 +54,8 @@ func (d document) eufyAccounts(base string) (map[string]eufy.Account, error) {
 	}
 	for id, c := range d.Cameras {
 		if c.Type != "eufy" {
-			if c.Account != "" || c.Device != "" || c.LiveVideo != nil {
-				return nil, fmt.Errorf("cameras.%s: account, device and liveVideo require type eufy", id)
+			if c.Account != "" || c.Device != "" || c.LiveVideo != nil || c.FollowLiveView != nil {
+				return nil, fmt.Errorf("cameras.%s: account, device, liveVideo and followLiveView require type eufy", id)
 			}
 			continue
 		}
@@ -67,8 +67,15 @@ func (d document) eufyAccounts(base string) (map[string]eufy.Account, error) {
 			return nil, fmt.Errorf("cameras.%s: codec, latency, interval and selfWakeOnly are simulator settings", id)
 		}
 		a.Devices = append(a.Devices, c.Device)
-		if c.LiveVideo != nil && *c.LiveVideo {
+		live := c.LiveVideo != nil && *c.LiveVideo
+		if live {
 			a.LiveDevices = append(a.LiveDevices, c.Device)
+		}
+		if c.FollowLiveView != nil && *c.FollowLiveView {
+			if !live {
+				return nil, fmt.Errorf("cameras.%s.followLiveView requires liveVideo: true", id)
+			}
+			a.FollowDevices = append(a.FollowDevices, c.Device)
 		}
 		accounts[c.Account] = a
 	}

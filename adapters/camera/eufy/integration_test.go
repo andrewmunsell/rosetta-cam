@@ -30,14 +30,16 @@ import (
 
 // Only the vendor transport is synthetic. Use a real worker process, encrypted
 // account store, socket, encoder and authenticated ONVIF PullPoint on loopback.
-func TestMotionPullPoint(t *testing.T) { runMotion(t, false, false) }
-func TestMotionLiveVideo(t *testing.T) { runMotion(t, true, false) }
-func TestMotionEndsEarly(t *testing.T) { runMotion(t, true, true) }
+func TestMotionPullPoint(t *testing.T)  { runCamera(t, "events") }
+func TestMotionLiveVideo(t *testing.T)  { runCamera(t, "motion") }
+func TestMotionEndsEarly(t *testing.T)  { runCamera(t, "finish") }
+func TestExternalLiveView(t *testing.T) { runCamera(t, "viewer") }
 
 const marker = 168
 
-func runMotion(t *testing.T, live, endsEarly bool) {
+func runCamera(t *testing.T, mode string) {
 	t.Helper()
+	live := mode != "events"
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	check := exec.CommandContext(ctx, "node", "--input-type=module", "-e", `
@@ -85,13 +87,17 @@ func runMotion(t *testing.T, live, endsEarly bool) {
 		init.Settings["liveDevices"] = `["yard"]`
 		capabilities = map[string]rc.Capabilities{"yard": {RemoteWake: true}}
 	}
-	args := []string{fixture, stateDir, keyFile}
+	args := []string{fixture, stateDir, keyFile, mode}
 	policy := rc.Policy{AlarmTimeout: 300 * time.Millisecond, MotionHold: 2 * time.Second}
-	if endsEarly {
-		args = append(args, "finish")
+	switch mode {
+	case "finish":
 		// Outlast the test so only a clean upstream end can release this hold.
 		policy.MotionHold = 30 * time.Second
 		policy.RetryDelay = 100 * time.Millisecond
+	case "viewer":
+		init.Settings["followDevices"] = `["yard"]`
+		// The external viewer should outlast this without firing a motion alarm.
+		policy.MotionHold = 300 * time.Millisecond
 	}
 	account := worker.NewStreaming("node", args, init, capabilities)
 	camera := account.Camera("yard")
@@ -154,15 +160,31 @@ func runMotion(t *testing.T, live, endsEarly bool) {
 
 	slate := picture.Slate("Camera sleeping")
 	if live {
-		expect("Changed", "true")
-		readVideo(true)
-		expect("Changed", "false")
+		if mode == "viewer" {
+			readVideo(true)
+		} else {
+			expect("Changed", "true")
+			readVideo(true)
+			expect("Changed", "false")
+		}
 		readVideo(false)
+		if mode == "viewer" {
+			// The initial false state was consumed before live view. Even a
+			// brief alarm during the session would still be queued here.
+			result := soap(t, ctx, subscription, secret, `<e:PullMessages><e:Timeout>PT0S</e:Timeout><e:MessageLimit>1</e:MessageLimit></e:PullMessages>`)
+			if result.Topic != "" {
+				t.Fatalf("app viewing caused an unexpected ONVIF event: %s", result.Topic)
+			}
+		}
 		state, err := proxy.Snapshot("yard")
 		if err != nil || state.State != rc.Sleeping || !bytes.Equal(state.Frame.JPEG, slate) {
 			t.Fatalf("camera did not return to sleep after video: %s, %v", state.State, err)
 		}
-		if data, err := os.ReadFile(calls); err != nil || string(data) != "start\nstop\n" {
+		want := "start\nstop\n"
+		if mode == "viewer" {
+			want = "start\nviewer left\nstop\n"
+		}
+		if data, err := os.ReadFile(calls); err != nil || string(data) != want {
 			t.Fatalf("expected one wake and one stop, got %q, %v", data, err)
 		}
 		return

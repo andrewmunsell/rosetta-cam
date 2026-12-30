@@ -23,3 +23,24 @@ func TestLiveDeviceAllowlist(t *testing.T) {
 		t.Fatalf("inconsistent media permissions: %v, %q", caps, init.Settings["liveDevices"])
 	}
 }
+
+func TestFollowDeviceAllowlist(t *testing.T) {
+	a := Account{Devices: []string{"yard", "gate", "garage"}, FollowDevices: []string{"yard"}}
+	init, caps := a.workerInit()
+	if _, ok := init.Settings["followDevices"]; ok || len(caps) != 0 {
+		t.Fatal("following viewers enabled event-only video")
+	}
+	a.LiveDevices = []string{"yard", "gate", "unassigned"}
+	for _, aliases := range [][]string{nil, {"garage", "unassigned"}} {
+		a.FollowDevices = aliases
+		init, _ := a.workerInit()
+		if _, ok := init.Settings["followDevices"]; ok {
+			t.Fatalf("unexpected followed aliases: %q", init.Settings["followDevices"])
+		}
+	}
+	a.FollowDevices = []string{"yard", "unassigned", "garage", "gate", "yard"}
+	init, _ = a.workerInit()
+	if got := init.Settings["followDevices"]; got != `["gate","yard"]` {
+		t.Fatalf("unexpected followed aliases: %q", got)
+	}
+}

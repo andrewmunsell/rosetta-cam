@@ -52,13 +52,19 @@ export function videoPackets(emit: Parameters<Stream>[2]) {
 // SDK 0.8.0's public cold getDevice() refreshes every root's parameters over
 // P2P, including unrelated battery cameras. Prime its registry explicitly
 // with the same cloud-only call as its poller. Never proceed on a cache miss.
-export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal) {
+export async function cloudInventory(client: EufyMega, signal: AbortSignal) {
   const registry = Reflect.get(client, 'registry') as {
-    getDevices(readParams: boolean): Promise<{ sn: string }[]>
+    getDevices(readParams: boolean): Promise<{ sn: string; stationSn?: string; channel?: number }[]>
+    serialForFrame(station: string, channel: number): string | undefined
   } | undefined
   if (!client.loggedIn || !registry?.getDevices) throw new Error('Camera session unavailable')
   const devices = await registry.getDevices(false)
   signal.throwIfAborted()
+  return { devices, registry }
+}
+
+export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal) {
+  const { devices } = await cloudInventory(client, signal)
   if (!devices.some(d => d.sn === serial)) throw new Error('Paired camera unavailable')
   const device = await client.getDevice(serial)
   signal.throwIfAborted()
@@ -72,17 +78,21 @@ type Pull = {
   close: () => Promise<void>
 }
 
-function createPull(account: Account, vault: Vault): Pull {
+export function stationClient(account: Account, vault: Vault) {
   const session = vault.state.session as { cloud?: PersistedSession } | undefined
   if (!session?.cloud) throw new Error('Camera session unavailable')
   const store = new MemorySessionStore()
   store.save(structuredClone(session.cloud))
-  const client = new EufyMega({
+  return new EufyMega({
     email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid,
     autoRealtime: false, pollMs: 0, storedSnapshotCache: false, noBroadcast: true,
-    // Each pull owns one client, so do not open a second station session.
+    // A pull and the optional control listener each own a separate client.
     sessionPerCamera: false,
   })
+}
+
+function createPull(account: Account, vault: Vault): Pull {
+  const client = stationClient(account, vault)
   return { open: (serial, signal) => resolveCamera(client, serial, signal), close: () => client.disconnect() }
 }
 

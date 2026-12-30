@@ -1,7 +1,8 @@
 import { Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import protobuf from 'protobufjs'
-import { liveStream } from './live.ts'
+import { liveStream, stationClient } from './live.ts'
+import { Viewers } from './viewers.ts'
 import { serveMedia, type Stream } from './media.ts'
 import { openVault, VaultError, type Account, type Vault } from './state.ts'
 import { PairingRequired, watch, type Notification } from './sdk.ts'
@@ -33,7 +34,9 @@ async function initialize(socket: Socket) {
     if (!country || !stateDir || !encryptionKeyFile) break
     const live: unknown = JSON.parse(init.settings.liveDevices ?? '[]')
     if (!Array.isArray(live) || live.some(id => !init.devices.includes(id))) throw new PairingRequired()
-    return { live, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
+    const follow: unknown = JSON.parse(init.settings.followDevices ?? '[]')
+    if (!Array.isArray(follow) || follow.some(id => !live.includes(id))) throw new PairingRequired()
+    return { live, follow, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
   }
   throw new PairingRequired()
 }
@@ -41,7 +44,7 @@ async function initialize(socket: Socket) {
 type Watch = (account: Account, vault: Vault, signal: AbortSignal,
   emit: (notification: Notification) => void) => Promise<void>
 
-export async function runWorker(listen: Watch = watch, stream?: Stream) {
+export async function runWorker(listen: Watch = watch, stream?: Stream, createObserver = stationClient) {
   const socket = new Socket({ fd: 3, readable: true, writable: true })
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -49,6 +52,7 @@ export async function runWorker(listen: Watch = watch, stream?: Stream) {
   process.once('SIGTERM', cancel)
   let vault: Vault | undefined
   let media: Promise<void> | undefined
+  let observer: Promise<void> | undefined
   const send = (kind: string, device?: string, id?: string, atMs?: number) => {
     if (controller.signal.aborted) return
     const data = Event.encode({ version, device, kind: Kind[kind], id, atMs }).finish()
@@ -65,24 +69,34 @@ export async function runWorker(listen: Watch = watch, stream?: Stream) {
   }
   const heartbeat = setInterval(() => send('HEARTBEAT'), 10_000)
   try {
-    const { account, devices, live } = await initialize(socket)
+    const { account, devices, live, follow } = await initialize(socket)
     socket.on('data', () => socket.destroy()).resume() // only EOF is expected now
-    vault = await openVault(account, false)
+    const session = vault = await openVault(account, false)
     const bySerial = new Map<string, string>()
     for (const alias of devices) {
       const serial = vault.state.devices[alias]
       if (!serial || bySerial.has(serial)) throw new PairingRequired()
       bySerial.set(serial, alias)
     }
+    const viewers = follow.length ? new Viewers(follow.map(alias => session.state.devices[alias]),
+      (serial, active) => send(active ? 'VIEW_START' : 'VIEW_END', bySerial.get(serial))) : undefined
     if (live.length) {
       const aliases = new Map<string, string>()
       for (const alias of live) aliases.set(alias, vault.state.devices[alias])
       const link = new Socket({ fd: 4, readable: true, writable: true })
-      media = serveMedia(link, aliases, controller.signal, stream ?? liveStream(account, vault)).then(cancel, cancel)
+      const pull = stream ?? liveStream(account, vault)
+      media = serveMedia(link, aliases, controller.signal, viewers?.track(pull) ?? pull).then(cancel, cancel)
     }
     await listen(account, vault, controller.signal, event => {
       const alias = bySerial.get(event.serial)
-      if (alias) send(event.kind.toUpperCase(), alias, event.id, event.at)
+      if (!alias) return
+      send(event.kind.toUpperCase(), alias, event.id, event.at)
+      if (viewers && event.kind !== 'motion') {
+        viewers.health(event.serial, event.kind === 'online')
+        if (event.kind === 'online') {
+          observer ??= viewers.watch(account, session, controller.signal, createObserver).catch(() => {})
+        }
+      }
     })
   } catch (error) {
     const denied = error instanceof PairingRequired ||
@@ -93,7 +107,7 @@ export async function runWorker(listen: Watch = watch, stream?: Stream) {
     clearInterval(heartbeat)
     process.off('SIGTERM', cancel)
     socket.end()
-    await media
+    await Promise.all([media, observer])
     await vault?.close()
   }
 }

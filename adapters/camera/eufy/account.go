@@ -30,6 +30,8 @@ type Account struct {
 	// LiveDevices is the subset of assigned aliases allowed to wake and stream.
 	// An empty list keeps the account event-only.
 	LiveDevices []string `json:"-"`
+	// FollowDevices opts a subset of LiveDevices into following external viewers.
+	FollowDevices []string `json:"-"`
 }
 
 // Use the source tree for untrimmed development builds and the fixed image
@@ -57,8 +59,19 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 		}
 	}
 	if len(caps) > 0 {
-		aliases, _ := json.Marshal(slices.Sorted(maps.Keys(caps))) // []string always encodes
+		live := slices.Sorted(maps.Keys(caps))
+		aliases, _ := json.Marshal(live) // []string always encodes
 		init.Settings["liveDevices"] = string(aliases)
+		var follow []string
+		for _, alias := range live {
+			if slices.Contains(a.FollowDevices, alias) {
+				follow = append(follow, alias)
+			}
+		}
+		if len(follow) > 0 {
+			aliases, _ := json.Marshal(follow)
+			init.Settings["followDevices"] = string(aliases)
+		}
 	}
 	return init, caps
 }
