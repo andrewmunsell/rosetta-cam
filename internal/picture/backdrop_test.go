@@ -81,3 +81,39 @@ func TestSleepingFromJPEG(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderStatusPair(t *testing.T) {
+	src, err := jpeg.Decode(bytes.NewReader(Live("yard", 17)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []image.Point{{16, 16}, {320, 180}, {640, 360}, {1280, 720}, {270, 480}} {
+		w, h := size.X, size.Y
+		plain := RenderSlate("Waking camera", w, h)
+		coldSleep, coldWake := RenderStatusPair(nil, w, h, "")
+		if !bytes.Equal(coldSleep.Pix, RenderSlate("Camera sleeping", w, h).Pix) || !bytes.Equal(coldWake.Pix, plain.Pix) {
+			t.Fatalf("cold cards changed at %v", size)
+		}
+		sleep, wake := RenderStatusPair(src, w, h, shortTime)
+		if sleep.Rect.Size() != size || wake.Rect.Size() != size || &sleep.Pix[0] == &wake.Pix[0] {
+			t.Fatalf("expected independent native-sized cards at %v", size)
+		}
+		if !bytes.Equal(sleep.Pix, RenderSleepingSince(src, w, h, shortTime).Pix) {
+			t.Fatalf("sleeping card or subtitle changed at %v", size)
+		}
+		// The sunrise and label must be the only overlay on the waking
+		// scene. Check gaps between the rays as well as the subtitle area.
+		bg := statusBase(src, w, h)
+		for y := range h {
+			for x := range w {
+				want := plain.RGBAAt(x, y)
+				if want == (color.RGBA{0x10, 0x1c, 0x2c, 255}) {
+					want = bg.RGBAAt(x, y)
+				}
+				if got := wake.RGBAAt(x, y); got != want {
+					t.Fatalf("waking card %v pixel (%d,%d) got %v, want %v", size, x, y, got, want)
+				}
+			}
+		}
+	}
+}

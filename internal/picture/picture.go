@@ -14,6 +14,7 @@ import (
 )
 
 const width, height = 480, 270
+const statusBlue = 0x101c2c
 
 type canvas struct{ *image.RGBA }
 
@@ -53,7 +54,7 @@ func SlateAt(label string, w, h int) []byte {
 // RenderSlate draws directly into the output pixel grid. Use the shorter fit
 // for the icon and lettering so an unusual aspect ratio never stretches them.
 func RenderSlate(label string, w, h int) *image.RGBA {
-	return renderSlate(label, "", nil, w, h)
+	return statusBase(nil, w, h).status(label, "")
 }
 
 // RenderSleeping paints the sleeping graphic over a softened last view.
@@ -65,16 +66,29 @@ func RenderSleeping(background image.Image, w, h int) *image.RGBA {
 // RenderSleepingSince adds the caller's formatted time below the sleeping
 // label. Leave subtitle empty to retain the uncaptioned card.
 func RenderSleepingSince(background image.Image, w, h int, subtitle string) *image.RGBA {
-	return renderSlate("Camera sleeping", subtitle, background, w, h)
+	return statusBase(background, w, h).status("Camera sleeping", subtitle)
 }
 
-func renderSlate(label, subtitle string, background image.Image, w, h int) *image.RGBA {
-	const bg = 0x101c2c
+// RenderStatusPair fits and blurs the last view once. Each overlay has its
+// own pixels so the two cards can be encoded independently.
+func RenderStatusPair(background image.Image, w, h int, subtitle string) (sleeping, waking *image.RGBA) {
+	base := statusBase(background, w, h)
+	wake := canvas{image.NewRGBA(base.Rect)}
+	copy(wake.Pix, base.Pix)
+	return base.status("Camera sleeping", subtitle), wake.status("Waking camera", "")
+}
+
+func statusBase(background image.Image, w, h int) canvas {
 	c := canvas{image.NewRGBA(image.Rect(0, 0, w, h))}
-	c.box(0, 0, w, h, bg)
+	c.box(0, 0, w, h, statusBlue)
 	if background != nil && !background.Bounds().Empty() {
 		c.backdrop(background)
 	}
+	return c
+}
+
+func (c canvas) status(label, subtitle string) *image.RGBA {
+	w, h := c.Rect.Dx(), c.Rect.Dy()
 	scale := min(float64(w)/width, float64(h)/height)
 	px := func(n int) int { return int(math.Round(float64(n) * scale)) }
 	cx, cy := w/2, h/2
@@ -109,13 +123,14 @@ func renderSlate(label, subtitle string, background image.Image, w, h int) *imag
 	}
 	switch label {
 	case "Waking camera":
-		disc(0, -29, 24, 0xffce7a)
-		box(-30, -22, 60, 20, bg)
+		// Clip the sun to the horizon, keeping the scene between the rays.
+		sky := canvas{c.SubImage(image.Rect(0, 0, w, cy+px(-22))).(*image.RGBA)}
+		sky.disc(cx, cy+px(-29), max(1, px(24)), 0xffce7a)
 		box(-33, -17, 66, 3, 0xffce7a)
 		box(-20, -9, 40, 3, 0xffce7a)
 	case "Unavailable":
 		disc(0, -31, 26, 0xff8668)
-		disc(0, -31, 22, bg)
+		disc(0, -31, 22, statusBlue)
 		box(-3, -46, 6, 17, 0xff8668)
 		disc(0, -20, 3, 0xff8668)
 	default:
