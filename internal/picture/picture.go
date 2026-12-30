@@ -22,7 +22,8 @@ func blank() canvas { return canvas{image.NewRGBA(image.Rect(0, 0, width, height
 
 func (c canvas) box(x, y, w, h int, ink uint32) {
 	col := color.RGBA{uint8(ink >> 16), uint8(ink >> 8), uint8(ink), 255}
-	draw.Draw(c, image.Rect(x, y, x+w, y+h), image.NewUniform(col), image.Point{}, draw.Src)
+	// Pass the concrete destination so draw.Draw can use its RGBA fill path.
+	draw.Draw(c.RGBA, image.Rect(x, y, x+w, y+h), image.NewUniform(col), image.Point{}, draw.Src)
 }
 
 func (c canvas) disc(x, y, r int, ink uint32) {
