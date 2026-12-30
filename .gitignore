@@ -9,3 +9,4 @@ node_modules/
 *.sqlite*
 /.rosetta-local/
 /native/media/rosetta-media
+*.credentials.json

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MegaHttpClient, PushClient, type EufyMega, type PersistedSession } from '@mega-yfue/eufy-sdk'
-import { watch, type Transport } from '../src/sdk.ts'
+import type { Transport } from '../src/sdk.ts'
 import { openVault } from '../src/state.ts'
 import { runWorker } from '../src/worker.ts'
 import type { Stream } from '../src/media.ts'
@@ -12,15 +12,17 @@ import type { Stream } from '../src/media.ts'
 const [, , stateDir, encryptionKeyFile, mode] = process.argv
 const yard = 'T8160fixture'
 const station = 'T8030fixture'
-const vault = await openVault({ name: 'home', country: 'US', stateDir, encryptionKeyFile }, true)
 const cloud: PersistedSession = {
   userId: 'fixture', accountUserId: 'fixture', authToken: 'token', region: 'us-pr', countryCode: 'US',
-  openudid: vault.state.openudid, shareKey: '00'.repeat(16), keyIdent: 'key', tokenExpiresAt: 0, savedAt: 1,
+  openudid: '0011223344556677', shareKey: '00'.repeat(16), keyIdent: 'key', tokenExpiresAt: 0, savedAt: 1,
 }
-vault.state.session = { cloud }
-vault.state.devices.yard = yard
-await vault.save()
-await vault.close()
+if (mode !== 'bootstrap') {
+  const vault = await openVault({ name: 'home', country: 'US', stateDir, encryptionKeyFile }, true)
+  vault.state.session = { cloud: { ...cloud, openudid: vault.state.openudid } }
+  vault.state.devices.yard = yard
+  await vault.save()
+  await vault.close()
+}
 
 function onTrigger(callback: () => void) {
   const timer = setInterval(() => {
@@ -34,7 +36,20 @@ function onTrigger(callback: () => void) {
 const transport: Transport = {
   cloud(config) {
     const client = new MegaHttpClient(config)
-    client.post = async <T>() => ({} as T)
+    client.login = async () => {
+      if (mode !== 'bootstrap' || config.email !== 'fixture@example.org' || config.password !== 'test-only') {
+        throw new Error('unexpected login')
+      }
+      config.store!.save({ ...cloud, openudid: config.openudid! })
+      return { status: 'ok', session: { ...cloud, raw: {} } }
+    }
+    client.post = async <T>(_service: string, path: string) => {
+      if (config.password || config.email) throw new Error('unexpected credentials')
+      if (path === '/app/house/get_devs_list') return { devices: [
+        { device_sn: yard, device_model: 'T8160', category: 'eufy_security', parent_sn: station },
+      ] } as T
+      return {} as T
+    }
     return client
   },
   async register() {
@@ -120,4 +135,4 @@ const stream: Stream = async (serial, signal, emit) => {
   })
 }
 
-await runWorker((account, session, signal, emit) => watch(account, session, signal, emit, transport), stream, createObserver)
+await runWorker(transport, stream, createObserver)

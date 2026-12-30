@@ -31,7 +31,7 @@ message Event {
   uint32 version = 1;
   string device = 2;
   Kind kind = 3;
-  string id = 4;
+  string id = 4; // DENIED may carry a fixed, host-allowlisted reason code
   int64 at_ms = 5; // zero uses receipt time
   bool motion_triggered = 6; // AVAILABLE requires a separate MOTION hold
 }

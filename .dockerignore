@@ -24,3 +24,4 @@
 !native/media/*.c
 !native/media/test.py
 !examples/encoded.yaml
+!adapters/camera/shared/*.mts

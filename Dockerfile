@@ -47,6 +47,7 @@ COPY --from=native /native/rosetta-media /usr/local/bin/rosetta-media
 COPY --from=build /src/adapters/camera/eufy/node_modules/ /opt/rosetta/adapters/camera/eufy/node_modules/
 COPY adapters/camera/eufy/package.json /opt/rosetta/adapters/camera/eufy/
 COPY adapters/camera/eufy/src/ /opt/rosetta/adapters/camera/eufy/src/
+COPY adapters/camera/shared/ /opt/rosetta/adapters/camera/shared/
 COPY internal/worker/wire/worker.proto /opt/rosetta/internal/worker/wire/
 RUN mkdir -p /licenses/ffmpeg && \
     ffmpeg -version > /licenses/ffmpeg/version.txt && \

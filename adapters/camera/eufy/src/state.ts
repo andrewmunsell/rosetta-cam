@@ -4,7 +4,7 @@ import { join, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 export type Account = { name: string; country: string; stateDir: string; encryptionKeyFile: string }
-export type State = { openudid: string; devices: Record<string, string>; session?: unknown }
+export type State = { openudid: string; identity?: string; devices: Record<string, string>; session?: unknown }
 export type Vault = { state: State; save(): Promise<void>; close(): Promise<void> }
 
 const messages = {

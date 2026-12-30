@@ -35,6 +35,8 @@ func TestMotionLiveVideo(t *testing.T)  { runCamera(t, "motion") }
 func TestMotionEndsEarly(t *testing.T)  { runCamera(t, "finish") }
 func TestExternalLiveView(t *testing.T) { runCamera(t, "viewer") }
 
+func TestFileLoginToONVIF(t *testing.T) { runCamera(t, "bootstrap") }
+
 const marker = 168
 
 func runCamera(t *testing.T, mode string) {
@@ -90,6 +92,13 @@ func runCamera(t *testing.T, mode string) {
 	args := []string{fixture, stateDir, keyFile, mode}
 	policy := rc.Policy{AlarmTimeout: 300 * time.Millisecond, MotionHold: 2 * time.Second}
 	switch mode {
+	case "bootstrap":
+		path := filepath.Join(root, "account.credentials.json")
+		data := `{"credentials":{"email":"fixture@example.org","password":"test-only"},"devices":{"yard":"T8160fixture"}}`
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		init.Settings["credentialsFile"] = path
 	case "finish":
 		// Outlast the test so only a clean upstream end can release this hold.
 		policy.MotionHold = 30 * time.Second

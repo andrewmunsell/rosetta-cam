@@ -26,6 +26,7 @@ type Account struct {
 	Country           string   `json:"country"`
 	StateDir          string   `json:"stateDir"`
 	EncryptionKeyFile string   `json:"encryptionKeyFile"`
+	CredentialsFile   string   `json:"-"`
 	Devices           []string `json:"-"`
 	// LiveDevices is the subset of assigned aliases allowed to wake and stream.
 	// An empty list keeps the account event-only.
@@ -51,6 +52,9 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 		Settings: map[string]string{
 			"country": a.Country, "stateDir": a.StateDir, "encryptionKeyFile": a.EncryptionKeyFile,
 		},
+	}
+	if a.CredentialsFile != "" {
+		init.Settings["credentialsFile"] = a.CredentialsFile
 	}
 	caps := make(map[string]rc.Capabilities)
 	for _, alias := range a.LiveDevices {

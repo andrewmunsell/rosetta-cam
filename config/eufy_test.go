@@ -135,3 +135,29 @@ func TestEufyErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountCredentialsPath(t *testing.T) {
+	t.Setenv("PATH", "")
+	const field = "country: US"
+	with := func(path string) string {
+		return strings.Replace(withEufy, field, field+", credentialsFile: "+path, 1)
+	}
+	path := writeConfig(t, with("secrets/./home.credentials.json"))
+	plan, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Eufy["home"].CredentialsFile != filepath.Join(filepath.Dir(path), "secrets/home.credentials.json") {
+		t.Fatal("credentialsFile did not resolve relative to the YAML")
+	}
+	for _, invalid := range []string{
+		with("' '"), with("secrets/key"), with("data/home/file"), with("data/home"),
+		with("{email: test, password: test}"),
+		strings.Replace(with("data/other/file"), "cameras:\n", "      other: {country: US, stateDir: data/other, encryptionKeyFile: other.key}\ncameras:\n", 1),
+		strings.Replace(with("other.key"), "cameras:\n", "      other: {country: US, stateDir: data/other, encryptionKeyFile: other.key}\ncameras:\n", 1),
+	} {
+		if _, err := config.Load(writeConfig(t, invalid)); !errors.Is(err, rc.ErrInvalid) {
+			t.Fatalf("expected invalid credential configuration, got %v", err)
+		}
+	}
+}

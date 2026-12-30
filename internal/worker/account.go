@@ -186,6 +186,28 @@ func (a *Account) availability(d *device) rc.Event {
 	return rc.Event{ID: fmt.Sprintf("available-%d", a.seq), Kind: rc.Available, Active: d.available, MotionTriggered: d.motionTriggered}
 }
 
+// Only host-defined messages may reach logs. A worker can send arbitrary
+// data in an event ID, including private vendor errors.
+type denial struct{ reason string }
+
+func (d denial) Error() string { return d.reason }
+func (d denial) Unwrap() error { return rc.ErrDenied }
+
+func deniedAccess(code string) error {
+	switch code {
+	case "credentials_invalid":
+		return denial{"check the credentials file, format and mount permissions"}
+	case "credentials_devices":
+		return denial{"check device aliases and camera IDs against the account inventory"}
+	case "credentials_challenge":
+		return denial{"interactive verification required, pair the account"}
+	case "credentials_rejected":
+		return denial{"account login failed, check credentials and account region"}
+	default:
+		return rc.ErrDenied
+	}
+}
+
 func (a *Account) dispatch(msg *wire.Event) error {
 	if msg.Version != Version || msg.MotionTriggered && msg.Kind != wire.Kind_AVAILABLE {
 		return rc.ErrInvalid
@@ -195,7 +217,7 @@ func (a *Account) dispatch(msg *wire.Event) error {
 		case wire.Kind_HEARTBEAT:
 			return nil
 		case wire.Kind_DENIED:
-			return rc.ErrDenied
+			return deniedAccess(msg.Id)
 		case wire.Kind_RETRY:
 			return rc.ErrUnavailable
 		default:
@@ -284,7 +306,12 @@ func (a *Account) supervise(ctx context.Context) {
 		a.disconnected(denied)
 		// Never forward child output, raw messages or OS errors with paths.
 		if denied {
-			log.Printf("camera worker %q denied access, check pairing and restart", a.init.Account)
+			reason := "check pairing"
+			var d denial
+			if errors.As(err, &d) {
+				reason = d.reason
+			}
+			log.Printf("camera worker %q denied access, %s and restart", a.init.Account, reason)
 			return
 		}
 		if time.Since(started) >= time.Minute {

@@ -83,7 +83,7 @@ var simQualities = map[string]struct {
 }
 
 // Load checks one YAML document, including all references and policy values.
-// It starts no workers and creates no files. Capture and password paths are
+// It starts no workers and creates no files. Capture and account file paths are
 // resolved against the configuration file's directory.
 func Load(path string) (*Plan, error) {
 	f, err := os.Open(path)
@@ -185,7 +185,8 @@ func (d document) build(base string) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := d.eufyAccounts(base)
+	paths := &accountPaths{base: base}
+	accounts, err := d.eufyAccounts(paths)
 	if err != nil {
 		return nil, err
 	}

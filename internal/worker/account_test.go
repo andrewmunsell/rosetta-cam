@@ -326,3 +326,17 @@ func TestProxyAlarmsWithoutVideoAndReapsWorker(t *testing.T) {
 		t.Fatalf("worker not reaped on close: %v %q", err, trace())
 	}
 }
+
+func TestDenialMessagesNeverEchoWorkerData(t *testing.T) {
+	a := &Account{}
+	for _, code := range []string{"credentials_invalid", "credentials_devices", "credentials_challenge", "credentials_rejected", "private vendor response"} {
+		err := a.dispatch(&wire.Event{Version: Version, Kind: wire.Kind_DENIED, Id: code})
+		if !errors.Is(err, rc.ErrDenied) || strings.Contains(err.Error(), code) {
+			t.Fatal("unsafe denial")
+		}
+		var detail denial
+		if errors.As(err, &detail) != strings.HasPrefix(code, "credentials_") {
+			t.Fatal("unexpected denial reason")
+		}
+	}
+}

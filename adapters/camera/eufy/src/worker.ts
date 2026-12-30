@@ -5,7 +5,8 @@ import { liveStream, stationClient } from './live.ts'
 import { Viewers } from './viewers.ts'
 import { serveMedia, type Stream } from './media.ts'
 import { openVault, VaultError, type Account, type Vault } from './state.ts'
-import { PairingRequired, watch, type Notification } from './sdk.ts'
+import { CredentialsError } from '../../shared/credentials.mts'
+import { PairingRequired, prepareAccount, watch, type Transport } from './sdk.ts'
 
 // Read the exact schema used by the Go host. No dynamic imports, ports or
 // files chosen by the configuration are used to locate executable code.
@@ -36,15 +37,12 @@ async function initialize(socket: Socket) {
     if (!Array.isArray(live) || live.some(id => !init.devices.includes(id))) throw new PairingRequired()
     const follow: unknown = JSON.parse(init.settings.followDevices ?? '[]')
     if (!Array.isArray(follow) || follow.some(id => !live.includes(id))) throw new PairingRequired()
-    return { live, follow, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
+    return { live, follow, file: init.settings.credentialsFile, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
   }
   throw new PairingRequired()
 }
 
-type Watch = (account: Account, vault: Vault, signal: AbortSignal,
-  emit: (notification: Notification) => void) => Promise<void>
-
-export async function runWorker(listen: Watch = watch, stream?: Stream, createObserver = stationClient) {
+export async function runWorker(transport?: Transport, stream?: Stream, createObserver = stationClient) {
   const socket = new Socket({ fd: 3, readable: true, writable: true })
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -69,9 +67,13 @@ export async function runWorker(listen: Watch = watch, stream?: Stream, createOb
   }
   const heartbeat = setInterval(() => send('HEARTBEAT'), 10_000)
   try {
-    const { account, devices, live, follow } = await initialize(socket)
+    const { account, devices, live, follow, file } = await initialize(socket)
     socket.on('data', () => socket.destroy()).resume() // only EOF is expected now
-    const session = vault = await openVault(account, false)
+    const session = vault = await openVault(account, file !== undefined)
+    const cached = file !== undefined && await prepareAccount(account, session, file, devices, controller.signal, transport)
+    const renew = cached ? async () => {
+      await prepareAccount(account, session, file, devices, controller.signal, transport, true)
+    } : undefined
     const bySerial = new Map<string, string>()
     for (const alias of devices) {
       const serial = vault.state.devices[alias]
@@ -87,7 +89,7 @@ export async function runWorker(listen: Watch = watch, stream?: Stream, createOb
       const pull = stream ?? liveStream(account, vault)
       media = serveMedia(link, aliases, controller.signal, viewers?.track(pull) ?? pull).then(cancel, cancel)
     }
-    await listen(account, vault, controller.signal, event => {
+    await watch(account, vault, controller.signal, event => {
       const alias = bySerial.get(event.serial)
       if (!alias) return
       send(event.kind.toUpperCase(), alias, event.id, event.at)
@@ -97,11 +99,12 @@ export async function runWorker(listen: Watch = watch, stream?: Stream, createOb
           observer ??= viewers.watch(account, session, controller.signal, createObserver).catch(() => {})
         }
       }
-    })
+    }, transport, renew)
   } catch (error) {
-    const denied = error instanceof PairingRequired ||
+    const reason = error instanceof CredentialsError ? error.code : undefined
+    const denied = reason || error instanceof PairingRequired ||
       (error instanceof VaultError && error.code !== 'locked' && error.code !== 'storage')
-    send(denied ? 'DENIED' : 'RETRY')
+    send(denied ? 'DENIED' : 'RETRY', undefined, reason)
   } finally {
     cancel()
     clearInterval(heartbeat)

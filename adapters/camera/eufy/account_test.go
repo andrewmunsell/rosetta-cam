@@ -44,3 +44,16 @@ func TestFollowDeviceAllowlist(t *testing.T) {
 		t.Fatalf("unexpected followed aliases: %q", got)
 	}
 }
+
+func TestCredentialsFileOptIn(t *testing.T) {
+	a := Account{Name: "home"}
+	init, _ := a.workerInit()
+	if _, ok := init.Settings["credentialsFile"]; ok {
+		t.Fatal("unexpected credential setting for interactive account")
+	}
+	a.CredentialsFile = "/run/secrets/camera.credentials.json"
+	init, _ = a.workerInit()
+	if init.Settings["credentialsFile"] != a.CredentialsFile {
+		t.Fatal("missing worker file reference")
+	}
+}

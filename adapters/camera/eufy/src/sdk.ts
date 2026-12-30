@@ -4,6 +4,7 @@ import {
   PushClient, resolveDevice, SessionExpiredError,
   type FcmCredentials, type MegaClientConfig, type PersistedPush, type PersistedSession, type PushEvent,
 } from '@mega-yfue/eufy-sdk'
+import { CredentialsError, matchesAccount, provisionAccount, readCredentials } from '../../shared/credentials.mts'
 import type { Account, Vault } from './state.ts'
 
 export type Prompt = (label: string, secret: boolean, image?: string) => Promise<string>
@@ -62,16 +63,25 @@ async function inventory(cloud: Cloud): Promise<Camera[]> {
   return [...cameras.values()]
 }
 
-// Only the interactive pairing process ever receives login credentials. Stage
-// the new session until the caller commits it together with the selected aliases.
+// Interactive and mounted credentials use the same login and cloud-only
+// inventory. Neither commits a session before its camera selection succeeds.
 export async function pair(account: Account, vault: Vault, prompt: Prompt, transport = sdk): Promise<Camera[]> {
   const email = (await prompt('Eufy email', false)).trim()
   const password = await prompt('Eufy password', true)
   if (!email || !password) throw new Error('Email and password are required.')
+  const { cameras, session } = await authenticate(account, vault, { email, password }, transport, prompt)
+  vault.state.session = session
+  vault.state.identity = email
+  return cameras
+}
+
+async function authenticate(account: Account, vault: Vault, { email, password }: { email: string; password: string },
+  transport: Transport, prompt?: Prompt) {
   const store = new MemorySessionStore()
   const cloud = transport.cloud({ email, password, store, countryCode: account.country, openudid: vault.state.openudid })
   let result = await cloud.login()
   while (result.status !== LoginStatus.Ok) {
+    if (!prompt) throw new CredentialsError('credentials_challenge')
     if (result.status === LoginStatus.Captcha) {
       const answer = await prompt('Eufy CAPTCHA', true, result.image)
       if (!answer) throw new Error('CAPTCHA cancelled.')
@@ -82,12 +92,47 @@ export async function pair(account: Account, vault: Vault, prompt: Prompt, trans
       result = await cloud.submitVerifyCode(code)
     }
   }
-  const devices = await inventory(cloud)
+  // A password-bearing SDK client can silently attempt another login on
+  // HTTP rejection. Inventory and all subsequent clients get a token only.
+  if (!store.load()) throw new PairingRequired()
+  const cameras = await inventory(transport.cloud({
+    email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid,
+  }))
   const saved = store.load()
   if (!saved) throw new PairingRequired()
-  vault.state.session = { cloud: saved } satisfies Session
-  return devices
+  return { cameras, session: { cloud: saved } satisfies Session }
 }
+
+// A matching saved account can try its token first. If it is expired, the
+// caller may renew once, before any online events. Re-read the file then so
+// the watch loop never has to retain a password.
+export async function prepareAccount(account: Account, vault: Vault, file: string, aliases: string[],
+  signal: AbortSignal, transport = sdk, renew = false): Promise<boolean> {
+  const request = readCredentials(file, account.stateDir, aliases, fields => {
+    const { email, password } = fields
+    if (Object.keys(fields).length !== 2 || typeof email !== 'string' || !email.trim() ||
+        typeof password !== 'string' || !password) throw new CredentialsError('credentials_invalid')
+    return { identity: email.trim(), credentials: { email: email.trim(), password } }
+  })
+  const matched = matchesAccount(vault.state, request)
+  if (!renew && matched) return true
+  if (renew && !matched) throw new CredentialsError('credentials_devices')
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)])
+  await provisionAccount(vault, request, async credentials => {
+    deadline.throwIfAborted()
+    try {
+      const { session, cameras } = await startup(authenticate(account, vault, credentials, transport), deadline)
+      return { session, ids: new Set(cameras.map(camera => camera.serial)) }
+    } catch (error) {
+      if (error instanceof CredentialsError) throw error
+      if (signal.aborted) throw signal.reason
+      throw new CredentialsError('credentials_rejected')
+    }
+  })
+  return false
+}
+
+class ExpiredSession extends PairingRequired {}
 
 // Restrict decoding to push notifications from paired cameras. A HomeBase
 // station identifier on its own is insufficient to attribute an alarm.
@@ -179,7 +224,18 @@ async function startup<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export async function watch(account: Account, vault: Vault, signal: AbortSignal,
-                            emit: (event: Notification) => void, transport = sdk): Promise<void> {
+                            emit: (event: Notification) => void, transport = sdk, renew?: () => Promise<void>): Promise<void> {
+  try {
+    await watchSession(account, vault, signal, emit, transport)
+  } catch (error) {
+    if (!(error instanceof ExpiredSession) || !renew || signal.aborted) throw error
+    await renew()
+    await watchSession(account, vault, signal, emit, transport)
+  }
+}
+
+async function watchSession(account: Account, vault: Vault, signal: AbortSignal,
+                            emit: (event: Notification) => void, transport: Transport): Promise<void> {
   if (signal.aborted) return
   const session = vault.state.session as Session | undefined
   if (!session?.cloud) throw new PairingRequired()
@@ -190,7 +246,7 @@ export async function watch(account: Account, vault: Vault, signal: AbortSignal,
   const cloud = transport.cloud({
     email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid,
   })
-  if (!cloud.auth) throw new PairingRequired()
+  if (!cloud.auth) throw new ExpiredSession()
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)])
   let push = session.push
   try {
@@ -205,7 +261,10 @@ export async function watch(account: Account, vault: Vault, signal: AbortSignal,
     await startup(cloud.registerPushToken(push.creds.fcmToken), deadline)
   } catch (err) {
     if (signal.aborted) return
-    if (err instanceof SessionExpiredError) throw new PairingRequired()
+    if (err instanceof SessionExpiredError) {
+      if (err.contended || err.retryAfterMs > 0) throw new PairingRequired()
+      throw new ExpiredSession()
+    }
     throw err
   }
   if (signal.aborted) return
