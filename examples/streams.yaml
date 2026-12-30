@@ -1,0 +1,26 @@
+apiVersion: rosettacam/v1
+policy:
+  motionHold: 12s
+cameras:
+  yard: {type: sim, codec: h264}
+recorders:
+  yard-device:
+    type: onvif
+    cameras: [yard]
+    onvif:
+      name: Rosetta Yard
+      listenHost: 0.0.0.0
+      advertisedHost: 192.0.2.10 # Replace with an IPv4 address the NVR can reach.
+      username: rosetta
+      passwordFile: yard.password
+      mainStream: detail
+      streams:
+        preview: {sourceQuality: low}
+        detail: {sourceQuality: high}
+        grid: {sourceQuality: medium, fps: 5}
+  log: {type: sim, cameras: [yard]}
+simulation:
+  repeatEvery: 30s
+  events:
+    - {at: 5s, camera: yard, action: motion, active: true}
+    - {at: 13s, camera: yard, action: motion, active: false}

@@ -1,14 +1,16 @@
 // Package virtualcam exposes a passive recorder binding as one ONVIF device
-// with a continuous H.264 stream. Use a separate binding for each camera.
+// with one or more continuous H.264 streams. Use a separate binding for each camera.
 package virtualcam
 
 import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -19,6 +21,18 @@ import (
 
 // Video fixes the output for the entire lifetime of the device.
 type Video = media.Config
+
+// Stream selects an adapter input independently of the H.264 output settings.
+// Multiple profiles can use the same camera input without an additional wake.
+type Stream struct {
+	SourceQuality string `yaml:"sourceQuality"`
+	Video         `yaml:",inline"`
+}
+
+type profile struct {
+	Stream
+	token, name, suffix string
+}
 
 // Acceleration selects the media worker backend.
 type Acceleration = media.Acceleration
@@ -31,20 +45,22 @@ func NewLimiter(n int) (*Limiter, error) { return media.NewLimiter(n) }
 // Config contains no credentials other than a username and secret file path.
 // The advertised address is independent of the bind address for Docker NAT.
 type Config struct {
-	Limiter             *Limiter     `yaml:"-"`
-	Acceleration        Acceleration `yaml:"-"`
-	Name                string       `yaml:"name"`
-	Identity            string       `yaml:"identity"`
-	ListenHost          string       `yaml:"listenHost"`
-	AdvertisedHost      string       `yaml:"advertisedHost"`
-	ONVIFPort           int          `yaml:"onvifPort"`
-	RTSPPort            int          `yaml:"rtspPort"`
-	AdvertisedONVIFPort int          `yaml:"advertisedOnvifPort"`
-	AdvertisedRTSPPort  int          `yaml:"advertisedRtspPort"`
-	DiscoveryInterface  string       `yaml:"discoveryInterface"`
-	Username            string       `yaml:"username"`
-	PasswordFile        string       `yaml:"passwordFile"`
-	Video               Video        `yaml:"video"`
+	Limiter             *Limiter          `yaml:"-"`
+	Acceleration        Acceleration      `yaml:"-"`
+	Name                string            `yaml:"name"`
+	Identity            string            `yaml:"identity"`
+	ListenHost          string            `yaml:"listenHost"`
+	AdvertisedHost      string            `yaml:"advertisedHost"`
+	ONVIFPort           int               `yaml:"onvifPort"`
+	RTSPPort            int               `yaml:"rtspPort"`
+	AdvertisedONVIFPort int               `yaml:"advertisedOnvifPort"`
+	AdvertisedRTSPPort  int               `yaml:"advertisedRtspPort"`
+	DiscoveryInterface  string            `yaml:"discoveryInterface"`
+	Username            string            `yaml:"username"`
+	PasswordFile        string            `yaml:"passwordFile"`
+	Video               Video             `yaml:"video"`
+	Streams             map[string]Stream `yaml:"streams"`
+	MainStream          string            `yaml:"mainStream"`
 }
 
 // Device is a single-use RecorderAdapter. It never requests a wake.
@@ -53,6 +69,71 @@ type Device struct {
 	cfg       Config
 	uuid, mac string
 	ready     chan struct{}
+	profiles  []profile
+}
+
+func (cfg Config) profiles() ([]profile, error) {
+	if cfg.Streams == nil {
+		if cfg.MainStream != "" {
+			return nil, fmt.Errorf("mainStream requires streams")
+		}
+		video, err := cfg.Video.Normalize()
+		if err != nil {
+			return nil, err
+		}
+		return []profile{{Stream: Stream{SourceQuality: rc.DefaultQuality, Video: video}, token: "main", name: cfg.Name}}, nil
+	}
+	if len(cfg.Streams) == 0 || cfg.Video != (Video{}) {
+		return nil, fmt.Errorf("streams must be nonempty and cannot be combined with video")
+	}
+	ids := slices.Sorted(maps.Keys(cfg.Streams))
+	if len(ids) == 1 && cfg.MainStream == "" {
+		cfg.MainStream = ids[0]
+	}
+	if _, ok := cfg.Streams[cfg.MainStream]; !ok {
+		return nil, fmt.Errorf("mainStream must name a configured stream")
+	}
+	// Keep the existing token and URI for the elected main profile. Other
+	// profiles have stable tokens and paths regardless of YAML map order.
+	out := make([]profile, 1, len(ids))
+	for _, id := range ids {
+		s := cfg.Streams[id]
+		if !rc.ValidID(id) || id == "main" && id != cfg.MainStream {
+			return nil, fmt.Errorf("invalid stream ID %q (main is reserved for the primary profile)", id)
+		}
+		if s.SourceQuality == "" {
+			s.SourceQuality = rc.DefaultQuality
+		}
+		if !rc.ValidID(s.SourceQuality) {
+			return nil, fmt.Errorf("streams.%s.sourceQuality must be a valid ID", id)
+		}
+		video, err := s.Video.Normalize()
+		if err != nil {
+			return nil, fmt.Errorf("streams.%s: %w", id, err)
+		}
+		s.Video = video
+		name := cfg.Name + " (" + id + ")"
+		if id == cfg.MainStream {
+			out[0] = profile{Stream: s, token: "main", name: name}
+		} else {
+			out = append(out, profile{Stream: s, token: id, name: name, suffix: "/" + id})
+		}
+	}
+	return out, nil
+}
+
+// Qualities lists the source inputs to request on this device's recorder
+// binding, starting with the main profile's input.
+func (d *Device) Qualities() []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, p := range d.profiles {
+		if !seen[p.SourceQuality] {
+			out = append(out, p.SourceQuality)
+			seen[p.SourceQuality] = true
+		}
+	}
+	return out
 }
 
 func New(camera string, cfg Config) (*Device, error) {
@@ -103,11 +184,11 @@ func New(camera string, cfg Config) (*Device, error) {
 	if cfg.ONVIFPort == cfg.RTSPPort || cfg.AdvertisedONVIFPort == cfg.AdvertisedRTSPPort {
 		return nil, fmt.Errorf("ONVIF and RTSP require distinct TCP ports")
 	}
-	var err error
-	cfg.Video, err = cfg.Video.Normalize()
+	profiles, err := cfg.profiles()
 	if err != nil {
 		return nil, err
 	}
+	cfg.Video = profiles[0].Video
 	// Deterministic UUIDv8 and locally administered unicast address. Keep
 	// identity stable when changing passwords, display names and addresses.
 	b := sha256.Sum256([]byte("rosettacam/device/v1/" + cfg.Identity))
@@ -118,7 +199,7 @@ func New(camera string, cfg Config) (*Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Device{camera: camera, cfg: cfg, ready: make(chan struct{}),
+	return &Device{camera: camera, cfg: cfg, profiles: profiles, ready: make(chan struct{}),
 		uuid: fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16]),
 		mac:  net.HardwareAddr(b[16:22]).String()}, nil
 }

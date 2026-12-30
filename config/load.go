@@ -69,6 +69,17 @@ type recorder struct {
 	ONVIF       *virtualcam.Config `yaml:"onvif"`
 }
 
+// Encoded simulators offer three independent inputs. Different center
+// patches make a routing error visible even after downscaling.
+var simQualities = map[string]struct {
+	video  virtualcam.Video
+	marker uint8
+}{
+	"high":   {virtualcam.Video{Width: 1280, Height: 720, FPS: 10, BitrateKbps: 1500}, 220},
+	"medium": {virtualcam.Video{Width: 640, Height: 360, FPS: 10, BitrateKbps: 650}, 152},
+	"low":    {virtualcam.Video{Width: 320, Height: 180, FPS: 10, BitrateKbps: 250}, 80},
+}
+
 // Load checks one YAML document, including all references and policy values.
 // It starts no workers and creates no files. Capture and password paths are
 // resolved against the configuration file's directory.
@@ -143,6 +154,13 @@ func (d document) build(base string) (*Plan, error) {
 		switch c.Codec {
 		case "", "jpeg":
 		case rc.CodecH264, rc.CodecH265:
+			opts.QualityClips = make(map[string]func(context.Context) ([]rc.VideoPacket, error))
+			for name, tier := range simQualities {
+				opts.QualityClips[name] = func(ctx context.Context) ([]rc.VideoPacket, error) {
+					v := tier.video
+					return encoded.Generate(ctx, c.Codec, v.Width, v.Height, v.FPS, tier.marker)
+				}
+			}
 			opts.Clip = func(ctx context.Context) ([]rc.VideoPacket, error) {
 				marker := uint8(224)
 				if c.Codec == rc.CodecH265 {
@@ -172,6 +190,19 @@ func (d document) build(base string) (*Plan, error) {
 			}
 			opts := *r.ONVIF
 			opts.Acceleration, opts.Limiter = acceleration, limit
+			if c := d.Cameras[r.Cameras[0]]; c.Type == "sim" {
+				for id, stream := range opts.Streams {
+					if tier, ok := simQualities[stream.SourceQuality]; ok {
+						if stream.Width == 0 && stream.Height == 0 {
+							stream.Width, stream.Height = tier.video.Width, tier.video.Height
+						}
+						if stream.BitrateKbps == 0 {
+							stream.BitrateKbps = tier.video.BitrateKbps
+						}
+						opts.Streams[id] = stream
+					}
+				}
+			}
 			if strings.TrimSpace(opts.PasswordFile) != "" && !filepath.IsAbs(opts.PasswordFile) {
 				opts.PasswordFile = filepath.Join(base, opts.PasswordFile)
 			}
@@ -186,6 +217,7 @@ func (d document) build(base string) (*Plan, error) {
 			}
 			devices[id] = device
 			binding.Adapter = device
+			binding.Qualities = device.Qualities()
 		case "sim":
 			if r.Directory != "" {
 				return nil, fmt.Errorf("recorders.%s: directory is only valid for capture", id)

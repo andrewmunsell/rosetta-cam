@@ -48,16 +48,39 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 		return err
 	}
 	cfg := d.cfg
-	pipeline := media.NewPipeline(cfg.Video, cfg.Acceleration, cfg.Limiter)
-	pipeline.Submit(first)
+	paths := make([]string, len(d.profiles))
+	profiles := make([]onvif.Profile, len(d.profiles))
+	pipelines := make([]*media.Pipeline, len(d.profiles))
+	byQuality := make(map[string][]*media.Pipeline)
+	for i, p := range d.profiles {
+		pipeline := media.NewPipeline(p.Video, cfg.Acceleration, cfg.Limiter)
+		paths[i] = "/" + d.camera + p.suffix
+		pipelines[i] = pipeline
+		byQuality[p.SourceQuality] = append(byQuality[p.SourceQuality], pipeline)
+		profiles[i] = onvif.Profile{
+			Token: p.token, Name: p.name, StreamURL: d.StreamURL() + p.suffix,
+			Width: p.Width, Height: p.Height, FPS: p.FPS, BitrateKbps: p.BitrateKbps,
+			Snapshot: pipeline.Snapshot,
+		}
+	}
+	submit := func(u rc.Update) {
+		quality := u.Quality
+		if quality == "" {
+			quality = rc.DefaultQuality
+		}
+		// All consumers share the immutable input. Each encoder owns its own
+		// output clock, keyframe state, cached slates and live preview.
+		for _, pipeline := range byQuality[quality] {
+			pipeline.Submit(u)
+		}
+	}
+	submit(first)
 	handler := onvif.New(onvif.Config{
 		ID: cfg.Identity, Name: cfg.Name, UUID: d.uuid, MAC: d.mac, Host: cfg.AdvertisedHost,
-		BaseURL: d.baseURL(), StreamURL: d.StreamURL(), Username: cfg.Username, Password: secret,
-		Width: cfg.Video.Width, Height: cfg.Video.Height, FPS: cfg.Video.FPS, BitrateKbps: cfg.Video.BitrateKbps,
-		Snapshot: pipeline.Snapshot,
+		BaseURL: d.baseURL(), Username: cfg.Username, Password: secret, Profiles: profiles,
 	})
 	handler.SetMotion(first.Motion, first.At)
-	server, err := rtsp.Start(video, "/"+d.camera, cfg.Username, secret)
+	server, err := rtsp.StartMulti(video, paths, cfg.Username, secret)
 	if err != nil {
 		return err
 	}
@@ -82,12 +105,18 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			if u.Camera != d.camera {
 				return fmt.Errorf("unexpected camera on device port")
 			}
-			pipeline.Submit(u)
+			submit(u)
 			handler.SetMotion(u.Motion, u.At)
 		}
 	})
 	start(server.Wait)
-	start(func() error { return pipeline.Run(ctx, server.Publish) })
+	for i, pipeline := range pipelines {
+		start(func() error {
+			return pipeline.Run(ctx, func(au [][]byte, pts int64) error {
+				return server.PublishPath(paths[i], au, pts)
+			})
+		})
+	}
 	select {
 	case <-ctx.Done():
 	case <-server.Ready():

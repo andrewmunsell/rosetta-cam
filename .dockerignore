@@ -4,6 +4,7 @@
 !config/**/*.go
 !examples/rosetta.yaml
 !examples/protect.yaml
+!examples/streams.yaml
 !LICENSE
 !*.go
 !cmd/**/*.go
