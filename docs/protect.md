@@ -69,6 +69,12 @@ If you added a profile after adoption and only High appears, try removing and re
 
 For diagnostics, set `ROSETTA_CAM_TRACE_PROFILES=1` on the Rosetta Cam container and filter its logs for `profile trace`. This logs authenticated profile selections and RTSP setup paths. A profile listing alone does not confirm playback. Check for a separate `RTSP SETUP` for each path. The trace is off by default.
 
+### Lower the frame rate while asleep
+
+On our [tested UNVR](support-matrix.md#variable-frame-rate), Protect could play and record the variable frame rate but did not request it. To enable it, add `dynamicTiming: always` under `cameras.yard` in the YAML and restart Rosetta. Check both live view and playback through a motion event. This affects all readers on this camera. Remove the setting to return to automatic selection, or choose `never` to require fixed timing.
+
+The trace's `dynamicFPS` flag shows the authenticated reader's request. It can remain `false` when the [camera policy](configuration.md#dynamic-timing-per-camera) is `always`. The startup log shows the configured policy.
+
 ### Expected 30-second loop
 
 Offsets start when the encoder has produced its first keyframe. Allow for encoder and player buffering.

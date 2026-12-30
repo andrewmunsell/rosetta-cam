@@ -40,6 +40,21 @@ The [simulator test](../virtualcam/profiles_test.go) selects a lower resolution 
 
 On December 29, 2026, authenticated ONVIF requests for the paired Eufy camera returned the 1280×720 main stream and 640×360 preview. Two RTSP readers decoded 226 and 112 frames respectively across a single external live view. Both returned to their sleeping loops on the original connections. Protect's existing reader stayed connected. This test used the CPU image and one Rosetta Cam pull.
 
+## Variable frame rate
+
+Rosetta supports [dynamic timing per camera](configuration.md#dynamic-timing-per-camera). The default `auto` requires an explicit request from every reader of the profile. It makes no inference from the recorder brand, HTTP headers, RTCP reports or a successful connection.
+
+| Reader and camera | Explicit request observed | Evidence and recommended setting |
+| --- | --- | --- |
+| UniFi Protect 7.4.119, Yard simulator | No, on either profile | **Live and recorded playback verified** with dynamic timing forced. Use `always` to enable it on a tested installation. |
+| UniFi Protect 7.4.119, Eufy T8160 via T8030 | No, on either profile | Independent decoder verified the real streams. Protect playback of variable-rate Eufy footage remains unverified. |
+| Authenticated test client, H.264 simulator | Yes | `auto` verified at 1 fps sleeping and 10 fps live. Joining with a second ordinary reader restored 20 fps. Removing it restored 1 fps while asleep. |
+| Other NVRs | Untested | Keep `auto` until live view and recordings are tested. Use `never` to enforce fixed output. |
+
+**Protect field test, December 29, 2026.** The same adopted Yard camera ran a temporary simulator with the override forced. An independent decoder measured 1 → 10 → 1 fps on High and 1 → 5 → 1 fps on Low. The operator confirmed normal live viewing and replay of the motion sequence in the Protect app. This does not establish playback on every client, firmware version or recording mode. [Ubiquiti's third-party camera guide](https://help.ui.com/hc/en-us/articles/26301104828439-Third-Party-Cameras-in-UniFi-Protect) does not document dynamic timing negotiation.
+
+[Genetec Security Center](https://techdocs.genetec.com/r/en-US/Security-Center-Video-Unit-Configuration-Guide-5.12.1.0/Configuring-Axis-units-for-Zipstream) supports dynamic FPS with certain Axis cameras. That integration does not establish support for a generic ONVIF camera. [Axis describes playback compatibility issues](https://whitepapers.axis.com/en-us/axis-zipstream-technology) on some recording systems even with standards-compliant video.
+
 ## Which features work together?
 
 Read across one pairing. Motion video means the picture switches to live footage on a camera event. An ONVIF alarm means the NVR receives and clears the motion event. Either can succeed independently.

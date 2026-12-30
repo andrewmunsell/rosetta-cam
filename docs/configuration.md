@@ -40,11 +40,12 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 ## Adapter settings
 
-`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept a group. Other fields in this table are simulator settings.
+`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group` and `dynamicTiming`. Other fields in this table are simulator settings.
 
 | Camera field | Default | Meaning |
 | --- | --- | --- |
 | `group` | Independent | Cameras in the same named group share one upstream slot. |
+| `dynamicTiming` | `auto` | [Frame rate policy](#dynamic-timing-per-camera) for all ONVIF profiles of this camera. Choose `auto`, `always` or `never`. |
 | `selfWakeOnly` | false | When true, the camera requires an `available` event before video can start. Motion still raises an alarm. |
 | `codec` | jpeg | Choose `jpeg`, `h264` or `h265`. Compressed modes generate a ten-frame 720p loop on the first unstalled frame of each session. |
 | `latency` | 0s | Delay before generating the first simulated frame. |
@@ -71,6 +72,34 @@ To capture the minimal example, add this entry inside `recorders`.
 
 For an additional capture of **all** cameras, use `run -out NEW_DIRECTORY`. This flag uses the working directory for relative paths and reserves the recorder ID `cli-capture`. Both capture modes require a positive `simulation.duration` to bound disk use.
 
+### Dynamic timing per camera
+
+Set `dynamicTiming` directly under a camera ID. It applies to all of that camera's ONVIF outputs. Restart Rosetta to apply the change.
+
+```yaml
+cameras:
+  yard:
+    type: eufy
+    account: home
+    device: yard
+    liveVideo: true
+    dynamicTiming: always
+  garage:
+    type: sim
+    dynamicTiming: auto
+  gate:
+    type: sim
+    dynamicTiming: never
+```
+
+| Value | Behavior |
+| --- | --- |
+| `auto` or omitted | Only switch a profile when every connected reader of that profile [explicitly requests dynamic timing](media.md#automatic-frame-rate-selection). An ordinary reader restores the normal rate. |
+| `always` | Use dynamic timing for all readers, including clients that make no request. Choose this after checking live view and recorded playback on every downstream recorder. [Our Protect test](support-matrix.md#variable-frame-rate) used this behavior. |
+| `never` | Keep the configured frame rate even when a reader requests dynamic timing. |
+
+In dynamic mode, stable status cards run at **1 fps**. A change of picture can arrive sooner. Live video follows available source frames up to each profile's `fps`. To preserve a 15 fps source, set the main stream's `fps` to at least 15. A 5 fps preview stays capped at 5. Encoder metadata that cannot safely support variable timing keeps the regular rate. The setting does not change when a camera wakes or sleeps.
+
 ### ONVIF devices
 
 Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual camera, with all bindings in the same YAML file and container. Configure the address that the NVR can reach explicitly. The proxy uses that address in service, snapshot, subscription and stream URLs.
@@ -87,7 +116,7 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 | `identity` | Camera ID | Stable unique ID used for the serial number, UUID and virtual MAC address. Preserve across restarts. |
 | `discoveryInterface` | Disabled | Interface name visible to this process for IPv4 WS-Discovery probes on UDP 3702. Enable only where multicast reaches the NVR. |
 | `video.width`, `video.height` | 1280, 720 | Even dimensions, 16–3840 by 16–2160. The encoder preserves aspect ratio and pads the frame. |
-| `video.fps` | 10 | Fixed output rate from 1 to 30 fps. |
+| `video.fps` | 10 | Normal rate from 1 to 30 fps. This is also the live ceiling for [dynamic playback](media.md#automatic-frame-rate-selection). |
 | `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
 | `streams` | One profile from `video` | Named profiles for this device. Use either `streams` or `video`. |
 | `mainStream` | Required for multiple profiles | Name of the stream to publish first and serve at the original camera URL. |

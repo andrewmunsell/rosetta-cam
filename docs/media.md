@@ -55,8 +55,27 @@ The YAML loader sets the binding's `Recorder.Qualities` to `device.Qualities()`.
 
 - Emit immutable [frames](../adapter.go) in decode order at the source's pace. Supply a 480×270 JPEG, or a video packet with an optional JPEG preview. Include one complete Annex B picture per packet, up to 8 MiB and 256 NAL units. Length-prefixed AVCC and fragmented transport packets need reassembly in the adapter.
 - Include SPS and PPS on H.264 IDR pictures. HEVC random access pictures require VPS, SPS and PPS. The core checks framing, derives keyframe status and assigns sequence numbers. A gap requires a fresh random access point. Motion edges may repeat a sequence number.
-- Source PTS and DTS are optional metadata. The proxy clocks output independently at the configured rate. A recorder can observe a live source before the first output picture decodes. The legacy JPEG capture recorder and core snapshots use the supplied JPEG or a generic live card for compressed sources. Authenticated ONVIF snapshots can request a decoded preview.
+- Source PTS and DTS are optional metadata. The proxy owns the output clock. Dynamic playback can use bounded source time differences to smooth arrival jitter. A recorder can observe a live source before the first output picture decodes. The legacy JPEG capture recorder and core snapshots use the supplied JPEG or a generic live card for compressed sources. Authenticated ONVIF snapshots can request a decoded preview.
 - Vendor processes opt into [media transport](../internal/worker/wire/worker.proto) separately. File descriptor 3 carries account events. File descriptor 4 carries session-scoped attach, wake, stop and end messages and raw compressed payloads with bounded protobuf headers. An event-only worker receives no media socket.
+
+## Automatic frame rate selection
+
+With the default [per-camera policy](configuration.md#dynamic-timing-per-camera), the profile runs at its configured frame rate until all readers request dynamic timing. The [RTSP server](../internal/rtsp/server.go) checks each successful authenticated `SETUP`. A client can explicitly request the following [Axis-style URL parameters](https://developer.axis.com/vapix/network-video/zipstream-technology/).
+
+```text
+rtsp://<host>:8554/yard?videozfpsmode=dynamic&videozminfps=1
+```
+
+The track's SETUP query must preserve both parameters. A minimum of `0` is also accepted. Missing, duplicated, malformed or conflicting Zipstream settings keep regular timing. This implements a narrow request convention. Rosetta does not emulate an Axis device or advertise Zipstream. No evidence shows that generic ONVIF clients automatically send these options.
+
+Readers on the same profile share one H.264 stream. In `auto` mode an ordinary reader restores the normal cadence, and disconnecting it allows dynamic operation again. A reader on another profile has no effect. The `always` and `never` overrides ignore reader requests. No capture or additional encoder starts when a reader joins.
+
+- Stable sleeping, waking and unavailable cards repeat their independent keyframe once per second. Card changes can send a fresh keyframe sooner. Motion and new frames are checked at the normal rate.
+- Live video follows source updates up to the profile's configured `fps`. Rosetta skips duplicate encoder ticks before encoding and consumes compressed reference pictures in order. Multiple frames arriving before one tick can produce only the latest picture. A stalled live input gets a heartbeat after a second while the camera state machine handles timeouts.
+- The Eufy adapter uses differences between valid device timestamps, falling back to arrival intervals. The media pipeline bounds clock corrections to less than one output tick. Missing, reordered or discontinuous timestamps fall back to the local clock. JPEG simulators use the proxy's JPEG update clock.
+- The output keeps a continuous 90 kHz RTP timeline. Dynamic mode starts on an independent frame with compatible H.264 timing. Incompatible encoder timing keeps regular output. Reduced frame count does not imply a proportional reduction in bandwidth. A full keyframe still travels each second.
+
+[ONVIF streaming](https://www.onvif.org/specs/stream/ONVIF-Streaming-Spec.pdf) uses RTP. [H.264 timestamps](https://www.rfc-editor.org/rfc/rfc6184.html#section-5.1) can express uneven intervals. [SDP frame rate](https://www.rfc-editor.org/rfc/rfc8866.html#section-6.13) describes a maximum. Neither an advertised camera rate nor a successful RTSP session demonstrates a recorder's ability to replay timing changes. See the [NVR support matrix](support-matrix.md#variable-frame-rate).
 
 ## What runs while the camera sleeps
 

@@ -8,6 +8,8 @@ The Go proxy exposes authenticated ONVIF devices with continuous H.264 over RTSP
 
 Each [sleeping view](docs/media.md#what-runs-while-the-camera-sleeps) shows a blurred, dimmed image from that profile’s last live session and the [local time it returned to sleep](docs/configuration.md#sleeping-timestamp). The first view after startup is blue with no timestamp. Rosetta keeps the personalized card in memory and replays it with no running encoder. **The scene can still be recognizable and the NVR can record it.**
 
+[Dynamic timing](docs/configuration.md#dynamic-timing-per-camera) can reduce static views to 1 fps while preserving live video up to each stream's configured rate. By default all readers on a profile must request it. [UniFi Protect](docs/protect.md#lower-the-frame-rate-while-asleep) handled live and recorded playback in our test but required the per-camera override.
+
 The [Eufy adapter](docs/eufy.md) forwards motion notifications by default. Set [`liveVideo: true`](docs/eufy.md#enable-motion-video) per camera to open a bounded live stream on motion. On a T8160 with HomeBase 3, [`followLiveView: true`](docs/eufy.md#follow-eufy-live-view) can also mirror an external Eufy live view. **Opening an NVR app does not wake the camera.** The optional Eufy worker starts only for configured cameras. See the [support matrix](docs/support-matrix.md) and [multiple cameras per IP](docs/protect.md#more-cameras-in-the-same-container).
 
 Configure [`streams` and `mainStream`](docs/configuration.md#stream-qualities-and-main-stream) for multiple ONVIF profiles on one device. The [simulator example](examples/streams.yaml) selects three distinct source qualities. [Eufy](docs/eufy.md#stream-quality) currently supplies one input that can feed several output sizes.
