@@ -43,6 +43,8 @@ Unlisted NVRs have no verified compatibility. Other camera platforms are unsuppo
 
 ## Simulator coverage
 
+The [native worker tests](media.md#development-and-verification) cover software transcodes from JPEG, H.264 and HEVC. The [encoded loopback scenario](../virtualcam/encoded_test.go) checks one RTSP reader through codec and resolution changes, dropped video, recovery and authenticated previews. The Intel image has been checked under emulation for missing-device handling and explicit software fallback. Hardware execution and NVR compatibility with this new pipeline remain unverified.
+
 The [wire tests](../virtualcam/interop_test.go) use real authenticated SOAP, PullPoint and RTSP/TCP sessions on loopback. An FFmpeg decoder verifies the transition from a sleeping card to animated video and back. The self-waking scenario attaches to two source sessions across an outage with zero wake commands. The two-reader soak checks 100 cycles with no reconnects or additional wakes. This evidence covers the software path only.
 
 | Simulated recorder | Simulated source | Passive snapshots | Live video trigger | Explicit viewer request |

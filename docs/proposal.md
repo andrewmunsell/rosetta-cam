@@ -47,7 +47,7 @@ For example, a local command requests a 60-second wake for `yard`. The core chec
 | --- | --- | --- |
 | Embeddable library and CLI | Go module with a small public API | Other projects can host the same camera lifecycle and ONVIF services without installing a brand SDK. |
 | Virtual cameras | Go SOAP handlers and [gortsplib](https://github.com/bluenviron/gortsplib) | Own the advertised identity, alarm lifecycle and RTSP sessions independently of the vendor. |
-| Video | Supervised FFmpeg processes, software or Intel VA-API | Keep the encoder alive while live sources come and go. One encode per camera serves all readers. |
+| Video | Native libav worker, software or Intel VA-API | Share cached sleeping video. One live encode per virtual camera serves all readers. |
 | Bundled camera and recorder workers | Separate versioned Protobuf/gRPC services over private Unix sockets | Each integration can use its own language and dependency tree. A failed extension leaves the NVR stream up. |
 | Eufy | TypeScript, Node.js LTS and [eufy-sdk](https://github.com/mega-yfue/eufy-sdk) | Use its push events, account session and encoded video directly, subject to a hardware trial. |
 | Distribution | GitHub, GHCR, Docker Compose and an OCI Helm chart | Two complete image variants with identical adapter coverage. No runtime package installer. |

@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
 
-These commands and tags describe the planned production interface. No artifacts have been published. The [virtual camera trial](protect.md) runs the current CPU image in one container. The [offline quick start](../README.md#run-in-one-container) uses the same image without network access.
+These commands and tags describe the planned production interface. No artifacts have been published. The [virtual camera trial](protect.md) uses the current CPU image. Both [local image targets](media.md) run in one container. The [offline quick start](../README.md#run-in-one-container) uses the same image without network access.
 
 ## One container for every platform combination
 
@@ -45,7 +45,7 @@ The [current configuration](configuration.md) supports YAML, offline validation,
 ```yaml
 apiVersion: rosettacam/v1
 media:
-  encoder: software
+  acceleration: {backend: software}
 sources:
   garden-hub:
     type: eufy
@@ -76,11 +76,11 @@ Manual unicast adoption is the portable default. For recorders requiring unique 
 
 ## Intel acceleration
 
-Start with software decode and Intel H.264 encoding through [VA-API](https://github.com/intel/media-driver). Test decode acceleration separately after establishing the cost of raw frame transfers. Retain exactly the same output profile and timing contract.
+The [Intel preview](media.md#intel-preview) implements hardware decode, scaling and H.264 encoding with [VA-API](https://github.com/intel/media-driver). Qualify on physical hardware before claiming support. Confirm stable timing and measure GPU use during real video and preview requests.
 
 On [Docker](https://docs.docker.com/engine/containers/run/) pass only the selected render node, for example `--device /dev/dri/renderD128 --group-add <render-gid>`, to the Intel container. On Kubernetes request the resource advertised by the [Intel GPU plugin](https://github.com/intel/intel-device-plugins-for-kubernetes/blob/main/cmd/gpu_plugin/README.md), such as `gpu.intel.com/i915` or `gpu.intel.com/xe`. Never mount the entire host device tree.
 
-Run a real short encode and decode its output in `doctor`. In strict `vaapi` mode fail clearly on missing permissions, driver or codec. In explicit `auto` mode warn and export the selected backend if falling back. Compare idle and live CPU, GPU utilization, memory, latency and stream continuity at 1, 4 and 8 simulated cameras. Document the host generation, kernel, driver and sustainable load.
+Use strict `intel` mode and verify that each input decodes on hardware. Test fallback separately. Compare idle and live CPU, GPU utilization, memory, latency and stream continuity at 1, 4, 8 and 16 simulated cameras. Document the host generation, kernel, driver and sustainable load.
 
 ## Publishing and licensing
 
@@ -88,7 +88,7 @@ Use a public GitHub repository, GitHub Actions and GHCR. Choose the final owner 
 
 **Dependencies.** Commit Go checksums and one independent lockfile per adapter. Run `go mod verify`, immutable Go builds and `npm ci` in the Eufy directory. Use multi-stage image builds with isolated build contexts, pinned base digests and reviewed install scripts. Copy only production dependencies. Assemble every approved worker into each final variant. Check the SBOM against the catalog and scan even inactive dependencies. Prove the Go module has no vendor SDK imports. Test that disabled workers never start, load an SDK, read credentials or initiate network activity. Automate scoped update PRs with Renovate and rerun contract tests on every SDK update.
 
-**Distribution review.** Preserve Apache-2.0 notices for the [Eufy SDK](https://github.com/mega-yfue/eufy-sdk) and license information for every shipped component. A [GPL-enabled FFmpeg](https://ffmpeg.org/legal.html) with libx264 carries distribution obligations even when invoked as a subprocess. Record exact build flags, publish corresponding source and build scripts alongside applicable binaries, exclude nonredistributable builds and review Intel driver packages and codec considerations before publishing. The MIT designation applies to Rosetta Cam's original source.
+**Distribution review.** Preserve Apache-2.0 notices for the [Eufy SDK](https://github.com/mega-yfue/eufy-sdk) and license information for every shipped component. The native worker links to [FFmpeg libraries](https://ffmpeg.org/legal.html) built with libx264. Include the linked worker and libraries in the distribution review. Record exact build flags, publish corresponding source and build scripts alongside applicable binaries, exclude nonredistributable builds and review Intel driver packages and codec considerations before publishing. The MIT designation applies to Rosetta Cam's original source.
 
 | Trigger | Workflow and gates | Output |
 | --- | --- | --- |

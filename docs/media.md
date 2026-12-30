@@ -1,0 +1,93 @@
+# Native video pipeline
+
+Rosetta Cam presents one video-only H.264 Baseline track per ONVIF device. Each track has its own RTSP clock and serves all readers. The [simulator](../examples/encoded.yaml) can feed JPEG, H.264 or H.265 into the same pipeline as an embedded camera adapter. The current [Eufy adapter](eufy.md) delivers events only. NVR live-view wake remains [unsupported](support-matrix.md).
+
+## Try two cameras in one container
+
+The [nine-second example](../examples/encoded.yaml) starts two loopback devices. Yard sends H.264 with a bright gray patch and Gate sends H.265 with a darker patch. Motion opens each source once. Both outputs return to the cached sleeping image. No network access, camera account or permanent passwords are needed.
+
+```sh
+docker build -t rosetta-cam:cpu .
+RC_DIR=$(mktemp -d)
+cp examples/encoded.yaml "$RC_DIR/"
+(umask 077 && openssl rand -hex 16 > "$RC_DIR/yard.password" && openssl rand -hex 16 > "$RC_DIR/gate.password")
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user "$(id -u):$(id -g)" -v "$RC_DIR:/config:ro" \
+  rosetta-cam:cpu run -config /config/encoded.yaml
+```
+
+Look for one wake per camera in the final counts. The log reports source state. To check decoded pictures, run the [loopback tests](../virtualcam/encoded_test.go) with `make test`. For a long-running LAN trial use [the Protect guide](protect.md) and set `codec: h265` or `codec: h264` on the simulated camera. Keep the ONVIF and RTSP ports distinct for each device.
+
+## Intel preview
+
+The Intel target is for Linux amd64 with the iHD driver and a VA-API render node. **Physical Intel execution is unverified.** The image includes the software backend. Both images default to software. Select the backend in [YAML](configuration.md#media-settings). For a strict test replace the example's `media` section with the following.
+
+```yaml
+media:
+  acceleration:
+    backend: intel
+    device: /dev/dri/renderD128
+    fallback: disabled
+  limits:
+    maxConcurrentTranscodes: 2
+```
+
+On Linux, reuse the directory from the CPU example after editing its YAML. Use your render node's path and group.
+
+```sh
+docker build --platform linux/amd64 --target intel -t rosetta-cam:intel .
+NODE=/dev/dri/renderD128
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --device "$NODE" --group-add "$(stat -c %g "$NODE")" \
+  --user "$(id -u):$(id -g)" -v "$RC_DIR:/config:ro" \
+  rosetta-cam:intel run -config /config/encoded.yaml
+```
+
+On Kubernetes use the same image, configuration and single application container. Request the Intel GPU resource advertised by the cluster's device plugin and grant the workload access to its assigned render node. Match the configured path to the device visible inside the Pod. See [deployment notes](delivery.md#intel-acceleration).
+
+A successful startup tests slate encoding. It cannot establish whether a particular camera format decodes on the device. Verify both input codecs, live snapshots, resolution changes and stable playback on the target hardware. The strict test commands below require an actual device. Missing drivers or unsupported profiles must fail those checks.
+
+## Source contract
+
+- Emit immutable [frames](../adapter.go) in decode order at the source's pace. Supply a 480×270 JPEG, or a video packet with an optional JPEG preview. Include one complete Annex B picture per packet, up to 8 MiB and 256 NAL units. Length-prefixed AVCC and fragmented transport packets need reassembly in the adapter.
+- Include SPS and PPS on H.264 IDR pictures. HEVC random access pictures require VPS, SPS and PPS. The core checks framing, derives keyframe status and assigns sequence numbers. A gap requires a fresh random access point. Motion edges may repeat a sequence number.
+- Source PTS and DTS are optional metadata. The proxy clocks output independently at the configured rate. A recorder can observe a live source before the first output picture decodes. The legacy JPEG capture recorder and core snapshots use the supplied JPEG or a generic live card for compressed sources. Authenticated ONVIF snapshots can request a decoded preview.
+- Vendor processes opt into [media transport](../internal/worker/wire/worker.proto) separately. File descriptor 3 carries account events. File descriptor 4 carries session-scoped attach, wake, stop and end messages and raw compressed payloads with bounded protobuf headers. An event-only worker receives no media socket.
+
+## What runs while the camera sleeps
+
+At startup the [cache](../internal/media/cache.go) prepares one closed, one-second group of H.264 pictures for each of three states, sleeping, waking and unavailable. Devices share immutable compressed bytes for matching output settings, backend and device. Each owns its playback position and RTP timestamps. The last release frees the cache. A warm sleeping camera keeps no media process, decoder or GPU surface. Go still clocks and packetizes the stream.
+
+The [pipeline](../internal/media/pipeline.go) starts one [native worker](../native/media/worker.c) per active output. Its private pipes carry encoded data, clock ticks and optional snapshot requests. Camera credentials and raw pixel buffers stay out of these pipes. The worker decodes every needed reference picture, scales only the latest picture for a tick and encodes H.264 with no B-frames. Each transition starts on an IDR with parameter sets. RTSP keeps the track and its 90 kHz timeline across transitions. An encoder change also refreshes the parameters for new readers.
+
+| Backend | Decode and scaling | H.264 output |
+| --- | --- | --- |
+| Software | libavcodec and libswscale, aspect-preserving fit with black bars | libx264 |
+| Intel | VA-API H.264 or HEVC decode, `scale_vaapi`, optional `pad_vaapi` on GPU surfaces | `h264_vaapi` |
+
+The Intel path requires hardware frames from compressed video decode through encode. Automatic software filter conversion is disabled. JPEG simulator images and synthetic cards are decoded in software and uploaded. For live compressed sources, authenticated preview requests share one readback per second. The Intel path scales to 480×270 before download. A failed readback falls back to the source preview. Compressed packets still cross process and recorder boundaries.
+
+Each pending input queue in the pipeline holds up to 64 packets or 16 MiB. Overflow and sequence gaps discard the broken prediction chain. An optional live transcode limit applies across devices in one configuration. When full, the device sends the unavailable card while waiting for capacity and a usable keyframe. This limit does not cap upstream camera pulls or preparation of distinct cache profiles.
+
+A worker has three seconds to produce its first picture and two seconds to produce the next. A short delay can skip an output tick to preserve reference order. A failed live worker yields the unavailable card and can restart after one second at a fresh keyframe. With software fallback enabled, an Intel failure switches the pipeline to software for the rest of that run. Before the first successful picture, the worker can replay a bounded intact input sequence to avoid losing the initial keyframe. The RTSP session remains open.
+
+## Development and verification
+
+Install Go 1.26+, a C11 compiler, Make, pkg-config, Python 3 and FFmpeg with libx264 and libx265. The native build uses the libavcodec, libavutil, libavfilter and libswscale development headers. Local development was tested with FFmpeg 8. Build and expose the helper for local ONVIF runs.
+
+```sh
+make media
+export PATH="$PWD/native/media:$PATH"
+make test
+make soak
+make load
+```
+
+`make test` builds the helper, checks the binary protocol, vets Go and runs the race suite. The [Eufy integration test](eufy.md) also needs its Node dependencies. `make soak` exercises two decoders through 100 cycles. `make load` measures 1, 4, 8 and 16 sleeping or live pipelines at 720p and 10 fps with synthetic HEVC input. It excludes RTSP clients and the vendor transport. Treat the short measurement windows as regression checks. They do not establish production capacity.
+
+```sh
+ROSETTA_INTEL_TEST=/dev/dri/renderD128 make test
+ROSETTA_INTEL_TEST=/dev/dri/renderD128 make load
+```
+
+The device variable adds strict physical-device cases to the native and encoded RTSP tests and selects Intel for load measurement. Ordinary software tests and missing-device tests still run.

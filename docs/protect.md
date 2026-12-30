@@ -37,7 +37,7 @@ docker run --rm --name rosetta-cam --read-only \
 
 Generate the password once. The command refuses to overwrite it. The image defaults to UID 10001. The user override lets the process read the owner-only bind mount. Keep the files separate from your source checkout and container image. On restart, reuse the same configuration and credentials.
 
-For a local Go build, install Go 1.26 or later and FFmpeg with libx264, then use `ROSETTA_CAM_CONFIG="$RC_DIR/protect.yaml" go run ./cmd/rosetta run`. For a host process, replace `listenHost: 0.0.0.0` with the specific LAN IP to restrict the listeners. For an entirely local test, use `127.0.0.1` for both the advertised and published address.
+For a local Go build, follow the [native build instructions](media.md#development-and-verification), including the PATH setting, then use `ROSETTA_CAM_CONFIG="$RC_DIR/protect.yaml" go run ./cmd/rosetta run`. For a host process, replace `listenHost: 0.0.0.0` with the specific LAN IP to restrict the listeners. For an entirely local test, use `127.0.0.1` for both the advertised and published address.
 
 ## Check connectivity
 
@@ -47,7 +47,7 @@ From a machine with access to the camera, request the current JPEG. curl prompts
 curl --fail --digest --user rosetta "http://$RC_IP:8080/snapshot.jpg" -o yard.jpg
 ```
 
-Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The profile is video-only H.264 Baseline at 1280×720 and 10 fps by default. Snapshots use the original 480×270 JPEG. The server returns URLs without credentials.
+Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The profile is video-only H.264 Baseline at 1280×720 and 10 fps by default. Snapshots are 480×270 JPEGs. Compressed live sources generate previews on demand. The server returns URLs without credentials.
 
 ## Adopt the virtual camera
 

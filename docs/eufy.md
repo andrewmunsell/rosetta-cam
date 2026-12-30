@@ -54,12 +54,12 @@ The worker accepts visual detections recognized by the pinned SDK, including mot
 
 ## Development and tests
 
-Use Node.js 24.5+ with built-in TypeScript support, Go 1.26+ and FFmpeg with libx264. The Docker build installs the [unofficial Eufy SDK](https://github.com/mega-yfue/eufy-sdk) from the adapter's own lockfile. SDK 0.8.0's high-level device inventory can contact battery cameras. This adapter uses lower-level cloud HTTP and push APIs. Only interactive pairing queries the cloud inventory.
+Use Node.js 24.5+ with built-in TypeScript support, Go 1.26+ and the [native media build prerequisites](media.md#development-and-verification). The Docker build installs the [unofficial Eufy SDK](https://github.com/mega-yfue/eufy-sdk) from the adapter's own lockfile. SDK 0.8.0's high-level device inventory can contact battery cameras. This adapter uses lower-level cloud HTTP and push APIs. Only interactive pairing queries the cloud inventory.
 
 ```sh
 (cd adapters/camera/eufy && npm ci --ignore-scripts && npm run check && npm test)
-ROSETTA_EUFY_TEST=1 go test -count=1 -race ./...
-go vet ./...
+ROSETTA_EUFY_TEST=1 make test
+export PATH="$PWD/native/media:$PATH"
 ```
 
 The [integration test](../adapters/camera/eufy/integration_test.go) replaces the network transport with a fixture. It restores encrypted state, decodes a camera detection using the real SDK and verifies an authenticated ONVIF PullPoint sequence of false, true, false with the same sleeping image. The environment variable makes missing prerequisites a test failure. For native pairing point `ROSETTA_CAM_CONFIG` at a YAML file with local paths and run `go run ./cmd/rosetta pair eufy home`, then `go run ./cmd/rosetta run`.

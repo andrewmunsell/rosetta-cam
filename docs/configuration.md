@@ -1,6 +1,6 @@
 # YAML configuration
 
-Set `ROSETTA_CAM_CONFIG` to a YAML file path. Rosetta Cam reads it once at startup. Restart to apply changes. A relative path starts at the process working directory.
+Set `ROSETTA_CAM_CONFIG` to a YAML file path. For `run`, `simulate` and `validate`, an explicit `-config FILE` overrides the environment variable. This option also works when the host reserves `ROSETTA_` variables, as observed under Apple’s Rosetta emulation of Linux amd64. Rosetta Cam reads the file once at startup. Restart to apply changes. A relative path starts at the process working directory.
 
 ```sh
 export ROSETTA_CAM_CONFIG="$PWD/examples/rosetta.yaml"
@@ -46,7 +46,8 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 | --- | --- | --- |
 | `group` | Independent | Cameras in the same named group share one upstream slot. |
 | `selfWakeOnly` | false | When true, the camera requires an `available` event before video can start. Motion still raises an alarm. |
-| `latency` | 0s | Time to the first simulated frame. |
+| `codec` | jpeg | Choose `jpeg`, `h264` or `h265`. Compressed modes generate a ten-frame 720p loop on the first unstalled frame of each session. |
+| `latency` | 0s | Delay before generating the first simulated frame. |
 | `interval` | 100ms | Time between source frames. The proxy has its own output interval. |
 
 A [Eufy camera](eufy.md) requires an `account` from `adapters.eufy.accounts` and a `device` alias unique within that account. Supply a two-letter uppercase `country`, `stateDir` and `encryptionKeyFile` for each account. Paths resolve relative to the YAML file. Assign the aliases during pairing. Passwords, camera serials and tokens stay out of YAML. Eufy cameras cannot be targeted by simulator events or wake requests.
@@ -87,9 +88,32 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 | `video.fps` | 10 | Fixed output rate from 1 to 30 fps. |
 | `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
 
-Validation checks the settings and rejects duplicate identities and overlapping endpoints. Startup reads each secret, binds the ports and starts FFmpeg with libx264. Rotate credentials by replacing the mounted file and restarting. The first video keyframe must be ready on every device before the scheduled events begin. If startup fails, the configured run exits with a recorder error.
+Validation checks the settings and rejects duplicate identities and overlapping endpoints. Startup reads each secret, binds the ports and prepares the cached H.264 status images with `rosetta-media`. Rotate credentials by replacing the mounted file and restarting. The first video keyframe must be ready on every device before the scheduled events begin. If startup fails, the configured run exits with a recorder error.
 
 HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a dedicated password per camera. A snapshot, a profile lookup and an RTSP reader all leave the simulated camera asleep until the scenario triggers it.
+
+## Media settings
+
+The optional top-level `media` map applies to all ONVIF devices. Individual output settings remain under each recorder's `onvif.video`. See the [two-camera example](../examples/encoded.yaml) and [Intel Docker instructions](media.md#intel-preview).
+
+```yaml
+media:
+  acceleration:
+    backend: intel
+    device: /dev/dri/renderD128
+    fallback: disabled
+  limits:
+    maxConcurrentTranscodes: 4
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `acceleration.backend` | `software` | `software` uses libx264. `intel` requires the iHD driver. `auto` tries Intel when the render node is present. |
+| `acceleration.device` | `/dev/dri/renderD128` | Render node inside the container. Only paths of the form `/dev/dri/renderD` followed by one to four digits are accepted. |
+| `acceleration.fallback` | `software` for `auto`, otherwise `disabled` | `software` allows CPU recovery. `disabled` requires the requested backend, including Intel for `auto`. |
+| `limits.maxConcurrentTranscodes` | 0 | Limit simultaneous live output workers to 1–1024. Zero removes the limit. Status images play while waiting for a slot. |
+
+Validation checks syntax without accessing hardware. Startup logs the selected backend. A strict Intel configuration fails startup when it cannot encode a status image. If an individual live input fails, the output can continue on the unavailable card. Enabling software fallback allows recovery on CPU. The camera's own motion policy and upstream session limits apply independently.
 
 ## Global policy
 
@@ -97,7 +121,7 @@ Set these keys in the top-level `policy` map. Omitted or zero durations select t
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `interval` | 100ms | Output clock, 1ms through 1s. State changes also emit updates immediately. |
+| `interval` | 100ms | Policy and JPEG clock, 1ms through 1s. State changes and compressed video arrive independently. The ONVIF clock uses `video.fps`. |
 | `motionHold` | 30s | Video demand after a motion event. |
 | `alarmTimeout` | 10s | Clear an alarm if no matching clear arrives. |
 | `maxLive` | 2m | Hard limit on a wake session, including retries. |

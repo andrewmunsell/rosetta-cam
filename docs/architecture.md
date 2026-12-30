@@ -4,13 +4,13 @@
 
 ## Current virtual cameras
 
-The [working implementation](../README.md) binds one [passive recorder](../virtualcam/device.go) per virtual camera. The core emits validated 480×270 JPEG updates. The recorder caches the latest frame and forwards motion edges separately to its ONVIF PullPoint subscribers. Snapshots use that cache. An FFmpeg process samples the cache on a fixed clock and emits H.264 Baseline with repeated parameter sets and a keyframe every second. The RTSP server distributes the same encoded pictures to all connected readers. State changes do not restart the encoder.
+The [working implementation](../README.md) binds one [passive recorder](../virtualcam/device.go) per virtual camera. The core accepts JPEG, H.264 and H.265 and delivers motion edges independently. The [media pipeline](media.md) loops cached sleeping, waking and unavailable cards and starts a native libav worker for live video. One RTSP server clock continues across all these changes. Readers share the same output. Authenticated snapshots can request a decoded 480×270 preview.
 
 The recorder reads the mounted secret at startup. It opens its ONVIF service and optional discovery responder after the first complete keyframe. The device exposes one fixed profile through a read-only subset of Device, Media, Media2 and Events. The time query and enabled discovery responses are public. SOAP supports WS-Security UsernameToken PasswordDigest and HTTP Digest. JPEG requests use HTTP Digest. RTSP uses Digest with interleaved TCP. HTTP and RTSP do not encrypt the payload. Restrict these services to a trusted network. No network request has permission to wake the source.
 
-A stalled encoder is terminated after ten seconds without output. The recorder retries a failed encoder twice with backoff while preserving the RTP session. Persistent failure stops the configured application. The [configuration guide](configuration.md#onvif-devices) describes the bind addresses, identity, ports and secret format.
+Startup waits for the cached status clips. If a live worker fails, the recorder sends a cached status image and can retry at a fresh keyframe. The [configuration guide](configuration.md#onvif-devices) describes the bind addresses, identity, ports and secret format.
 
-The [Eufy event worker](eufy.md) supports local pairing, encrypted storage and passive push events. The [current protocol](../internal/worker/wire/worker.proto) sends a single initialization message and receives health updates, alarms and heartbeats. The rest of this document describes the production design, including planned media operations and additional controls.
+The [Eufy event worker](eufy.md) supports local pairing, encrypted storage and passive push events. The [worker protocol](../internal/worker/wire/worker.proto) keeps optional binary video on a separate socket. Eufy uses only the event channel. The rest of this document includes planned controls and future vendor integration.
 
 ## Ownership and dependency boundaries
 
@@ -36,11 +36,11 @@ deploy/                         image builds, Compose examples and Helm chart
 docs/                           adapter guide, operations, security and test matrix
 ```
 
-A Go consumer creates a proxy with validated settings, registers camera and recorder adapters, starts it with a cancellation context and requests bounded wakes by local camera ID. It can receive typed events and status without parsing logs. Provide an executable example with a fake source and recorder. Inject the clock and media backend for tests. Real transcoding requires an FFmpeg executable, which the published containers supply.
+A Go consumer creates a proxy with validated settings, registers camera and recorder adapters, starts it with a cancellation context and requests bounded wakes by local camera ID. It can receive typed events and status without parsing logs. Provide an executable example with a fake source and recorder. Inject the clock and media backend for tests. Transcoding requires the native `rosetta-media` helper bundled in both image variants.
 
 ### One container, independent workers
 
-The Go daemon supervises all adapter and FFmpeg processes inside **one container**, regardless of how many platforms are configured. ONVIF/RTSP runs in the daemon. Each configured vendor account, hub or recorder integration gets a supervised child process shared by its assigned cameras. No Docker socket, orchestration API or companion service is needed.
+The Go daemon supervises all adapter and media processes inside **one container**, regardless of how many platforms are configured. ONVIF/RTSP runs in the daemon. Each configured vendor account, hub or recorder integration gets a supervised child process shared by its assigned cameras. No Docker socket, orchestration API or companion service is needed.
 
 - Package reviewed workers in separate read-only directories under `/opt/rosetta/adapters`. A build-time manifest maps allowed type names to fixed entry points, protocol versions and supported capabilities. Configuration cannot provide commands, arguments, executable paths or package URLs.
 - Read manifest metadata without importing SDKs. Start only enabled instances. For example, without Eufy the Eufy worker never runs. Keep vendor dependencies out of the Go module. Bundle only production dependencies and share compatible runtimes across workers.
@@ -119,9 +119,9 @@ Give motion priority over direct viewers within a constrained hub. For competing
 
 ## Media and ONVIF
 
-1. Accept H.264 or H.265 Annex B input. Start a short-lived decoder on the first usable keyframe with parameter sets. Scale and letterbox to fixed-size raw frames. Restart only the decoder on a source codec or geometry change.
-2. A Go frame clock selects a slate or the latest fresh decoded frame. Begin at 1280×720, 10 fps, with an approximately one-second GOP and no B-frames. One long-running encoder per enabled camera receives identical raw frame geometry in every state. Measure idle cost before optimizing. A single-frame cache is sufficient for JPEG snapshots.
-3. Packetize the encoder output once and fan it out with [gortsplib](https://github.com/bluenviron/gortsplib). Keep the same track, codec parameters, SSRC and continuous 90 kHz RTP timeline across normal transitions. Use a monotonic local clock, ignoring camera clock resets. Send parameter sets with keyframes. Start with RTP interleaved over RTSP/TCP. Test cold joins, timestamp wrap and slow readers. A proxy restart may require NVR reconnection.
+1. Accept complete H.264 or H.265 Annex B pictures or individual JPEGs. Start live video at a usable keyframe. Scale and letterbox in the native worker. Rebuild scaling resources on geometry changes.
+2. Use a Go clock for both cached clips and live video. The default output is 1280×720 at 10 fps with a one-second GOP and no B-frames. Release the live worker on sleep. Prepare and share compressed status clips per output configuration and backend.
+3. Packetize the encoder output once and fan it out with [gortsplib](https://github.com/bluenviron/gortsplib). Keep the track, SSRC and 90 kHz RTP timeline across normal transitions. Send parameter sets with keyframes. Update the stream description when parameters change after fallback. A proxy restart may require NVR reconnection.
 4. Implement a narrow [ONVIF service surface](https://www.onvif.org/profiles/specifications/) using Go HTTP/XML, typed messages and fixtures. Support device identity, time, services and capabilities, Media profiles, stream and snapshot URIs, plus Events properties, PullPoint creation, PullMessages, synchronization, renewal and unsubscribe. Test the `tns1:VideoSource/MotionAlarm` topic, true/false edges and initial state. Bound queues and subscriptions. Advertise only working operations. Add Media2 methods as recorder traces require.
 
 Use a stable generated UUID, serial and locally administered hardware identity per camera, persisted in non-secret configuration. Derive advertised service and stream URLs from explicit public addresses, never HTTP Host headers or pod IPs. Keep the recorder path passive. An optional separate viewer path requests a timed lease only on authorized PLAY, never DESCRIBE, and stays out of advertised recorder profiles.
