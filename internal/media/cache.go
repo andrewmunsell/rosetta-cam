@@ -1,8 +1,10 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image/png"
 	"sync"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
@@ -74,16 +76,25 @@ func acquire(ctx context.Context, k profile) (clips, func(), error) {
 	return e.clips, release, nil
 }
 
+var statusLabels = map[rc.State]string{
+	rc.Sleeping: "Camera sleeping", rc.Waking: "Waking camera", rc.Unavailable: "Unavailable",
+}
+
 func prepare(ctx context.Context, k profile) (clips, error) {
 	result := make(clips)
-	for state, label := range map[rc.State]string{
-		rc.Sleeping: "Camera sleeping", rc.Waking: "Waking camera", rc.Unavailable: "Unavailable",
-	} {
+	for state, label := range statusLabels {
+		// Only the startup cache builder sends lossless artwork to libav.
+		// No JPEG preview is on the video path for these states.
+		var art bytes.Buffer
+		encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err := encoder.Encode(&art, picture.RenderSlate(label, k.Width, k.Height)); err != nil {
+			return nil, err
+		}
 		n, err := startNative(ctx, k.Config, k.backend, k.device)
 		if err != nil {
 			return nil, err
 		}
-		err = n.feed(rc.Frame{JPEG: picture.SlateAt(label, k.Width, k.Height)})
+		_, err = n.exchange(feedPNG, art.Bytes())
 		for i := 0; i < k.FPS && err == nil; i++ {
 			var au h264.AnnexB
 			au, err = n.encode()

@@ -12,7 +12,7 @@
 #include <libavutil/opt.h>
 #include "scale.h"
 
-enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT };
+enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG };
 enum { MAX_PACKET = 8 << 20 };
 
 typedef struct {
@@ -51,6 +51,7 @@ static enum AVPixelFormat select_vaapi(AVCodecContext *ctx, const enum AVPixelFo
 
 static int decode(Worker *w, enum AVCodecID id)
 {
+    int hardware = w->device && (id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC);
     if (!w->decoder || w->decoder->codec_id != id) {
         avcodec_free_context(&w->decoder);
         av_frame_unref(w->latest);
@@ -64,7 +65,7 @@ static int decode(Worker *w, enum AVCodecID id)
         ctx->thread_count = 1;
         ctx->max_pixels = 4096 * 2304;
         ctx->err_recognition = AV_EF_EXPLODE;
-        if (w->device && id != AV_CODEC_ID_MJPEG) {
+        if (hardware) {
             ctx->get_format = select_vaapi;
             ctx->hw_device_ctx = av_buffer_ref(w->device);
             if (!ctx->hw_device_ctx)
@@ -82,7 +83,7 @@ static int decode(Worker *w, enum AVCodecID id)
         AVFrame *f = w->incoming;
         if (f->width <= 0 || f->height <= 0 || f->width > 4096 || f->height > 4096 ||
             (f->flags & AV_FRAME_FLAG_CORRUPT) || f->decode_error_flags ||
-            (w->device && id != AV_CODEC_ID_MJPEG && f->format != AV_PIX_FMT_VAAPI))
+            (hardware && f->format != AV_PIX_FMT_VAAPI))
             return AVERROR_INVALIDDATA;
         // Skip VPP on pictures superseded before the next output tick.
         av_frame_unref(w->surface);
@@ -178,8 +179,9 @@ static int encode(Worker *w, int snapshot)
 
 static int run(Worker *w)
 {
-    static const enum AVCodecID codecs[] = {
-        AV_CODEC_ID_NONE, AV_CODEC_ID_MJPEG, AV_CODEC_ID_H264, AV_CODEC_ID_HEVC
+    static const enum AVCodecID codecs[PNG + 1] = {
+        [JPEG] = AV_CODEC_ID_MJPEG, [H264] = AV_CODEC_ID_H264,
+        [HEVC] = AV_CODEC_ID_HEVC, [PNG] = AV_CODEC_ID_PNG
     };
     uint8_t header[5];
     for (;;) {
@@ -189,11 +191,11 @@ static int run(Worker *w)
         if (count != sizeof(header))
             return AVERROR_INVALIDDATA;
         unsigned op = header[0], size = AV_RB32(header + 1);
-        if (op < JPEG || op > SNAPSHOT || size > MAX_PACKET ||
-            ((op <= HEVC) != (size > 0)))
+        if (op < JPEG || op > PNG || size > MAX_PACKET ||
+            ((codecs[op] != AV_CODEC_ID_NONE) != (size > 0)))
             return AVERROR_INVALIDDATA;
         int ret;
-        if (op <= HEVC) {
+        if (size) {
             ret = av_new_packet(w->packet, (int)size);
             if (ret < 0)
                 return ret;

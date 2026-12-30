@@ -113,7 +113,7 @@ func TestRecoveryAndSlotRelease(t *testing.T) {
 		case s.Failures == 1 && s.LiveFrames == 0:
 			p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("demo", 1)}})
 		case s.LiveFrames > 0:
-			if bytes.Equal(p.Snapshot(), sleep) {
+			if bytes.Equal(p.Snapshot(), picture.SlateAt("Camera sleeping", small.Width, small.Height)) {
 				if !limit.acquire() {
 					t.Fatal("live worker retained on sleep")
 				}
@@ -213,5 +213,25 @@ func TestReplayBounds(t *testing.T) {
 	s.step(p, time.Now(), true)
 	if len(s.initial) != 0 || s.canReplay(p) {
 		t.Fatal("replay allowed after loss of a reference")
+	}
+}
+
+func TestStatusSnapshotsFollowOutput(t *testing.T) {
+	for _, cfg := range []Config{small, {Width: 640, Height: 360}, {Width: 1280, Height: 720}} {
+		p := NewPipeline(cfg, Acceleration{}, nil)
+		for _, state := range []rc.State{rc.Sleeping, rc.Waking, rc.Unavailable, rc.Sleeping} {
+			p.Submit(rc.Update{State: state, Frame: rc.Frame{JPEG: []byte("unused")}})
+			if p.cardJPEG != nil {
+				t.Fatal("premature status snapshot")
+			}
+			got := p.Snapshot()
+			if !bytes.Equal(got, picture.SlateAt(statusLabels[state], cfg.Width, cfg.Height)) {
+				t.Fatalf("incorrect %s snapshot at %dx%d", state, cfg.Width, cfg.Height)
+			}
+			p.Submit(rc.Update{State: state, Frame: rc.Frame{JPEG: []byte("unused")}})
+			if &got[0] != &p.Snapshot()[0] {
+				t.Fatal("duplicate render for same state")
+			}
+		}
 	}
 }

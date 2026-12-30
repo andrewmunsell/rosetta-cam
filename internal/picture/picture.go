@@ -45,9 +45,14 @@ func Slate(label string) []byte {
 	return SlateAt(label, width, height)
 }
 
-// SlateAt draws directly into the output pixel grid. Use the shorter fit
-// for the icon and lettering so an unusual aspect ratio never stretches them.
+// SlateAt encodes an explicitly requested status snapshot.
 func SlateAt(label string, w, h int) []byte {
+	return canvas{RenderSlate(label, w, h)}.jpeg()
+}
+
+// RenderSlate draws directly into the output pixel grid. Use the shorter fit
+// for the icon and lettering so an unusual aspect ratio never stretches them.
+func RenderSlate(label string, w, h int) *image.RGBA {
 	const bg = 0x101c2c
 	c := canvas{image.NewRGBA(image.Rect(0, 0, w, h))}
 	c.box(0, 0, w, h, bg)
@@ -97,7 +102,7 @@ func SlateAt(label string, w, h int) []byte {
 		box(5, -47, 17, 3, 0xa1d4ff)
 		box(26, -34, 4, 4, 0xa1d4ff)
 	}
-	return c.jpeg()
+	return c.RGBA
 }
 
 // Paint the stationary landscape only once. Each live frame gets its own copy.

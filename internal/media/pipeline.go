@@ -9,6 +9,7 @@ import (
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	rc "rosettacam"
+	"rosettacam/internal/picture"
 )
 
 // A Limiter is shared by every virtual camera in a configuration. Slot
@@ -60,6 +61,7 @@ type Pipeline struct {
 	pending     []rc.Frame
 	bytes       int
 	stats       Stats
+	cardJPEG    func() []byte
 	preview     []byte
 	previewTime time.Time
 	wantPreview chan struct{}
@@ -76,6 +78,7 @@ func (p *Pipeline) invalidate() {
 	p.epoch++
 	p.pending = nil
 	p.bytes = 0
+	p.cardJPEG = nil
 	p.preview = nil
 	p.previewTime = time.Time{}
 	p.active = nil
@@ -129,6 +132,23 @@ func (p *Pipeline) Submit(u rc.Update) {
 // picture. Coalesce concurrent requests and cap readbacks to one per second.
 func (p *Pipeline) Snapshot() []byte {
 	p.mu.Lock()
+	if label, ok := statusLabels[p.state]; ok {
+		// Render a JPEG only if a client asks. Share the result until the
+		// state changes and keep the potentially large draw outside the lock.
+		if p.cardJPEG == nil {
+			cfg, err := p.cfg.Normalize()
+			if err != nil {
+				p.mu.Unlock()
+				return nil
+			}
+			p.cardJPEG = sync.OnceValue(func() []byte {
+				return picture.SlateAt(label, cfg.Width, cfg.Height)
+			})
+		}
+		render := p.cardJPEG
+		p.mu.Unlock()
+		return render()
+	}
 	if p.active != nil && p.last.Video != nil && time.Since(p.previewTime) > time.Second {
 		if p.wantPreview == nil {
 			p.wantPreview = make(chan struct{})

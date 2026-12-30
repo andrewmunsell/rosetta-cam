@@ -15,7 +15,7 @@ import unittest
 
 WORKER = Path(__file__).with_name("rosetta-media").resolve()
 DEVICE = os.environ.get("ROSETTA_INTEL_TEST")
-JPEG, H264, HEVC, TICK, SNAPSHOT = range(1, 6)
+JPEG, H264, HEVC, TICK, SNAPSHOT, PNG = range(1, 7)
 
 
 def message(op, data=b""):
@@ -37,6 +37,7 @@ def ffmpeg(*args, data=b""):
 def fixture(op, size, color="white", count=1):
     encode = {
         JPEG: ["-f", "mjpeg"],
+        PNG: ["-c:v", "png", "-f", "image2pipe"],
         H264: ["-c:v", "libx264", "-x264-params", "aud=1", "-f", "h264"],
         HEVC: ["-c:v", "libx265", "-x265-params",
                "pools=none:aud=1:frame-threads=1:log-level=error", "-f", "hevc"],
@@ -60,7 +61,7 @@ def grayscale(codec, data):
 class Protocol(unittest.TestCase):
     def test_rejects_bad_input(self):
         for data in [b"\x01", message(0), message(TICK, b"bad"), message(H264),
-                     pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"),
+                     pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"), message(PNG, b"bad"),
                      message(HEVC, b"oops"), message(H264, b"malformed")]:
             result = launch("software", "-", data)
             self.assertNotEqual(result.returncode, 0)
@@ -79,7 +80,7 @@ class Protocol(unittest.TestCase):
         offset = 0
         for request in requests:
             n, = unpack_from(">I", result.stdout, offset)
-            if request[0] < TICK:
+            if request[0] < TICK or request[0] == PNG:
                 self.assertEqual(n, 0)
             offset += 4
             replies.append(result.stdout[offset:offset+n])
@@ -88,9 +89,9 @@ class Protocol(unittest.TestCase):
         return replies
 
     def test_transcode(self):
-        for op in (JPEG, H264, HEVC):
+        for op in (JPEG, PNG, H264, HEVC):
             requests = [message(TICK), message(SNAPSHOT)]
-            for frame in fixture(op, "320x240", count=1 if op == JPEG else 4):
+            for frame in fixture(op, "320x240", count=1 if op in (JPEG, PNG) else 4):
                 requests.append(message(op, frame))
             requests += [message(TICK)] * 7 + [message(SNAPSHOT)]
             requests += [message(op, fixture(op, "640x360", "black")[0])]

@@ -47,7 +47,7 @@ From a machine with access to the camera, request the current JPEG. curl prompts
 curl --fail --digest --user rosetta "http://$RC_IP:8080/snapshot.jpg" -o yard.jpg
 ```
 
-Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The profile is video-only H.264 Baseline at 1280×720 and 10 fps by default. Snapshots are 480×270 JPEGs. Compressed live sources generate previews on demand. The server returns URLs without credentials.
+Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<host-ip>:8554/yard`. The profile is video-only H.264 Baseline at 1280×720 and 10 fps by default. Snapshots of the status cards match the profile resolution. Compressed live sources generate 480×270 JPEG previews on demand. The server returns URLs without credentials.
 
 ## Adopt the virtual camera
 
