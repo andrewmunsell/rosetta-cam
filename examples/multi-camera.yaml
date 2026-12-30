@@ -9,7 +9,7 @@ adapters:
         stateDir: /data/home
         encryptionKeyFile: /run/secrets/eufy.key
 cameras:
-  yard: {type: eufy, account: home, device: back, group: homebase}
+  yard: {type: eufy, group: homebase, eufy: {account: home, device: back}}
   gate: {type: sim, activityIndicator: false}
 recorders:
   log: {type: sim, cameras: [yard, gate]}

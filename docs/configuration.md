@@ -40,29 +40,31 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 ## Adapter settings
 
-`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `activityIndicator` and `dynamicTiming`. Other fields in this table are simulator settings.
+`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `activityIndicator` and `dynamicTiming`. Place adapter-specific settings in the section matching `type`. The same convention applies to recorders. For example, a camera with `type: sim` can set `sim: {latency: 200ms}`. A camera with `type: eufy` uses an `eufy` section, as shown below.
+
+**Existing v1 files** can still use the original flat options. Rosetta translates them before validation. Use one style per entry. Mixing flat and nested adapter fields, or supplying another adapter’s settings, fails validation. A YAML `null` section is treated as omitted. An empty mapping (`{}`) is a supplied section and must match the type. In the Go configuration API, look up pairing through `plan.Pairers[adapter][account]` in place of the former `plan.Eufy[account]`.
 
 | Camera field | Default | Meaning |
 | --- | --- | --- |
 | `group` | Independent | Cameras in the same named group share one upstream slot. |
 | `activityIndicator` | `true` | Show [alternating blocks](#activity-indicator-per-camera) on every status card for this camera. |
 | `dynamicTiming` | `auto` | [Frame rate policy](#dynamic-timing-per-camera) for all ONVIF profiles of this camera. Choose `auto`, `always` or `never`. |
-| `selfWakeOnly` | false | When true, the camera requires an `available` event before video can start. Motion still raises an alarm. |
-| `codec` | jpeg | Choose `jpeg`, `h264` or `h265`. Compressed modes generate a ten-frame 720p loop on the first unstalled frame of each session. |
-| `latency` | 0s | Delay before generating the first simulated frame. |
-| `interval` | 100ms | Time between source frames. The proxy has its own output interval. |
+| `sim.selfWakeOnly` | false | When true, the camera requires an `available` event before video can start. Motion still raises an alarm. |
+| `sim.codec` | jpeg | Choose `jpeg`, `h264` or `h265`. Compressed modes generate a ten-frame 720p loop on the first unstalled frame of each session. |
+| `sim.latency` | 0s | Delay before generating the first simulated frame. |
+| `sim.interval` | 100ms | Time between source frames. The proxy has its own output interval. |
 
-A [Eufy camera](eufy.md) requires an `account` from `adapters.eufy.accounts` and a `device` alias unique within that account. Supply a two-letter uppercase `country`, `stateDir` and `encryptionKeyFile` for each account. Paths resolve relative to the YAML file. For unattended login, set [`credentialsFile`](account-files.md) to a read-only JSON file containing the email and password. Set `deviceId` on each camera to its serial number, or set [`devicesFile`](account-files.md#separate-device-mappings) on the account for a separate alias-to-ID map. The mapping source is independent of login. If you omit all three settings, pair and choose cameras interactively. Keep passwords and tokens out of YAML.
+A [Eufy camera](eufy.md) requires a reference in `eufy.account` from `adapters.eufy.accounts` and a local `eufy.device` alias unique within that account. Supply a two-letter uppercase `country`, `stateDir` and `encryptionKeyFile` for each account. Paths resolve relative to the YAML file. For unattended login, set [`credentialsFile`](account-files.md) to a read-only JSON file containing the email and password. Set `eufy.deviceId` on each camera to its serial number, or set [`devicesFile`](account-files.md#separate-device-mappings) on the account for a separate alias-to-ID map. The mapping source is independent of login. If you omit all three settings, pair and choose cameras interactively. Keep passwords and tokens out of YAML.
 
-Only Eufy cameras accept the optional boolean [`liveVideo`](eufy.md#enable-motion-video). The default, `false`, keeps the camera event-only. Setting it to `true` permits the core to open a stream for motion or authorized library demand. It does not grant wake permission to ONVIF clients. Simulator events cannot target a Eufy source.
+Only Eufy cameras accept the optional boolean [`eufy.liveVideo`](eufy.md#enable-motion-video). The default, `false`, keeps the camera event-only. Setting it to `true` permits the core to open a stream for motion or authorized library demand. It does not grant wake permission to ONVIF clients. Simulator events cannot target a Eufy source.
 
 For T8160 cameras on a T8030, [`followLiveView: true`](eufy.md#follow-eufy-live-view) also follows external live viewers using a parallel stream. It requires `liveVideo: true` and defaults to false.
 
 `recorders` is an optional map. Each entry requires a type and a nonempty `cameras` list of distinct configured camera IDs.
 
-- **sim** keeps the latest frame per camera. Set `history` to retain more updates per camera. The CLI prints state changes. Scheduled viewer events require `allowDemand: true` and only work on mapped cameras. A recorder is passive by default.
-- **onvif** exposes exactly one camera over HTTP and RTSP. The binding is always passive and rejects `allowDemand: true`, `history` and `directory`. See the [continuous example](../examples/protect.yaml).
-- **capture** saves MJPEG and JSONL for its mapped cameras. Supply a unique `directory`, either absolute or relative to the YAML file. The recorder creates missing directories and refuses to overwrite existing recordings. It has no viewer permissions or in-memory history settings.
+- **sim** keeps the latest frame per camera. Set `sim.history` to retain more updates per camera. The CLI prints state changes. Scheduled viewer events require `allowDemand: true` and only work on mapped cameras. A recorder is passive by default.
+- **onvif** exposes exactly one camera over HTTP and RTSP. The binding is always passive and rejects `allowDemand: true` and any other recorder section. See the [continuous example](../examples/protect.yaml).
+- **capture** saves MJPEG and JSONL for its mapped cameras. Supply a unique `capture.directory`, either absolute or relative to the YAML file. The recorder creates missing directories and refuses to overwrite existing recordings. It has no viewer permissions or in-memory history settings.
 
 To capture the minimal example, add this entry inside `recorders`.
 
@@ -70,7 +72,8 @@ To capture the minimal example, add this entry inside `recorders`.
   archive:
     type: capture
     cameras: [patio]
-    directory: clips
+    capture:
+      directory: clips
 ```
 
 For an additional capture of **all** cameras, use `run -out NEW_DIRECTORY`. This flag uses the working directory for relative paths and reserves the recorder ID `cli-capture`. Both capture modes require a positive `simulation.duration` to bound disk use.
@@ -83,7 +86,7 @@ The [multi-camera example](../examples/multi-camera.yaml) keeps the default on Y
 
 ```yaml
 cameras:
-  yard: {type: eufy, account: home, device: back, group: homebase}
+  yard: {type: eufy, group: homebase, eufy: {account: home, device: back}}
   gate: {type: sim, activityIndicator: false}
 ```
 
@@ -95,10 +98,11 @@ Set `dynamicTiming` directly under a camera ID. It applies to all of that camera
 cameras:
   yard:
     type: eufy
-    account: home
-    device: yard
-    liveVideo: true
     dynamicTiming: always
+    eufy:
+      account: home
+      device: yard
+      liveVideo: true
   garage:
     type: sim
     dynamicTiming: auto

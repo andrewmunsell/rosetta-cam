@@ -20,10 +20,11 @@ adapters:
 cameras:
   yard:
     type: eufy
-    account: home
-    device: yard
-    deviceId: "REPLACE_WITH_CAMERA_SERIAL"
-    liveVideo: true
+    eufy:
+      account: home
+      device: yard
+      deviceId: "REPLACE_WITH_CAMERA_SERIAL"
+      liveVideo: true
 ```
 
 Keep the YAML in version control if you are comfortable storing camera IDs there. Otherwise use a [separate mapping file](#separate-device-mappings). Keep the following three files outside your checkout and restrict access to the service user. All paths can also be relative to the YAML file.
@@ -43,13 +44,13 @@ For Eufy, the entire contents of `home.credentials.json` are the email and passw
 }
 ```
 
-The camera's `device` is a local alias. Its `deviceId` is the exact **camera serial number** from the Eufy app. Use a quoted string to preserve leading zeros. A HomeBase serial, display name or position in a device list cannot select a camera. To add another camera to the account, add the camera with its own alias and ID to the YAML. Leave the login file alone.
+The camera's `eufy.device` is a local alias. Its `eufy.deviceId` is the exact **camera serial number** from the Eufy app. Use a quoted string to preserve leading zeros. A HomeBase serial, display name or position in a device list cannot select a camera. To add another camera to the account, add the camera with its own alias and ID to the YAML. Leave the login file alone.
 
 Each account can use its own login method and mapping source. Omit `credentialsFile` for [interactive pairing](eufy.md#pair-in-docker) or saved-session-only operation. With no configured IDs, interactive pairing stores the selections in the encrypted session.
 
 ## Separate device mappings
 
-To keep camera IDs in a separate ConfigMap, Secret or local file, omit `deviceId` from **all** cameras on this account. Add this field alongside `credentialsFile` under `adapters.eufy.accounts.home`.
+To keep camera IDs in a separate ConfigMap, Secret or local file, omit `eufy.deviceId` from **all** cameras on this account. Add this field alongside `credentialsFile` under `adapters.eufy.accounts.home`.
 
 ```yaml
 devicesFile: /run/mappings/home.json
@@ -74,7 +75,7 @@ The entire mapping file is a JSON object keyed by the local `device` aliases. In
       - {key: home.json, path: home.json}
 ```
 
-**Migrating from the combined preview file.** Move the fields inside `credentials` to the root of the login JSON. Move the old `devices` entries to the corresponding cameras' `deviceId` fields or save the `devices` object by itself as `devicesFile`. The combined format is rejected so there is only one source of mappings.
+**Migrating from the combined preview file.** Move the fields inside `credentials` to the root of the login JSON. Move the old `devices` entries to the corresponding cameras' `eufy.deviceId` fields or save the `devices` object by itself as `devicesFile`. The combined format is rejected so there is only one source of mappings.
 
 ## Docker CLI
 

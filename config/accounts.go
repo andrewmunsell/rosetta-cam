@@ -6,6 +6,14 @@ import (
 	"strings"
 )
 
+// DeviceRef is shared by account-backed camera sections. Device is a
+// local alias. DeviceID optionally binds that alias to a vendor identifier.
+type DeviceRef struct {
+	Account  string  `yaml:"account"`
+	Device   string  `yaml:"device"`
+	DeviceID *string `yaml:"deviceId"`
+}
+
 // Embed these fields in each account-based adapter's YAML. The host resolves
 // paths only. The adapter owns the secret format, authentication and storage.
 type AccountFiles struct {
@@ -77,14 +85,11 @@ func (f AccountFiles) paths() []string {
 
 // An account can take its alias map from camera configuration or a mounted
 // document. Never merge partial mappings or guess a device from list order.
-func validateMapping(credentialsFile, devicesFile string, ids map[string]string, aliases []string) error {
+func validateMapping(devicesFile string, ids map[string]string, aliases []string) error {
 	if devicesFile != "" && len(ids) > 0 {
 		return fmt.Errorf("choose either devicesFile or per-camera deviceId")
 	}
 	if len(ids) == 0 {
-		if len(aliases) > 0 && credentialsFile != "" && devicesFile == "" {
-			return fmt.Errorf("credentialsFile requires deviceId on every camera or a devicesFile")
-		}
 		return nil
 	}
 	seen := make(map[string]bool)

@@ -10,13 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"go.yaml.in/yaml/v4"
 
 	rc "rosettacam"
 	"rosettacam/testkit/capture"
-	"rosettacam/testkit/encoded"
 	"rosettacam/testkit/sim"
 	"rosettacam/virtualcam"
 )
@@ -46,45 +44,39 @@ type document struct {
 	Adapters   adapters            `yaml:"adapters"`
 	APIVersion string              `yaml:"apiVersion"`
 	Policy     rc.Policy           `yaml:"policy"`
-	Cameras    map[string]camera   `yaml:"cameras"`
-	Recorders  map[string]recorder `yaml:"recorders"`
+	Cameras    map[string]camera   `yaml:"-"`
+	Recorders  map[string]recorder `yaml:"-"`
 	Simulation Simulation          `yaml:"simulation"`
+}
+
+type adapters struct {
+	Eufy eufySettings `yaml:"eufy"`
 }
 
 type camera struct {
 	ActivityIndicator *bool                    `yaml:"activityIndicator"`
 	DynamicTiming     virtualcam.DynamicTiming `yaml:"dynamicTiming"`
-	Codec             rc.Codec                 `yaml:"codec"`
-	Account           string                   `yaml:"account"`
-	Device            string                   `yaml:"device"`
-	DeviceID          *string                  `yaml:"deviceId"`
-	LiveVideo         *bool                    `yaml:"liveVideo"`
-	FollowLiveView    *bool                    `yaml:"followLiveView"`
 	Type              string                   `yaml:"type"`
 	Group             string                   `yaml:"group"`
-	SelfWakeOnly      bool                     `yaml:"selfWakeOnly"`
-	Latency           time.Duration            `yaml:"latency"`
-	Interval          time.Duration            `yaml:"interval"`
+	Sim               *simCamera               `yaml:"sim"`
+	Eufy              *eufyCamera              `yaml:"eufy"`
 }
 
 type recorder struct {
 	Type        string             `yaml:"type"`
 	Cameras     []string           `yaml:"cameras"`
 	AllowDemand bool               `yaml:"allowDemand"`
-	History     int                `yaml:"history"`
-	Directory   string             `yaml:"directory"`
+	Sim         *simRecorder       `yaml:"sim"`
+	Capture     *captureRecorder   `yaml:"capture"`
 	ONVIF       *virtualcam.Config `yaml:"onvif"`
 }
 
-// Encoded simulators offer three independent inputs. Different center
-// patches make a routing error visible even after downscaling.
-var simQualities = map[string]struct {
-	video  virtualcam.Video
-	marker uint8
-}{
-	"high":   {virtualcam.Video{Width: 1280, Height: 720, FPS: 10, BitrateKbps: 1500}, 220},
-	"medium": {virtualcam.Video{Width: 640, Height: 360, FPS: 10, BitrateKbps: 650}, 152},
-	"low":    {virtualcam.Video{Width: 320, Height: 180, FPS: 10, BitrateKbps: 250}, 80},
+type simRecorder struct {
+	History int `yaml:"history"`
+}
+
+type captureRecorder struct {
+	Directory string `yaml:"directory"`
 }
 
 // Load checks one YAML document, including all references and policy values.
@@ -139,7 +131,7 @@ func decodeDocument(data []byte, doc *document) error {
 			return err
 		}
 	}
-	return tree.Load(doc, yaml.WithKnownFields(), yaml.WithUniqueKeys())
+	return decodeV1(&tree, doc)
 }
 
 func normalizeFPS(n *yaml.Node, path ...string) error {
@@ -190,75 +182,64 @@ func (d document) build(base string) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	for id, c := range d.Cameras {
+		if c.Eufy != nil && c.Type != "eufy" || c.Sim != nil && c.Type != "sim" {
+			return nil, fmt.Errorf("cameras.%s: adapter section must match type", id)
+		}
+		if err := c.DynamicTiming.Validate(); err != nil {
+			return nil, fmt.Errorf("cameras.%s: %w", id, err)
+		}
+	}
 	paths := &accountPaths{base: base}
 	plan := &Plan{Config: cfg, Simulation: d.Simulation, Pairers: make(map[string]map[string]Pairer)}
 	if err := d.bindEufy(paths, plan); err != nil {
 		return nil, err
 	}
+	// A source may provide defaults per input quality. Recorders do not
+	// need to know which adapter provided them.
+	defaults := make(map[string]map[string]virtualcam.Video)
 	for id, c := range d.Cameras {
-		if err := c.DynamicTiming.Validate(); err != nil {
-			return nil, fmt.Errorf("cameras.%s: %w", id, err)
-		}
 		if _, bound := cfg.Cameras[id]; bound {
 			continue
 		}
 		if c.Type != "sim" {
 			return nil, fmt.Errorf("cameras.%s.type: unsupported adapter %q", id, c.Type)
 		}
-		if c.Latency < 0 || c.Interval < 0 {
-			return nil, fmt.Errorf("cameras.%s: latency and interval must be nonnegative", id)
+		source, qualities, err := c.Sim.bind(id)
+		if err != nil {
+			return nil, err
 		}
-		opts := sim.CameraConfig{SelfWakeOnly: c.SelfWakeOnly, Latency: c.Latency, Interval: c.Interval}
-		switch c.Codec {
-		case "", "jpeg":
-		case rc.CodecH264, rc.CodecH265:
-			opts.QualityClips = make(map[string]func(context.Context) ([]rc.VideoPacket, error))
-			for name, tier := range simQualities {
-				opts.QualityClips[name] = func(ctx context.Context) ([]rc.VideoPacket, error) {
-					v := tier.video
-					return encoded.Generate(ctx, c.Codec, v.Width, v.Height, v.FPS, tier.marker)
-				}
-			}
-			opts.Clip = func(ctx context.Context) ([]rc.VideoPacket, error) {
-				marker := uint8(224)
-				if c.Codec == rc.CodecH265 {
-					marker = 136
-				}
-				return encoded.Generate(ctx, c.Codec, 1280, 720, 10, marker)
-			}
-		default:
-			return nil, fmt.Errorf("cameras.%s.codec: expected jpeg, h264 or h265", id)
-		}
-		cfg.Cameras[id] = rc.Camera{Group: c.Group, Adapter: sim.NewCamera(id, opts)}
+		cfg.Cameras[id] = rc.Camera{Group: c.Group, Adapter: source}
+		defaults[id] = qualities
 	}
 	dirs := make(map[string]string)
 	devices := make(map[string]*virtualcam.Device)
 	for id, r := range d.Recorders {
 		binding := rc.Recorder{Cameras: r.Cameras, AllowDemand: r.AllowDemand}
-		if r.Type != "onvif" && r.ONVIF != nil {
-			return nil, fmt.Errorf("recorders.%s: onvif settings require type onvif", id)
+		if r.Type != "onvif" && r.ONVIF != nil || r.Type != "capture" && r.Capture != nil || r.Type != "sim" && r.Sim != nil {
+			return nil, fmt.Errorf("recorders.%s: adapter section must match type", id)
 		}
 		switch r.Type {
 		case "onvif":
 			if r.ONVIF == nil || len(r.Cameras) != 1 {
 				return nil, fmt.Errorf("recorders.%s: onvif requires one camera and an onvif section", id)
 			}
-			if r.AllowDemand || r.History != 0 || r.Directory != "" {
-				return nil, fmt.Errorf("recorders.%s: onvif cannot use allowDemand, history or directory", id)
+			if r.AllowDemand {
+				return nil, fmt.Errorf("recorders.%s: onvif cannot use allowDemand", id)
 			}
 			opts := *r.ONVIF
 			opts.Acceleration, opts.Limiter = acceleration, limit
 			c := d.Cameras[r.Cameras[0]]
 			opts.DynamicTiming = c.DynamicTiming
 			opts.DisableActivityIndicator = c.ActivityIndicator != nil && !*c.ActivityIndicator
-			if c.Type == "sim" {
+			if inputs := defaults[r.Cameras[0]]; inputs != nil {
 				for id, stream := range opts.Streams {
-					if tier, ok := simQualities[stream.SourceQuality]; ok {
+					if tier, ok := inputs[stream.SourceQuality]; ok {
 						if stream.Width == 0 && stream.Height == 0 {
-							stream.Width, stream.Height = tier.video.Width, tier.video.Height
+							stream.Width, stream.Height = tier.Width, tier.Height
 						}
 						if stream.BitrateKbps == 0 {
-							stream.BitrateKbps = tier.video.BitrateKbps
+							stream.BitrateKbps = tier.BitrateKbps
 						}
 						opts.Streams[id] = stream
 					}
@@ -280,29 +261,30 @@ func (d document) build(base string) (*Plan, error) {
 			binding.Adapter = device
 			binding.Qualities = device.Qualities()
 		case "sim":
-			if r.Directory != "" {
-				return nil, fmt.Errorf("recorders.%s: directory is only valid for capture", id)
+			history := 0
+			if r.Sim != nil {
+				history = r.Sim.History
 			}
-			if r.History < 0 {
-				return nil, fmt.Errorf("recorders.%s.history must be nonnegative", id)
+			if history < 0 {
+				return nil, fmt.Errorf("recorders.%s.sim.history must be nonnegative", id)
 			}
-			binding.Adapter = sim.NewRecorder(r.History)
+			binding.Adapter = sim.NewRecorder(history)
 		case "capture":
-			if r.AllowDemand || r.History != 0 {
-				return nil, fmt.Errorf("recorders.%s: capture cannot request video or retain in-memory history", id)
+			if r.AllowDemand {
+				return nil, fmt.Errorf("recorders.%s: capture cannot request video", id)
 			}
-			if strings.TrimSpace(r.Directory) == "" {
-				return nil, fmt.Errorf("recorders.%s.directory is required", id)
+			if r.Capture == nil || strings.TrimSpace(r.Capture.Directory) == "" {
+				return nil, fmt.Errorf("recorders.%s.capture.directory is required", id)
 			}
 			if d.Simulation.Duration <= 0 {
 				return nil, fmt.Errorf("recorders.%s: capture requires a positive simulation.duration", id)
 			}
-			dir := filepath.Clean(r.Directory)
+			dir := filepath.Clean(r.Capture.Directory)
 			if !filepath.IsAbs(dir) {
 				dir = filepath.Join(base, dir)
 			}
 			if prev, ok := dirs[dir]; ok {
-				return nil, fmt.Errorf("recorders.%s.directory is also used by %q", id, prev)
+				return nil, fmt.Errorf("recorders.%s.capture.directory is also used by %q", id, prev)
 			}
 			dirs[dir] = id
 			binding.Adapter = CaptureDir(dir)

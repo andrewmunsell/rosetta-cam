@@ -7,8 +7,8 @@ policy:
   motionHold: 5s
   alarmTimeout: 4s
 cameras:
-  yard: {type: sim, codec: h264, latency: 200ms}
-  gate: {type: sim, codec: h265, latency: 200ms}
+  yard: {type: sim, sim: {codec: h264, latency: 200ms}}
+  gate: {type: sim, sim: {codec: h265, latency: 200ms}}
 recorders:
   yard-device:
     type: onvif

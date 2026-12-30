@@ -14,10 +14,11 @@ For an existing installation, keep the account name, aliases, encryption key, st
 cameras:
   yard:
     type: eufy
-    account: home
-    device: yard
     group: homebase
-    liveVideo: true
+    eufy:
+      account: home
+      device: yard
+      liveVideo: true
 ```
 
 A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** during startup and switches to the [live H.264 output](media.md) once the source can be decoded. It stops the SDK consumer and disconnects its station session at release. The sleeping image resumes on the existing connection.
@@ -38,17 +39,18 @@ The tested T8160 reports live quality choices including Auto, 4K, Low, Medium an
 
 ## Follow Eufy live view
 
-For an eufyCam 3 (T8160) on a HomeBase 3 (T8030), enable both options in the camera entry. `followLiveView` defaults to false.
+For an eufyCam 3 (T8160) on a HomeBase 3 (T8030), enable both options in the camera’s `eufy` section. `followLiveView` defaults to false.
 
 ```yaml
 cameras:
   yard:
     type: eufy
-    account: home
-    device: yard
     group: homebase
-    liveVideo: true
-    followLiveView: true
+    eufy:
+      account: home
+      device: yard
+      liveVideo: true
+      followLiveView: true
 ```
 
 Rosetta Cam keeps one control connection per selected HomeBase. It checks the station and channel on [HomeBase viewer-count messages](https://github.com/abz2much/anker-eufy-security/blob/main/docs/protocol/media.md). The count identifies an external stream, not a person or app. **Any external viewer can cause live pictures to reach the NVR**, where they may be recorded. The worker never forwards app credentials or takes control of another viewer's session.

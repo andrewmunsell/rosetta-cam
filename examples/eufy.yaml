@@ -10,11 +10,12 @@ adapters:
 cameras:
   yard:
     type: eufy
-    account: home
-    device: yard
     group: homebase
-    liveVideo: false # Set true to wake this camera on motion.
-    followLiveView: false # T8160 on T8030 only. Requires liveVideo.
+    eufy:
+      account: home
+      device: yard
+      liveVideo: false # Set true to wake this camera on motion.
+      followLiveView: false # T8160 on T8030 only. Requires liveVideo.
 recorders:
   monitor: {type: sim, cameras: [yard]}
   yard-device:

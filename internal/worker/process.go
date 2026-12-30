@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -17,6 +18,17 @@ import (
 )
 
 const maxFrame = 64 << 10
+
+// ValidateInit rejects oversized account metadata during configuration,
+// before the supervisor would repeatedly start an unusable worker.
+func ValidateInit(init *wire.Init) error {
+	msg := proto.CloneOf(init)
+	msg.Version = Version
+	if proto.Size(msg) > maxFrame {
+		return errors.New("worker configuration exceeds the 64 KiB control message limit")
+	}
+	return nil
+}
 
 // No filesystem listener or port. Only the selected worker inherits fd 3.
 // Hold ForkLock until both ends are close-on-exec even on platforms without

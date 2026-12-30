@@ -2,7 +2,7 @@ apiVersion: rosettacam/v1
 policy:
   motionHold: 12s
 cameras:
-  yard: {type: sim, codec: h264}
+  yard: {type: sim, sim: {codec: h264}}
 recorders:
   yard-device:
     type: onvif

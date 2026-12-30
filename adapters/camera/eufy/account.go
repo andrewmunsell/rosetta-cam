@@ -89,6 +89,12 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 	return init, caps
 }
 
+// Validate checks the encoded binding without accessing files or the SDK.
+func (a Account) Validate() error {
+	init, _ := a.workerInit()
+	return worker.ValidateInit(init)
+}
+
 func (a Account) Bind() map[string]rc.CameraAdapter {
 	init, caps := a.workerInit()
 	w := worker.NewStreaming("node", []string{script("watch.ts")}, init, caps, a.FollowDevices...)

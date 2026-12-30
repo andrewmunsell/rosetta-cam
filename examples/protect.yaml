@@ -3,7 +3,7 @@ policy:
   motionHold: 12s
   alarmTimeout: 10s
 cameras:
-  yard: {type: sim, latency: 800ms, interval: 100ms}
+  yard: {type: sim, sim: {latency: 800ms, interval: 100ms}}
 recorders:
   yard-device:
     type: onvif

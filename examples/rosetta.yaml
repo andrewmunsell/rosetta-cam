@@ -8,19 +8,20 @@ policy:
 cameras:
   yard:
     type: sim
-    latency: 150ms
+    sim: {latency: 150ms}
     group: home
   gate:
     type: sim
     group: home
-    selfWakeOnly: true
-    latency: 200ms
+    sim:
+      selfWakeOnly: true
+      latency: 200ms
 
 recorders:
   nvr:
     type: sim
     cameras: [yard, gate]
-    history: 10
+    sim: {history: 10}
   viewer:
     type: sim
     cameras: [yard]
