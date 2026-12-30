@@ -95,9 +95,11 @@ var statusLabels = map[rc.State]string{
 func prepare(ctx context.Context, k profile) (clips, error) {
 	result := make(clips)
 	err := withCardEncoder(ctx, k, func(e *cardEncoder) error {
+		art := image.NewRGBA(image.Rect(0, 0, k.Width, k.Height))
 		for _, state := range []rc.State{rc.Sleeping, rc.Waking, rc.Unavailable} {
+			picture.DrawSlate(art, statusLabels[state])
 			card := new(statusCard)
-			if err := e.encode(card, picture.RenderSlate(statusLabels[state], k.Width, k.Height)); err != nil {
+			if err := e.encode(card, art); err != nil {
 				return fmt.Errorf("prepare %s stream: %w", state, err)
 			}
 			result[state] = card
@@ -115,7 +117,14 @@ func prepare(ctx context.Context, k profile) (clips, error) {
 type cardEncoder struct {
 	*native
 	hideIndicator bool
+	pngData       bytes.Buffer
+	scratch       *png.EncoderBuffer
 }
+
+// Each batch encodes serially. Its PNG scratch space can reference the last
+// image, so reuse it only within that batch and release it with the worker.
+func (e *cardEncoder) Get() *png.EncoderBuffer  { return e.scratch }
+func (e *cardEncoder) Put(b *png.EncoderBuffer) { e.scratch = b }
 
 func withCardEncoder(ctx context.Context, k profile, build func(*cardEncoder) error) error {
 	if err := ctx.Err(); err != nil {
@@ -160,14 +169,15 @@ func (e *cardEncoder) encodePhase(art *image.RGBA, snapshot []byte) (statusPhase
 			return statusPhase{}, err
 		}
 	} else {
-		var pngData, snap bytes.Buffer
-		encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-		if err := encoder.Encode(&pngData, art); err != nil {
+		e.pngData.Reset()
+		encoder := png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: e}
+		if err := encoder.Encode(&e.pngData, art); err != nil {
 			return statusPhase{}, err
 		}
-		if _, err := e.exchange(feedPNG, pngData.Bytes()); err != nil {
+		if _, err := e.exchange(feedPNG, e.pngData.Bytes()); err != nil {
 			return statusPhase{}, err
 		}
+		var snap bytes.Buffer
 		if err := jpeg.Encode(&snap, art, &jpeg.Options{Quality: 88}); err != nil {
 			return statusPhase{}, err
 		}

@@ -63,6 +63,10 @@ func TestHeartbeat(t *testing.T) {
 		if !bytes.Equal(left, art.Pix) {
 			t.Fatalf("%v: second phase damaged the card", size)
 		}
+		DrawSlate(art, "Waking camera")
+		if !bytes.Equal(art.Pix, RenderSlate("Waking camera", w, h).Pix) {
+			t.Fatalf("%v: reused canvas retained previous artwork or heartbeat", size)
+		}
 	}
 }
 

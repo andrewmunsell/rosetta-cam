@@ -55,7 +55,15 @@ func SlateAt(label string, w, h int) []byte {
 // RenderSlate draws directly into the output pixel grid. Use the shorter fit
 // for the icon and lettering so an unusual aspect ratio never stretches them.
 func RenderSlate(label string, w, h int) *image.RGBA {
-	return statusBase(nil, w, h).status(label, "")
+	art := image.NewRGBA(image.Rect(0, 0, w, h))
+	DrawSlate(art, label)
+	return art
+}
+
+// DrawSlate replaces the entire zero-origin canvas, including any heartbeat
+// drawn on the previous card in the batch.
+func DrawSlate(art *image.RGBA, label string) {
+	statusBase(art, nil).status(label, "")
 }
 
 // RenderSleeping paints the sleeping graphic over a softened last view.
@@ -67,13 +75,13 @@ func RenderSleeping(background image.Image, w, h int) *image.RGBA {
 // RenderSleepingSince adds the caller's formatted time below the sleeping
 // label. Leave subtitle empty to retain the uncaptioned card.
 func RenderSleepingSince(background image.Image, w, h int, subtitle string) *image.RGBA {
-	return statusBase(background, w, h).status("Camera sleeping", subtitle)
+	return statusBase(image.NewRGBA(image.Rect(0, 0, w, h)), background).status("Camera sleeping", subtitle)
 }
 
 // RenderStatusPair fits and blurs the last view once. Each overlay has its
 // own pixels so the two cards can be encoded independently.
 func RenderStatusPair(background image.Image, w, h int, subtitle string) (sleeping, waking *image.RGBA) {
-	base := statusBase(background, w, h)
+	base := statusBase(image.NewRGBA(image.Rect(0, 0, w, h)), background)
 	wake := canvas{image.NewRGBA(base.Rect)}
 	copy(wake.Pix, base.Pix)
 	return base.status("Camera sleeping", subtitle), wake.status("Waking camera", "")
@@ -98,9 +106,9 @@ func DrawHeartbeat(art *image.RGBA, right bool) {
 	c.box(x+side+gap, y, side, side, rightInk)
 }
 
-func statusBase(background image.Image, w, h int) canvas {
-	c := canvas{image.NewRGBA(image.Rect(0, 0, w, h))}
-	c.box(0, 0, w, h, statusBlue)
+func statusBase(art *image.RGBA, background image.Image) canvas {
+	c := canvas{art}
+	c.box(0, 0, art.Rect.Dx(), art.Rect.Dy(), statusBlue)
 	if background != nil && !background.Bounds().Empty() {
 		c.backdrop(background)
 	}

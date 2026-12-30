@@ -103,7 +103,7 @@ func TestRenderStatusPair(t *testing.T) {
 		}
 		// The sunrise and label must be the only overlay on the waking
 		// scene. Check gaps between the rays as well as the subtitle area.
-		bg := statusBase(src, w, h)
+		bg := statusBase(image.NewRGBA(image.Rect(0, 0, w, h)), src)
 		for y := range h {
 			for x := range w {
 				want := plain.RGBAAt(x, y)
