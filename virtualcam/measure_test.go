@@ -1,6 +1,7 @@
 package virtualcam
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestRateMeterSourceClock(t *testing.T) {
 		pts := time.Duration(i/2*133+i%2) * time.Millisecond
 		u := rateSample(i+1, pts, time.Duration(i/3)*300*time.Millisecond)
 		got := m.observe(u)
-		if i < 6 && got != 0 || i >= 12 && got != 15 {
+		if i < 12 && got != 0 || i >= 12 && got != 15 {
 			t.Fatalf("source frame %d: got %d fps", i, got)
 		}
 		u.Motion = true
@@ -36,17 +37,16 @@ func TestRateMeterSourceClock(t *testing.T) {
 			t.Fatalf("lost learned rate on %s", state)
 		}
 	}
-	// A fresh pull starts on its own clock. One anomalous interval
-	// cannot change the estimate, while sustained evidence can.
+	// A later pull at another rate cannot overwrite the first reading.
 	for i := range 20 {
 		d := time.Duration(i) * 100 * time.Millisecond
-		if i == 1 {
-			d = time.Millisecond
-		}
 		got := m.observe(rateSample(i+32, d, d))
-		if i < 6 && got != 15 || i >= 12 && got != 10 {
+		if got != 15 {
 			t.Fatalf("new session frame %d: got %d fps", i, got)
 		}
+	}
+	if !reflect.DeepEqual(m, rateMeter{fps: 15}) {
+		t.Fatal("locked meter retained measurement state")
 	}
 }
 
@@ -75,19 +75,22 @@ func TestRateMeterArrivalAndLimits(t *testing.T) {
 	}
 }
 
-func TestRateMeterChanges(t *testing.T) {
+func TestRateMeterWaitsForStableInputThenLocks(t *testing.T) {
 	var m rateMeter
 	var stamp time.Duration
-	for i := range 37 {
-		step := 100 * time.Millisecond
-		if i == 13 {
-			step = 200 * time.Millisecond // a single slow frame
-		} else if i > 24 {
-			step = 50 * time.Millisecond // sustained change to 20 fps
+	for i := range 49 {
+		step := time.Millisecond // buffered frames arriving together
+		switch {
+		case i > 30:
+			step = 50 * time.Millisecond // sustained change after lock
+		case i > 18:
+			step = 100 * time.Millisecond // two matching 10 fps runs
+		case i > 12:
+			step = 85 * time.Millisecond // unstable startup
 		}
 		stamp += step
 		got := m.observe(rateSample(i+1, stamp, stamp))
-		if i >= 12 && i < 36 && got != 10 || i == 36 && got != 20 {
+		if i < 30 && got != 0 || i >= 30 && got != 10 {
 			t.Fatalf("frame %d: got %d fps", i, got)
 		}
 	}
@@ -130,11 +133,11 @@ func TestRateMeterJPEG(t *testing.T) {
 		// Ten policy ticks per second, five distinct images per second.
 		u := rc.Update{State: rc.Live, At: time.Unix(1, 0).Add(time.Duration(i) * 100 * time.Millisecond)}
 		u.Frame.JPEG = []byte{byte(i / 2)}
-		if got := m.observe(u); i >= 30 && got != 5 {
+		if got := m.observe(u); i >= 24 && got != 5 {
 			t.Fatalf("JPEG tick %d: got %d fps", i, got)
 		}
-	}
-	if m.observe(rc.Update{State: rc.Sleeping}) != 5 || m.jpeg != nil {
-		t.Fatal("sleep should retain only the rate")
+		if i >= 24 && !reflect.DeepEqual(m, rateMeter{fps: 5}) {
+			t.Fatal("meter retained the JPEG or continued measuring after lock")
+		}
 	}
 }
