@@ -69,6 +69,7 @@ const (
 	feedPNG
 	background
 	idrTick
+	setRate
 )
 
 // A child owns all decoded surfaces. Only encoded bytes cross its pipes.
@@ -80,12 +81,13 @@ type native struct {
 	out    io.ReadCloser
 	log    errorLog
 	first  bool
+	fps    int
 }
 
 func startNative(ctx context.Context, c Config, backend, device string) (*native, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, "rosetta-media", strconv.Itoa(c.Width), strconv.Itoa(c.Height), strconv.Itoa(c.FPS), strconv.Itoa(c.BitrateKbps), backend, device)
-	n := &native{cmd: cmd, cancel: cancel, first: true}
+	n := &native{cmd: cmd, cancel: cancel, first: true, fps: c.FPS}
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.Stderr = &n.log
 	var err error
@@ -139,7 +141,7 @@ func (n *native) exchange(op byte, b []byte) ([]byte, error) {
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(header[:4])
-	if size > rc.MaxVideoPacketSize || (op < tick || op == feedPNG) && size != 0 || (op == snapshot || op == background) && size > 1<<20 {
+	if size > rc.MaxVideoPacketSize || (op < tick || op == feedPNG || op == setRate) && size != 0 || (op == snapshot || op == background) && size > 1<<20 {
 		return nil, rc.ErrInvalid
 	}
 	if size == 0 {
@@ -169,6 +171,20 @@ func (n *native) feed(f rc.Frame) error {
 
 func (n *native) encode() (h264.AnnexB, error) {
 	return n.encodeTick(false)
+}
+
+func (n *native) changeRate(fps int) error {
+	if n.fps == fps {
+		return nil
+	}
+	if fps < 1 || fps > MaxFPS {
+		return rc.ErrInvalid
+	}
+	if _, err := n.exchange(setRate, []byte{byte(fps)}); err != nil {
+		return err
+	}
+	n.first, n.fps = true, fps
+	return nil
 }
 
 func (n *native) encodeTick(refresh bool) (h264.AnnexB, error) {

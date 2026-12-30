@@ -12,7 +12,7 @@
 #include <libavutil/opt.h>
 #include "scale.h"
 
-enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK };
+enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, RATE };
 enum { MAX_PACKET = 8 << 20, BACKGROUND_EDGE = 640 };
 
 typedef struct {
@@ -210,6 +210,21 @@ static int run(Worker *w)
         if (count != sizeof(header))
             return AVERROR_INVALIDDATA;
         unsigned op = header[0], size = AV_RB32(header + 1);
+        if (op == RATE) {
+            // The encoder is low delay, with one complete reply per tick.
+            // Keep the decoder, its prediction chain, and any VAAPI surfaces.
+            int fps;
+            if (size != 1 || (fps = fgetc(stdin)) < 1 || fps > 30)
+                return AVERROR_INVALIDDATA;
+            if (w->fps != fps) {
+                avcodec_free_context(&w->encoder);
+                w->fps = fps;
+                w->pts = 0;
+            }
+            if (fwrite("\0\0\0\0", 1, 4, stdout) != 4 || fflush(stdout) != 0)
+                return AVERROR(EIO);
+            continue;
+        }
         if (op < JPEG || op > IDR_TICK || size > MAX_PACKET ||
             ((codecs[op] != AV_CODEC_ID_NONE) != (size > 0)))
             return AVERROR_INVALIDDATA;

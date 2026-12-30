@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// MaxFPS is the native worker's highest supported frame rate.
+const MaxFPS = 30
+
 // Config describes the fixed output shared by all camera states.
 type Config struct {
 	Width       int `yaml:"width"`
@@ -33,7 +36,7 @@ func (c Config) Normalize() (Config, error) {
 		return Config{}, errors.New("width must be even and between 16 and 3840")
 	case c.Height < 16 || c.Height > 2160 || c.Height%2 != 0:
 		return Config{}, errors.New("height must be even and between 16 and 2160")
-	case c.FPS < 1 || c.FPS > 30:
+	case c.FPS < 1 || c.FPS > MaxFPS:
 		return Config{}, errors.New("fps must be between 1 and 30")
 	case c.BitrateKbps < 64 || c.BitrateKbps > 50000:
 		return Config{}, errors.New("bitrateKbps must be between 64 and 50000")

@@ -15,7 +15,7 @@ import unittest
 
 WORKER = Path(__file__).with_name("rosetta-media").resolve()
 DEVICE = os.environ.get("ROSETTA_INTEL_TEST")
-JPEG, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK = range(1, 9)
+JPEG, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, RATE = range(1, 10)
 
 
 def message(op, data=b""):
@@ -63,7 +63,8 @@ class Protocol(unittest.TestCase):
         for data in [b"\x01", message(0), message(TICK, b"bad"), message(H264),
                      pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"), message(PNG, b"bad"),
                      message(HEVC, b"oops"), message(H264, b"malformed"),
-                     message(BACKGROUND, b"bad"), message(IDR_TICK, b"bad"), message(IDR_TICK + 1)]:
+                     message(BACKGROUND, b"bad"), message(IDR_TICK, b"bad"), message(RATE),
+                     message(RATE, bytes([31])), message(RATE, bytes([0])), message(RATE + 1)]:
             result = launch("software", "-", data)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
@@ -88,6 +89,18 @@ class Protocol(unittest.TestCase):
             offset += n
         self.assertEqual(len(result.stdout), offset)
         return replies
+
+    def test_change_rate_without_new_decoder(self):
+        for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+            with self.subTest(backend=backend):
+                clip = fixture(HEVC, "320x180", count=3)
+                req = [message(HEVC, clip[0]), message(TICK), message(RATE, bytes([15])),
+                       message(HEVC, clip[1]), message(TICK), message(HEVC, clip[2]), message(TICK)]
+                replies = self.exchange(req, backend, device)
+                self.assertEqual(replies[2], b"")
+                types = {n[0] & 31 for n in re.split(b"\\x00\\x00\\x00?\\x01", replies[4]) if n}
+                self.assertTrue({5, 7, 8}.issubset(types))
+                self.assertEqual(len(grayscale("h264", replies[4] + replies[6])), 320 * 180 * 2)
 
     def test_request_keyframe(self):
         for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
