@@ -34,7 +34,7 @@ def ffmpeg(*args, data=b""):
 
 
 @lru_cache
-def fixture(op, size, color="white", count=1, bframes=0):
+def fixture(op, size, color="white", count=1, bframes=0, filters=""):
     encode = {
         JPEG: ["-f", "mjpeg"],
         PNG: ["-c:v", "png", "-f", "image2pipe"],
@@ -42,7 +42,7 @@ def fixture(op, size, color="white", count=1, bframes=0):
         HEVC: ["-c:v", "libx265", "-x265-params",
                "pools=none:aud=1:frame-threads=1:log-level=error", "-f", "hevc"],
     }
-    data = ffmpeg("-f", "lavfi", "-i", f"color={color}:size={size}:rate=10",
+    data = ffmpeg("-f", "lavfi", "-i", f"color={color}:size={size}:rate=10{filters}",
                   "-frames:v", str(count), "-bf", str(bframes), *encode[op])
     if count == 1:
         return [data]
@@ -134,11 +134,28 @@ class Protocol(unittest.TestCase):
         for op in (H264, HEVC):
             key = fixture(op, "720x960", bframes=3)[0]
             for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+                for capture, width, height in ((STILL, 480, 640), (BACKGROUND, 320, 180)):
+                    with self.subTest(backend=backend, op=op, capture=capture):
+                        replies = self.exchange([message(op, key), message(capture)], backend, device)
+                        raw = grayscale("mjpeg", replies[1])
+                        self.assertEqual(len(raw), width * height)
+                        self.assertGreater(raw[(height // 2) * width + width // 2], 220)
+
+    def test_reordered_background(self):
+        # Only the final picture in display order is white. A live snapshot
+        # must leave the prediction chain intact for the remaining packets.
+        for op in (H264, HEVC):
+            clip = fixture(op, "320x180", "black", count=8, bframes=3,
+                           filters=",drawbox=color=white:t=fill:enable='eq(n,7)'")
+            req = [message(op, clip[0]), message(SNAPSHOT)]
+            req += [message(op, frame) for frame in clip[1:]]
+            req += [message(TICK), message(BACKGROUND)]
+            for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
                 with self.subTest(backend=backend, op=op):
-                    replies = self.exchange([message(op, key), message(STILL)], backend, device)
-                    raw = grayscale("mjpeg", replies[1])
-                    self.assertEqual(len(raw), 480 * 640)
-                    self.assertGreater(raw[0], 220)
+                    replies = self.exchange(req, backend, device)
+                    raw = grayscale("mjpeg", replies[-1])
+                    self.assertEqual(len(raw), 320 * 180)
+                    self.assertGreater(raw[90 * 320 + 160], 220)
 
     def test_background(self):
         # Exercise both the scaled video surface and a new picture delivered

@@ -152,9 +152,9 @@ static int init_encoder(Worker *w, AVFrame *f, int snapshot)
 
 static int encode(Worker *w, unsigned op)
 {
-    // A one-shot decoder has no following pictures to release a delayed IDR.
-    // Only drain this private worker. Live snapshots must preserve references.
-    if (op == STILL && w->decoder) {
+    // Final captures have no following packets to release reordered pictures.
+    // A live SNAPSHOT must leave the decoder's prediction chain intact.
+    if (w->decoder && (op == STILL || (op == BACKGROUND && w->decoder->has_b_frames))) {
         int ret = decode(w, w->decoder->codec_id, NULL);
         if (ret < 0)
             return ret;
