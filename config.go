@@ -97,7 +97,7 @@ func (cfg Config) Validate() error {
 		if !ValidID(id) || r.Adapter == nil || len(r.Cameras) == 0 {
 			return fmt.Errorf("%w: recorder %q", ErrInvalid, id)
 		}
-		_, renders := r.Adapter.(BackgroundRecorder)
+		_, renders := r.Adapter.(BackgroundRenderer)
 		seen := map[string]bool{}
 		for _, cam := range r.Cameras {
 			if _, ok := cfg.Cameras[cam]; !ok || seen[cam] {

@@ -10,7 +10,7 @@ The recorder reads the mounted secret at startup. It opens its ONVIF service and
 
 Startup waits for the cached status clips. If a live worker fails, the recorder sends a cached status image and can retry at a fresh keyframe. The [configuration guide](configuration.md#onvif-devices) describes the bind addresses, identity, ports and secret format.
 
-The [Eufy worker](eufy.md) supports interactive pairing, [file-based provisioning](account-files.md), encrypted storage, push events and motion video. The [worker protocol](../internal/worker/wire/worker.proto) keeps optional binary video on a separate socket. Go and Node both enforce an explicit per-account list of cameras allowed to wake. Accounts with no live cameras receive only the event channel. The rest of this document includes planned controls and future vendor integration.
+The [Eufy worker](eufy.md) supports interactive pairing, [file-based provisioning](account-files.md), encrypted storage, push events and motion video. The [worker protocol](../internal/worker/wire/worker.proto) keeps optional binary video on a separate socket. Go and Node both restrict media access to cameras assigned to the account. Following external viewers requires separate per-camera permission. The rest of this document includes planned controls and future vendor integration.
 
 ## Ownership and dependency boundaries
 
@@ -58,6 +58,7 @@ The camera and recorder interfaces depend only on the shared model. Enforce that
 | Authorized CLI wake or PLAY on a separately enabled wake-on-access endpoint | Create an expiring demand for that caller | Ask the camera adapter to start, join an existing pull or report that remote wake is unsupported. |
 | Explicit cancellation, timed expiry or direct viewer disconnect | Remove only that caller's demand | Stop the source when no other viewer or motion hold remains. |
 | Camera motion or media available | Normalize the signal, check source policy and identify interested recorders | Deliver a motion alarm only for actual motion. Acquire media if allowed. |
+| Scheduled background refresh | If idle, request one picture through the camera adapter and cancel the pull. Live demand takes priority. | Give each mapped `BackgroundRenderer` a private copy for blurred status artwork. Ordinary recorder ports stay on the sleeping feed. |
 | Future ONVIF control such as PTZ | Validate permission and advertised capability | Invoke a typed camera operation or return an unsupported fault. |
 
 The supervisor creates an anonymous Unix socket pair and passes only the worker end to its child as file descriptor 3. Bind the camera allowlist and role to the supervised instance, validate its protocol handshake and reject unexpected peers. Never publish adapter RPC ports or require user-managed socket mounts.

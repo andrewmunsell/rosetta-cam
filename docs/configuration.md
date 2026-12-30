@@ -40,7 +40,7 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 ## Adapter settings
 
-`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `activityIndicator` and `dynamicTiming`. Place adapter-specific settings in the section matching `type`. The same convention applies to recorders. For example, a camera with `type: sim` can set `sim: {latency: 200ms}`. A camera with `type: eufy` uses an `eufy` section, as shown below.
+`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `activityIndicator`, `dynamicTiming` and `snapshotSchedule`. Place adapter-specific settings in the section matching `type`. The same convention applies to recorders. For example, a camera with `type: sim` can set `sim: {latency: 200ms}`. A camera with `type: eufy` uses an `eufy` section, as shown below.
 
 Adapter options must be nested under the matching type. Rosetta rejects flat adapter fields and mismatched sections. A YAML `null` section is treated as omitted. An empty mapping (`{}`) is a supplied section and must match the type.
 
@@ -49,6 +49,7 @@ Adapter options must be nested under the matching type. Rosetta rejects flat ada
 | `group` | Independent | Cameras in the same named group share one upstream slot. |
 | `activityIndicator` | `true` | Show [alternating blocks](#activity-indicator-per-camera) on every status card for this camera. |
 | `dynamicTiming` | `auto` | [Frame rate policy](#dynamic-timing-per-camera) for all ONVIF profiles of this camera. Choose `auto`, `always` or `never`. |
+| `snapshotSchedule` | `[]` (off) | [Cron expressions](#scheduled-background-refresh) for refreshing the blurred background. |
 | `sim.selfWakeOnly` | false | When true, the camera requires an `available` event before video can start. Motion still raises an alarm. |
 | `sim.codec` | jpeg | Choose `jpeg`, `h264` or `h265`. Compressed modes generate a ten-frame 720p loop on the first unstalled frame of each session. |
 | `sim.latency` | 0s | Delay before generating the first simulated frame. |
@@ -77,6 +78,30 @@ To capture the minimal example, add this entry inside `recorders`.
 ```
 
 For an additional capture of **all** cameras, use `run -out NEW_DIRECTORY`. This flag uses the working directory for relative paths and reserves the recorder ID `cli-capture`. Both capture modes require a positive `simulation.duration` to bound disk use.
+
+### Scheduled background refresh
+
+Omit `snapshotSchedule` or use `[]` to leave it off. To refresh the blurred scene every half hour on weekdays from 07:00 through 18:30 and twice on weekends, add the schedule to the camera itself.
+
+```yaml
+cameras:
+  backyard:
+    type: eufy
+    group: homebase
+    snapshotSchedule:
+      - "*/30 7-18 * * MON-FRI"
+      - "0 10,16 * * SAT,SUN"
+    eufy:
+      account: home
+      device: backyard
+      followLiveView: false
+```
+
+Each quoted expression has five fields in order — minute, hour, day of month, month and day of week. Use the process [`TZ`](#sleeping-timestamp) for local time. Rules are combined. Overlapping matches trigger one wake. Rosetta waits for the next match after startup and skips missed runs. Validation requires a camera that can wake remotely and a mapped recorder that renders status backgrounds, such as the ONVIF device.
+
+**Battery and privacy.** Each refresh briefly wakes the physical camera for one picture, even without an NVR reader. The recorder keeps receiving the sleeping card. Only the blurred background changes in the sleeping and waking cards on all profiles, including their ONVIF JPEGs. The scene may still be recognizable and recorded. A refresh never sets the sleep time, raises motion or measures live FPS. Before the first real return to sleep the subtitle stays blank.
+
+Live demand takes priority. Rosetta skips unavailable or busy cameras. Scheduled cameras on one hub take turns within the matching minute. A genuine motion event or authorized view can interrupt a refresh and start a normal live session. A failed pull leaves the previous background in place. The deadline is the shorter of `policy.firstFrameTimeout` and `policy.maxLive`. The next attempt waits for the next matching minute.
 
 ### Activity indicator per camera
 
@@ -173,7 +198,7 @@ For a camera named `yard`, ONVIF Media and Media2 return these profiles in order
 
 Any stream can be main, including a lower resolution. Changing `mainStream` switches what the original URL serves. The other profiles follow in alphabetical order. An NVR may choose its own profile or cache previous URLs. A single entry becomes main automatically. Use one or more distinct IDs of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. The name `main` is reserved for the primary stream.
 
-Every profile automatically uses its own [blurred last frame](media.md#what-runs-while-the-camera-sleeps) for both sleeping and waking backgrounds. No YAML change is required. After a restart the background stays blue until a live picture becomes available.
+Every profile automatically uses its own [blurred last frame](media.md#what-runs-while-the-camera-sleeps) for both sleeping and waking backgrounds. No YAML change is required. After a restart the background stays blue until a live session or scheduled refresh supplies a picture.
 
 **Selecting camera inputs.** Set `sourceQuality` on a stream to request a quality the adapter can deliver concurrently. Omit it or use `default` for the ordinary input. Reusing an input across outputs requires only one copy from the camera. Unsupported quality IDs fail validation before starting the camera. The output fields use the same units and ranges as `video`.
 

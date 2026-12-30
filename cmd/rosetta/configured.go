@@ -81,7 +81,16 @@ func runPlan(ctx context.Context, out io.Writer, plan *config.Plan, dir string) 
 				fmt.Fprintf(out, "%s configured for %s and %s (dynamicTiming=%s)\n", id, device.DeviceURL(), device.StreamURL(), device.DynamicTiming())
 				output.Unlock()
 			}
-			binding.Adapter = service{binding.Adapter, cancel}
+			wrapped := service{binding.Adapter, cancel}
+			// Preserve the private artwork input only for capable recorders.
+			if renderer, ok := binding.Adapter.(rc.BackgroundRenderer); ok {
+				binding.Adapter = struct {
+					service
+					rc.BackgroundRenderer
+				}{wrapped, renderer}
+			} else {
+				binding.Adapter = wrapped
+			}
 			cfg.Recorders[id] = binding
 			continue
 		}

@@ -56,6 +56,7 @@ type adapters struct {
 type camera struct {
 	ActivityIndicator *bool                    `yaml:"activityIndicator"`
 	DynamicTiming     virtualcam.DynamicTiming `yaml:"dynamicTiming"`
+	SnapshotSchedule  []string                 `yaml:"snapshotSchedule"`
 	Type              string                   `yaml:"type"`
 	Group             string                   `yaml:"group"`
 	Sim               *simCamera               `yaml:"sim"`
@@ -199,18 +200,20 @@ func (d document) build(base string) (*Plan, error) {
 	// need to know which adapter provided them.
 	defaults := make(map[string]map[string]virtualcam.Video)
 	for id, c := range d.Cameras {
-		if _, bound := cfg.Cameras[id]; bound {
-			continue
+		binding, bound := cfg.Cameras[id]
+		if !bound {
+			if c.Type != "sim" {
+				return nil, fmt.Errorf("cameras.%s.type: unsupported adapter %q", id, c.Type)
+			}
+			source, qualities, err := c.Sim.bind(id)
+			if err != nil {
+				return nil, err
+			}
+			binding.Adapter = source
+			defaults[id] = qualities
 		}
-		if c.Type != "sim" {
-			return nil, fmt.Errorf("cameras.%s.type: unsupported adapter %q", id, c.Type)
-		}
-		source, qualities, err := c.Sim.bind(id)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Cameras[id] = rc.Camera{Group: c.Group, Adapter: source}
-		defaults[id] = qualities
+		binding.Group, binding.SnapshotSchedule = c.Group, c.SnapshotSchedule
+		cfg.Cameras[id] = binding
 	}
 	dirs := make(map[string]string)
 	devices := make(map[string]*virtualcam.Device)

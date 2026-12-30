@@ -11,7 +11,7 @@ type port struct {
 	p           *Proxy
 	id          string
 	allowDemand bool
-	background  BackgroundRecorder
+	background  BackgroundRenderer
 	cameras     map[string]*track
 	tracks      map[*track]bool
 	queue       chan Update
@@ -21,7 +21,7 @@ type port struct {
 
 func newPort(p *Proxy, id string, r Recorder) *port {
 	a := &port{p: p, id: id, allowDemand: r.AllowDemand, cameras: map[string]*track{}, tracks: map[*track]bool{}, closed: make(chan struct{})}
-	a.background, _ = r.Adapter.(BackgroundRecorder)
+	a.background, _ = r.Adapter.(BackgroundRenderer)
 	for _, cam := range r.Cameras {
 		c := p.cameras[cam]
 		if len(r.Qualities) == 0 {

@@ -1,6 +1,6 @@
 # Native video pipeline
 
-Rosetta Cam presents one video-only H.264 Baseline track per [ONVIF profile](configuration.md#stream-qualities-and-main-stream). A camera can have multiple profiles. Each track has its own RTSP clock and serves all its readers. The [simulator](../examples/encoded.yaml) can feed JPEG, H.264 or H.265 into the same pipeline as an embedded camera adapter. The [Eufy adapter](eufy.md) feeds compressed video into this pipeline when enabled per camera. NVR live-view wake remains [unsupported](support-matrix.md).
+Rosetta Cam presents one video-only H.264 Baseline track per [ONVIF profile](configuration.md#stream-qualities-and-main-stream). A camera can have multiple profiles. Each track has its own RTSP clock and serves all its readers. The [simulator](../examples/encoded.yaml) can feed JPEG, H.264 or H.265 into the same pipeline as an embedded camera adapter. The [Eufy adapter](eufy.md) uses compressed video for every configured camera. NVR live-view wake remains [unsupported](support-matrix.md).
 
 ## Try two cameras in one container
 
@@ -95,7 +95,9 @@ When live video ends, each profile takes one final picture from its decoder, inc
 
 The [sleeping subtitle](configuration.md#sleeping-timestamp) uses the first sleeping update after live video, even when the decoder finishes later. Profiles sharing an input use the same transition time. Repeated updates, new viewers and unsuccessful wake attempts leave that time alone. Rosetta draws the subtitle once as part of the artwork for both H.264 and JPEG.
 
-The [personalized loops and JPEGs](../internal/media/sleep.go) are private to one camera profile. A failed capture leaves the previous pair in place. If no picture has been captured, an observed sleep time can appear on blue. Restarting Rosetta clears the image and time. No camera request is made to refresh a sleeping view. The encoder exits after preparing the loops and Go handles timing and packet delivery. ONVIF status snapshots match the requested profile resolution. Live JPEG previews remain 480×270.
+The [personalized loops and JPEGs](../internal/media/sleep.go) are private to one camera profile. A failed capture leaves the previous pair in place. If no picture has been captured, an observed sleep time can appear on blue. Restarting Rosetta clears the image and time. By default Rosetta makes no camera request to refresh a sleeping view. The encoder exits after preparing the loops and Go handles timing and packet delivery. ONVIF status snapshots match the requested profile resolution. Live JPEG previews remain 480×270.
+
+An optional [scheduled refresh](configuration.md#scheduled-background-refresh) opens the camera adapter’s default input with `AllowWake`. The core cancels it after a valid JPEG or a self-contained video keyframe. Adapters must exclude their own pulls from source availability and external viewer events. Only the mapped recorder’s [`BackgroundRenderer`](../adapter.go) receives the private frame. The virtual device decodes a compressed picture once, shares it across all profiles and runs the normal blur and card encoder for each output. The frame bypasses live playback, the preview cache and frame rate measurement.
 
 **Privacy.** A slight blur preserves scene detail. Anyone who can watch the stream or fetch a snapshot can still recognize the last view. Rosetta keeps this card in memory only. Recordings and snapshots retained by a recorder have their own lifecycle.
 

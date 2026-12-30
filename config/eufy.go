@@ -82,7 +82,7 @@ func (d document) bindEufy(paths *accountPaths, plan *Plan) error {
 	}
 	for id, c := range d.Cameras {
 		if c.Type == "eufy" {
-			plan.Config.Cameras[id] = rc.Camera{Group: c.Group, Adapter: bound[c.Eufy.Account][c.Eufy.Device]}
+			plan.Config.Cameras[id] = rc.Camera{Adapter: bound[c.Eufy.Account][c.Eufy.Device]}
 		}
 	}
 	return nil

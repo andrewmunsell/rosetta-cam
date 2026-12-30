@@ -18,7 +18,8 @@ import (
 	"rosettacam/internal/rtsp"
 )
 
-var _ rc.BackgroundRecorder = (*Device)(nil)
+var _ rc.RecorderAdapter = (*Device)(nil)
+var _ rc.BackgroundRenderer = (*Device)(nil)
 
 // RefreshBackground decodes once for all profiles. This private input
 // bypasses live submission, rate measurement and ONVIF motion completely.

@@ -11,6 +11,9 @@ cameras:
   yard:
     type: eufy
     group: homebase
+    # snapshotSchedule: # Optional private wakes to refresh the blurred scene.
+    #   - "*/30 7-18 * * MON-FRI"
+    #   - "0 10,16 * * SAT,SUN"
     eufy:
       account: home
       device: yard

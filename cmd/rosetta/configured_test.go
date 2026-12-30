@@ -135,7 +135,7 @@ func TestConfigUntilStopped(t *testing.T) {
 
 func TestONVIFStartupFailure(t *testing.T) {
 	dir := useConfig(t, `apiVersion: rosettacam/v1
-cameras: {yard: {type: sim}}
+cameras: {yard: {type: sim, snapshotSchedule: ["*/30 * * * *"]}}
 recorders:
   yard-device:
     type: onvif
