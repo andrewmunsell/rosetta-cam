@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,6 +171,33 @@ func (d *Device) Qualities() []string {
 	return out
 }
 
+func validIPv4(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Is4() && !ip.IsMulticast() && host != "255.255.255.255"
+}
+
+var (
+	hostLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	ipv4Part  = regexp.MustCompile(`^([0-9]+|0[xX][A-Fa-f0-9]*)$`)
+)
+
+// Validate names locally. A recorder may use a different DNS resolver.
+// Never interpret a malformed or abbreviated IP literal as a hostname.
+func validDNSHost(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	numeric := true
+	for label := range strings.SplitSeq(host, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+		numeric = numeric && ipv4Part.MatchString(label)
+	}
+	return !numeric
+}
+
 func New(camera string, cfg Config) (*Device, error) {
 	if err := cfg.DynamicTiming.Validate(); err != nil {
 		return nil, err
@@ -198,14 +226,11 @@ func New(camera string, cfg Config) (*Device, error) {
 	if cfg.ListenHost == "" {
 		cfg.ListenHost = "127.0.0.1"
 	}
-	for _, host := range []string{cfg.ListenHost, cfg.AdvertisedHost} {
-		ip, err := netip.ParseAddr(host)
-		if err != nil || !ip.Is4() || ip.IsMulticast() || host == "255.255.255.255" {
-			return nil, fmt.Errorf("listenHost and advertisedHost must be IPv4 addresses")
-		}
+	if !validIPv4(cfg.ListenHost) {
+		return nil, fmt.Errorf("listenHost must be an IPv4 address")
 	}
-	if cfg.AdvertisedHost == "0.0.0.0" {
-		return nil, fmt.Errorf("advertisedHost must be reachable by the recorder")
+	if cfg.AdvertisedHost == "0.0.0.0" || !validIPv4(cfg.AdvertisedHost) && !validDNSHost(cfg.AdvertisedHost) {
+		return nil, fmt.Errorf("advertisedHost must be an IPv4 address or DNS hostname reachable by the recorder")
 	}
 	if cfg.ONVIFPort == 0 {
 		cfg.ONVIFPort = 8080
@@ -273,8 +298,9 @@ func (d *Device) Conflicts(other *Device) bool {
 		return true
 	}
 	overlaps := func(x, y, m, n int) bool { return x == m || x == n || y == m || y == n }
+	sameHost := strings.EqualFold(strings.TrimSuffix(a.AdvertisedHost, "."), strings.TrimSuffix(b.AdvertisedHost, "."))
 	return (a.ListenHost == b.ListenHost || a.ListenHost == "0.0.0.0" || b.ListenHost == "0.0.0.0") && overlaps(a.ONVIFPort, a.RTSPPort, b.ONVIFPort, b.RTSPPort) ||
-		a.AdvertisedHost == b.AdvertisedHost && overlaps(a.AdvertisedONVIFPort, a.AdvertisedRTSPPort, b.AdvertisedONVIFPort, b.AdvertisedRTSPPort)
+		sameHost && overlaps(a.AdvertisedONVIFPort, a.AdvertisedRTSPPort, b.AdvertisedONVIFPort, b.AdvertisedRTSPPort)
 }
 
 func password(path string) (string, error) {

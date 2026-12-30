@@ -179,7 +179,7 @@ func digestSnapshot(t *testing.T, ctx context.Context, device *loopbackDevice, s
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+device.control.Addr().String()+path, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", device.baseURL()+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

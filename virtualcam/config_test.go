@@ -60,6 +60,36 @@ func TestIdentityAndRoutes(t *testing.T) {
 	}
 }
 
+func TestAdvertisedHostname(t *testing.T) {
+	cfg := exampleConfig()
+	for _, host := range []string{"localhost", "hub-3", "123.example", "cam.ns.svc.cluster.local", "Yard.Home.Arpa."} {
+		cfg.AdvertisedHost = host
+		d, err := New("yard", cfg)
+		if err != nil {
+			t.Fatalf("%q: %v", host, err)
+		}
+		if d.DeviceURL() != "http://"+host+":8080/onvif/device_service" || d.StreamURL() != "rtsp://"+host+":8554/yard" {
+			t.Errorf("advertised hostname changed for %q", host)
+		}
+	}
+	for _, host := range []string{
+		"camera:8080", "user@camera", "http://camera", "camera/path", "camera?name", "camera#frag", "cam%2ehost",
+		".", ".cam", "cam..ns", "cam..", "-cam", "cam-.local", "cam_name", "cam\n", " cam", "cam .local",
+		strings.Repeat("a", 64) + ".example", strings.Repeat("abc.", 64) + "net",
+		"127.1", "127.0.0.1.", "192.0.2.999", "1.02.3.4", "0x7f000001", "0x7f.0.0.1", "2130706433",
+		"255.255.255.255", "::1", "[::1]",
+	} {
+		cfg.AdvertisedHost = host
+		if _, err := New("yard", cfg); err == nil {
+			t.Errorf("accepted invalid advertised host %q", host)
+		}
+	}
+	cfg.ListenHost, cfg.AdvertisedHost = "localhost", "yard.local"
+	if _, err := New("yard", cfg); err == nil {
+		t.Fatal("accepted hostname for IPv4 listener")
+	}
+}
+
 func TestInvalidDevice(t *testing.T) {
 	for _, change := range []func(*Config){
 		func(c *Config) { c.AdvertisedHost = "" },

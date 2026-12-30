@@ -63,6 +63,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 	secret := rand.Text()
 	d := newLoopbackDevice(t, "yard", secret)
 	cfg := d.cfg
+	cfg.AdvertisedHost = "localhost" // Discover and play the advertised DNS URLs on an IPv4 listener.
 	cfg.Video = Video{}
 	cfg.MainStream = "preview"
 	cfg.Streams = map[string]Stream{
@@ -123,7 +124,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 		q = fmt.Sprintf("<m:GetSnapshotUri><m:ProfileToken>%s</m:ProfileToken></m:GetSnapshotUri>", profile.token)
 		snapshot := soapCall(t, ctx, media, secret, q).SnapshotURI
 		u, err = url.Parse(snapshot)
-		if err != nil || u.Scheme != "http" || u.Host != d.control.Addr().String() || u.User != nil {
+		if err != nil || u.Scheme != "http" || u.Host != fmt.Sprintf("localhost:%d", cfg.ONVIFPort) || u.User != nil {
 			t.Fatalf("invalid snapshot URL for %s", profile.token)
 		}
 		snapshots[i] = u.RequestURI()
