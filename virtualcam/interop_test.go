@@ -53,14 +53,14 @@ func (d *loopbackDevice) Run(ctx context.Context, port rc.RecorderPort) error {
 	return d.serve(ctx, port, secret, d.control, d.video)
 }
 
-func newLoopbackDevice(t *testing.T, secret string) *loopbackDevice {
+func newLoopbackDevice(t *testing.T, camera, secret string) *loopbackDevice {
 	t.Helper()
 	control, video := reservePort(t), reservePort(t)
 	path := filepath.Join(t.TempDir(), "password")
 	if err := os.WriteFile(path, []byte(secret+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	d, err := New("yard", Config{
+	d, err := New(camera, Config{
 		AdvertisedHost: "127.0.0.1",
 		ONVIFPort:      control.Addr().(*net.TCPAddr).Port,
 		RTSPPort:       video.Addr().(*net.TCPAddr).Port,
@@ -76,6 +76,8 @@ func newLoopbackDevice(t *testing.T, secret string) *loopbackDevice {
 
 // Parse the recorder-facing XML independently of the server implementation.
 type soapResult struct {
+	Serial  string `xml:"Body>GetDeviceInformationResponse>SerialNumber"`
+	UUID    string `xml:"Body>GetDeviceInformationResponse>HardwareId"`
 	Media   string `xml:"Body>GetCapabilitiesResponse>Capabilities>Media>XAddr"`
 	Events  string `xml:"Body>GetCapabilitiesResponse>Capabilities>Events>XAddr"`
 	Profile struct {
@@ -168,7 +170,7 @@ func runMotionScenario(t *testing.T, readers, cycles int, source sim.CameraConfi
 	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(15+2*cycles)*time.Second)
 	defer cancel()
 	secret := rand.Text()
-	device := newLoopbackDevice(t, secret)
+	device := newLoopbackDevice(t, "yard", secret)
 	interval := time.Second / time.Duration(device.cfg.Video.FPS)
 	source.Interval = interval
 	camera := sim.NewCamera("yard", source)
