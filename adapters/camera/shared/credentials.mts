@@ -1,4 +1,4 @@
-// Shared by account workers. The host sees only a file reference. Vendor
+// Shared by account workers. Only workers open account files. Vendor
 // adapters supply the credential schema and translate inventory to opaque IDs.
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { relative, sep } from 'node:path'
@@ -14,13 +14,13 @@ export class CredentialsError extends Error {
 }
 
 export type Fields = Record<string, unknown>
-export function isObject(value: unknown): value is Fields {
+function isObject(value: unknown): value is Fields {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 // Projected secrets are symlinks. Open their resolved target once and check
 // the descriptor before reading. Never forward parser or filesystem errors.
-function readSecret(file: string, stateDir: string): unknown {
+function readDocument(file: string, stateDir: string): unknown {
   const limit = 64 * 1024
   const target = realpathSync(file)
   const rel = relative(realpathSync(stateDir), target)
@@ -43,47 +43,52 @@ function readSecret(file: string, stateDir: string): unknown {
   } finally { closeSync(fd) }
 }
 
-type Provisioning<T> = { identity: string; credentials: T; devices: Record<string, string> }
-type Saved = { identity?: string; devices: Record<string, string>; session?: unknown }
+export type AccountSources = { credentialsFile?: string; devicesFile?: string; deviceIds?: string }
+type Devices = Record<string, string>
+type Saved = { identity?: string; devices: Devices; session?: unknown }
 
-export function readCredentials<T>(file: string, stateDir: string, aliases: string[],
-  decode: (fields: Fields) => { identity: string; credentials: T }): Provisioning<T> {
+export function readCredentials<T>(file: string, stateDir: string, decode: (fields: Fields) => T): T {
   try {
-    const doc = readSecret(file, stateDir)
-    if (!isObject(doc) || !isObject(doc.credentials) || !isObject(doc.devices) ||
-        Object.keys(doc).length !== 2) throw new CredentialsError('credentials_invalid')
-    const devices: Record<string, string> = Object.create(null)
+    const fields = readDocument(file, stateDir)
+    if (isObject(fields)) return decode(fields)
+  } catch { /* Neither validation nor parsing errors may expose credentials. */ }
+  throw new CredentialsError('credentials_invalid')
+}
+
+// The host serializes inline IDs as a map, or passes a mount path. Never
+// merge the two, and never infer an assignment from inventory order.
+export function readDevices(source: AccountSources, stateDir: string, aliases: string[]): Devices {
+  try {
+    const { deviceIds, devicesFile } = source
+    if ((deviceIds === undefined) === (devicesFile === undefined)) throw new Error()
+    const input: unknown = deviceIds === undefined ? readDocument(devicesFile!, stateDir) : JSON.parse(deviceIds)
+    if (!isObject(input) || !aliases.length || Object.keys(input).length !== aliases.length) throw new Error()
+    const devices: Devices = Object.create(null)
     const used = new Set<string>()
     for (const alias of aliases) {
-      const id = doc.devices[alias]
-      if (!Object.hasOwn(doc.devices, alias) || typeof id !== 'string' || !id || id.trim() !== id || used.has(id)) {
-        throw new CredentialsError('credentials_devices')
+      const id = input[alias]
+      if (!Object.hasOwn(input, alias) || typeof id !== 'string' || !id || id.trim() !== id || used.has(id)) {
+        throw new Error()
       }
       used.add(id)
       devices[alias] = id
     }
-    if (!aliases.length || used.size !== Object.keys(doc.devices).length) throw new CredentialsError('credentials_devices')
-    return { ...decode(doc.credentials), devices }
-  } catch (error) {
-    if (error instanceof CredentialsError) throw error
-    throw new CredentialsError('credentials_invalid')
-  }
+    return devices
+  } catch { throw new CredentialsError('credentials_devices') }
 }
 
-export function matchesAccount(saved: Saved, requested: Provisioning<unknown>): boolean {
-  return !!saved.session && saved.identity === requested.identity &&
-    Object.keys(saved.devices).length === Object.keys(requested.devices).length &&
-    Object.entries(requested.devices).every(([alias, id]) => saved.devices[alias] === id)
+export function sameDevices(saved: Devices, requested: Devices): boolean {
+  return Object.keys(saved).length === Object.keys(requested).length &&
+    Object.entries(requested).every(([alias, id]) => saved[alias] === id)
 }
 
-// Only persist a complete, verified binding. Never copy the credential
-// document into the vault or fall back to an old camera after a failed remap.
-export async function provisionAccount<T>(vault: { state: Saved; save(): Promise<void> },
-  request: Provisioning<T>, login: (credentials: T) => Promise<{ session: unknown; ids: Set<string> }>) {
-  const { session, ids } = await login(request.credentials)
+// A remap may use an existing session. Only commit a new session if its
+// entire camera selection is valid. No login fields are copied into state.
+export async function bindDevices(vault: { state: Saved; save(): Promise<void> },
+  devices: Devices, inventory: Iterable<string>, session: unknown, identity?: string) {
+  const ids = new Set(inventory)
   if (!session) throw new CredentialsError('credentials_rejected')
-  if (Object.values(request.devices).some(id => !ids.has(id))) throw new CredentialsError('credentials_devices')
-  const { identity, devices } = request
+  if (Object.values(devices).some(id => !ids.has(id))) throw new CredentialsError('credentials_devices')
   Object.assign(vault.state, { identity, devices, session })
   await vault.save()
 }

@@ -12,7 +12,7 @@ import { openVault } from '../src/state.ts'
 const credentials = { email: 'user@example.org', password: '  preserve whitespace  ' }
 const devices = { yard: 'camera-one', gate: 'camera-two' }
 const aliases = Object.keys(devices)
-const doc = { credentials, devices }
+
 
 async function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'rosetta-'))
@@ -28,7 +28,9 @@ async function fixture(t: TestContext) {
     writeFileSync(next, typeof data === 'string' ? data : JSON.stringify(data), { mode: 0o440 })
     renameSync(next, join(root, '..version/login'))
   }
-  write(doc)
+  write(credentials)
+  const source = { credentialsFile: file, devicesFile: join(root, 'devices.json') }
+  writeFileSync(source.devicesFile, JSON.stringify(devices))
   const vault = await openVault(account, true)
   t.after(() => vault.close())
   const calls: string[] = []
@@ -68,12 +70,12 @@ async function fixture(t: TestContext) {
     },
   }
   const controller = new AbortController()
-  const prepare = (renew = false) => prepareAccount(account, vault, file, aliases, controller.signal, transport, renew)
-  return { account, file, vault, calls, transport, prepare, write, controller }
+  const prepare = (renew = false) => prepareAccount(account, vault, source, aliases, controller.signal, transport, renew)
+  return { account, file, source, vault, calls, transport, prepare, write, controller }
 }
 
 test('projected file bootstraps by exact ID, reopens encrypted state and reuses session without login', async t => {
-  const { account, file, vault, calls, transport, prepare, controller, write } = await fixture(t)
+  const { account, source, vault, calls, transport, prepare, controller, write } = await fixture(t)
   assert.equal(await prepare(), false)
   assert.deepEqual(calls, ['login', 'house', 'house'])
   assert.deepEqual({ ...vault.state.devices }, devices)
@@ -83,46 +85,68 @@ test('projected file bootstraps by exact ID, reopens encrypted state and reuses 
   const reopened = await openVault(account, false)
   t.after(() => reopened.close())
   assert.ok(!JSON.stringify(reopened.state).includes(credentials.password))
-  write({ credentials: { ...credentials, password: 'rotated' }, devices })
-  assert.ok(await prepareAccount(account, reopened, file, aliases, controller.signal, transport))
+  write({ ...credentials, password: 'rotated' })
+  assert.ok(await prepareAccount(account, reopened, source, aliases, controller.signal, transport))
   await watch(account, reopened, controller.signal, () => controller.abort(), transport)
   assert.deepEqual(calls, ['login', 'house', 'house', 'push'])
 })
 
 test('shared file contract supports vendor-specific credential fields', async t => {
   const { account, file, write } = await fixture(t)
-  write({ credentials: { apiKey: 'example' }, devices })
-  const request = readCredentials(file, account.stateDir, aliases, fields => ({
-    identity: 'example', credentials: { apiKey: fields.apiKey },
-  }))
-  assert.deepEqual(request.credentials, { apiKey: 'example' })
+  write({ apiKey: 'example' })
+  const request = readCredentials(file, account.stateDir, fields => ({ apiKey: fields.apiKey }))
+  assert.deepEqual(request, { apiKey: 'example' })
 })
 
-test('bad files, alias mismatches and unsafe paths fail before login without exposing input', async t => {
-  const { vault, calls, prepare, write, file, account, transport, controller } = await fixture(t)
-  for (const data of ['broken private JSON', 'x'.repeat(65537), null, [], { ...doc, extra: true },
-    { credentials: { email: 'name' }, devices }, { credentials: { ...credentials, token: 'private' }, devices },
-    { credentials, devices: { yard: 'a' } }, { credentials, devices: { ...devices, rogue: 'a' } },
-    { credentials, devices: { yard: 'a', gate: 'a' } }, { credentials, devices: { ...devices, gate: 2 } }]) {
+test('invalid login files and unsafe paths fail before login without exposing input', async t => {
+  const { calls, prepare, write, file, account } = await fixture(t)
+  for (const data of ['broken private JSON', 'x'.repeat(65537), null, [], { email: 'name' },
+    { ...credentials, token: 'private' }, { credentials, devices }, { ...credentials, devices }]) {
     write(data)
-    await assert.rejects(prepare(), /^Error: credentials_(invalid|devices)$/)
+    await assert.rejects(prepare(), { message: 'credentials_invalid' })
   }
   rmSync(file)
   await assert.rejects(prepare(), { code: 'credentials_invalid' })
   const inside = join(account.stateDir, 'login')
-  writeFileSync(inside, JSON.stringify(doc))
+  writeFileSync(inside, JSON.stringify(credentials))
   symlinkSync(inside, file)
   await assert.rejects(prepare(), { code: 'credentials_invalid' })
-  await assert.rejects(prepareAccount(account, vault, tmpdir(), aliases, controller.signal, transport), { code: 'credentials_invalid' })
   assert.deepEqual(calls, [])
 })
 
-test('changed mapping checks inventory and leaves the prior binding intact on failure', async t => {
-  const { prepare, write, vault, account, calls } = await fixture(t)
-  await prepare()
-  write({ credentials, devices: { ...devices, gate: 'missing' } })
+test('invalid or conflicting mappings fail before login', async t => {
+  const { calls, prepare, source, account, vault, controller, transport } = await fixture(t)
+  for (const data of [[], null, { yard: 'a' }, { ...devices, rogue: 'a' },
+    { yard: 'a', gate: 'a' }, { ...devices, gate: 2 }]) {
+    writeFileSync(source.devicesFile, JSON.stringify(data))
+    await assert.rejects(prepare(), { message: 'credentials_devices' })
+  }
+  await assert.rejects(prepareAccount(account, vault, { ...source, deviceIds: JSON.stringify(devices) },
+    aliases, controller.signal, transport), { code: 'credentials_devices' })
+  rmSync(source.devicesFile)
   await assert.rejects(prepare(), { code: 'credentials_devices' })
-  assert.deepEqual(calls.filter(c => c === 'login'), ['login', 'login'])
+  assert.deepEqual(calls, [])
+})
+
+test('inline camera changes can reuse the session with the login file unmounted', async t => {
+  const { account, vault, calls, file, source, transport, controller } = await fixture(t)
+  const inline = { deviceIds: JSON.stringify(devices), credentialsFile: file }
+  rmSync(source.devicesFile)
+  await prepareAccount(account, vault, inline, aliases, controller.signal, transport)
+  rmSync(file)
+  const swapped = { yard: devices.gate, gate: devices.yard }
+  const config = { deviceIds: JSON.stringify(swapped) }
+  assert.ok(await prepareAccount(account, vault, config, aliases, controller.signal, transport))
+  assert.deepEqual({ ...vault.state.devices }, swapped)
+  assert.deepEqual(calls, ['login', 'house', 'house', 'house', 'house'])
+})
+
+test('changed mapping checks inventory and leaves the prior binding intact on failure', async t => {
+  const { prepare, source, vault, account, calls } = await fixture(t)
+  await prepare()
+  writeFileSync(source.devicesFile, JSON.stringify({ ...devices, gate: 'missing' }))
+  await assert.rejects(prepare(), { code: 'credentials_devices' })
+  assert.deepEqual(calls, ['login', 'house', 'house', 'house', 'house'])
   await vault.close()
   const reopened = await openVault(account, false)
   t.after(() => reopened.close())

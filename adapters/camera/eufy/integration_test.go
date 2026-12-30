@@ -94,11 +94,12 @@ func runCamera(t *testing.T, mode string) {
 	switch mode {
 	case "bootstrap":
 		path := filepath.Join(root, "account.credentials.json")
-		data := `{"credentials":{"email":"fixture@example.org","password":"test-only"},"devices":{"yard":"T8160fixture"}}`
+		data := `{"email":"fixture@example.org","password":"test-only"}`
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 		init.Settings["credentialsFile"] = path
+		init.Settings["deviceIds"] = `{"yard":"T8160fixture"}`
 	case "finish":
 		// Outlast the test so only a clean upstream end can release this hold.
 		policy.MotionHold = 30 * time.Second

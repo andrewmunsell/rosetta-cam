@@ -57,13 +57,21 @@ spec:
           configMap:
             name: rosetta-config
         - name: secrets
-          secret:
-            secretName: rosetta-secrets
+          projected:
             defaultMode: 0440
-            items:
-              - {key: home.credentials.json, path: home.credentials.json}
-              - {key: eufy.key, path: eufy.key}
-              - {key: yard.password, path: yard.password}
+            sources:
+              - secret:
+                  name: rosetta-home-login
+                  items:
+                    - {key: credentials.json, path: home.credentials.json}
+              - secret:
+                  name: rosetta-home-key
+                  items:
+                    - {key: key, path: eufy.key}
+              - secret:
+                  name: rosetta-yard-onvif
+                  items:
+                    - {key: password, path: yard.password}
         - name: data
           persistentVolumeClaim:
             claimName: rosetta-data

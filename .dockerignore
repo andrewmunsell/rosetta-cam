@@ -25,3 +25,4 @@
 !native/media/test.py
 !examples/encoded.yaml
 !adapters/camera/shared/*.mts
+!examples/file-login/rosetta.yaml

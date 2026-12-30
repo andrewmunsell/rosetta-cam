@@ -20,14 +20,16 @@ import (
 	"rosettacam/internal/worker/wire"
 )
 
-// Account contains file references and local aliases only.
+// Account contains file references and device configuration. Only the worker reads secrets.
 type Account struct {
-	Name              string   `json:"name"`
-	Country           string   `json:"country"`
-	StateDir          string   `json:"stateDir"`
-	EncryptionKeyFile string   `json:"encryptionKeyFile"`
-	CredentialsFile   string   `json:"-"`
-	Devices           []string `json:"-"`
+	Name              string            `json:"name"`
+	Country           string            `json:"country"`
+	StateDir          string            `json:"stateDir"`
+	EncryptionKeyFile string            `json:"encryptionKeyFile"`
+	CredentialsFile   string            `json:"-"`
+	DevicesFile       string            `json:"-"`
+	DeviceIDs         map[string]string `json:"-"`
+	Devices           []string          `json:"-"`
 	// LiveDevices is the subset of assigned aliases allowed to wake and stream.
 	// An empty list keeps the account event-only.
 	LiveDevices []string `json:"-"`
@@ -55,6 +57,13 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 	}
 	if a.CredentialsFile != "" {
 		init.Settings["credentialsFile"] = a.CredentialsFile
+	}
+	if a.DevicesFile != "" {
+		init.Settings["devicesFile"] = a.DevicesFile
+	}
+	if len(a.DeviceIDs) > 0 {
+		ids, _ := json.Marshal(a.DeviceIDs)
+		init.Settings["deviceIds"] = string(ids)
 	}
 	caps := make(map[string]rc.Capabilities)
 	for _, alias := range a.LiveDevices {

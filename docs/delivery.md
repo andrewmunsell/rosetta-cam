@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
 
-The [container workflow](../.github/workflows/images.yml) builds the current [Dockerfile](../Dockerfile). Use the [virtual camera trial](protect.md) for a working deployment or the [offline quick start](../README.md#run-in-one-container) for a self-check. The later sections describe the planned production interface.
+The [container workflow](../.github/workflows/images.yml) builds the current [Dockerfile](../Dockerfile). For a real camera, use the [Docker, Compose and Kubernetes account examples](account-files.md). The [virtual camera trial](protect.md) and [offline quick start](../README.md#run-in-one-container) work without a camera account. The later sections describe the planned production interface.
 
 ## One container for every platform combination
 
@@ -54,7 +54,7 @@ Use `docker exec rc rosetta wake yard --for 60s` for an explicit wake on a capab
 
 ## Configuration
 
-The [current configuration](configuration.md) supports YAML, offline validation, simulation and [Eufy pairing and motion video](eufy.md). The following production design adds a generated JSON Schema and vendor-specific fields. An adapter type resolves to a bundled worker. Keep per-instance credentials and vendor identifiers out of this routing file. The following excerpt omits generated identities and TLS settings.
+The [current configuration](configuration.md) supports YAML, offline validation, simulation and [Eufy pairing and motion video](eufy.md). The following production design adds a generated JSON Schema and vendor-specific fields. An adapter type resolves to a bundled worker. Keep credentials in separate files. Device identifiers may live in camera YAML or a separate mapping file. The following excerpt omits generated identities and TLS settings.
 
 ```yaml
 apiVersion: rosettacam/v1
@@ -82,6 +82,8 @@ recorders:
 Manual unicast adoption is the portable default. For recorders requiring unique addresses, bind each host IP to distinct internal listeners in the same container and advertise the external ports. Use separate stable service IPs in Kubernetes. Offer WS-Discovery only on networks that pass UDP multicast on port 3702. Test host networking or a dedicated LAN interface separately. Check vendor P2P reachability as well as NVR access to the proxy.
 
 ## Kubernetes
+
+The [current Kustomize example](account-files.md#kubernetes-and-gitops) supports unattended login. The following Helm features are planned.
 
 - Publish one Helm chart with a single-replica Deployment using Recreate and exactly one application container. No adapter sidecars, init containers or pairing Jobs. Use a single PVC with separate per-instance state directories, an exclusive state lock, graceful lease release and memory-backed `emptyDir` for runtime sockets.
 - Supply non-secret settings through a ConfigMap and keys from existing Secrets or a CSI provider. Generate keys once outside Helm. Never embed credentials in values or generate new keys on upgrade. Disable automatic service account token mounting. Pair using `kubectl exec -it deploy/rosetta-cam -- rosetta pair garden-hub` in the existing Pod. With read-only configuration, save the resulting account binding on the PVC. Follow [Kubernetes Secret guidance](https://kubernetes.io/docs/concepts/security/secrets-good-practices/).

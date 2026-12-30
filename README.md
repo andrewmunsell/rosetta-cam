@@ -12,7 +12,7 @@ Rosetta [measures each input's frame rate once](docs/configuration.md#frame-rate
 
 The [Eufy adapter](docs/eufy.md) forwards motion notifications by default. Set [`liveVideo: true`](docs/eufy.md#enable-motion-video) per camera to open a bounded live stream on motion. On a T8160 with HomeBase 3, [`followLiveView: true`](docs/eufy.md#follow-eufy-live-view) can also mirror an external Eufy live view. **Opening an NVR app does not wake the camera.** The optional Eufy worker starts only for configured cameras. See the [support matrix](docs/support-matrix.md) and [multiple cameras per IP](docs/protect.md#more-cameras-in-the-same-container).
 
-For account setup, choose [interactive pairing](docs/eufy.md#pair-in-docker) or a [mounted credentials file](docs/account-files.md) for unattended Docker, Compose and Kubernetes deployments. Eufy may still require interactive verification.
+For account setup, choose [interactive pairing](docs/eufy.md#pair-in-docker) or a [mounted credentials file](docs/account-files.md) for unattended Docker, Compose and Kubernetes deployments. Specify each camera’s `deviceId` in YAML or use a [separate mapping file](docs/account-files.md#separate-device-mappings). Eufy may still require interactive verification.
 
 Configure [`streams` and `mainStream`](docs/configuration.md#stream-qualities-and-main-stream) for multiple ONVIF profiles on one device. The [simulator example](examples/streams.yaml) selects three distinct source qualities. [Eufy](docs/eufy.md#stream-quality) currently supplies one input that can feed several output sizes.
 

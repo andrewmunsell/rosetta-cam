@@ -52,8 +52,15 @@ func TestCredentialsFileOptIn(t *testing.T) {
 		t.Fatal("unexpected credential setting for interactive account")
 	}
 	a.CredentialsFile = "/run/secrets/camera.credentials.json"
+	a.DevicesFile = "/config/cameras.json"
 	init, _ = a.workerInit()
-	if init.Settings["credentialsFile"] != a.CredentialsFile {
+	if init.Settings["credentialsFile"] != a.CredentialsFile || init.Settings["devicesFile"] != a.DevicesFile {
 		t.Fatal("missing worker file reference")
+	}
+	a.DevicesFile = ""
+	a.DeviceIDs = map[string]string{"yard": "camera-id"}
+	init, _ = a.workerInit()
+	if init.Settings["deviceIds"] != `{"yard":"camera-id"}` || init.Settings["devicesFile"] != "" {
+		t.Fatal("missing inline mapping")
 	}
 }

@@ -37,7 +37,7 @@ async function initialize(socket: Socket) {
     if (!Array.isArray(live) || live.some(id => !init.devices.includes(id))) throw new PairingRequired()
     const follow: unknown = JSON.parse(init.settings.followDevices ?? '[]')
     if (!Array.isArray(follow) || follow.some(id => !live.includes(id))) throw new PairingRequired()
-    return { live, follow, file: init.settings.credentialsFile, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
+    return { live, follow, source: init.settings, account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
   }
   throw new PairingRequired()
 }
@@ -67,12 +67,14 @@ export async function runWorker(transport?: Transport, stream?: Stream, createOb
   }
   const heartbeat = setInterval(() => send('HEARTBEAT'), 10_000)
   try {
-    const { account, devices, live, follow, file } = await initialize(socket)
+    const { account, devices, live, follow, source } = await initialize(socket)
     socket.on('data', () => socket.destroy()).resume() // only EOF is expected now
-    const session = vault = await openVault(account, file !== undefined)
-    const cached = file !== undefined && await prepareAccount(account, session, file, devices, controller.signal, transport)
-    const renew = cached ? async () => {
-      await prepareAccount(account, session, file, devices, controller.signal, transport, true)
+    const hasLogin = source.credentialsFile !== undefined
+    const session = vault = await openVault(account, hasLogin)
+    const configured = hasLogin || source.devicesFile !== undefined || source.deviceIds !== undefined
+    const cached = configured && await prepareAccount(account, session, source, devices, controller.signal, transport)
+    const renew = cached && hasLogin ? async () => {
+      await prepareAccount(account, session, source, devices, controller.signal, transport, true)
     } : undefined
     const bySerial = new Map<string, string>()
     for (const alias of devices) {

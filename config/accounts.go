@@ -12,6 +12,7 @@ type AccountFiles struct {
 	StateDir          string `yaml:"stateDir"`
 	EncryptionKeyFile string `yaml:"encryptionKeyFile"`
 	CredentialsFile   string `yaml:"credentialsFile"`
+	DevicesFile       string `yaml:"devicesFile"`
 }
 
 // Keep a single registry per document so adapters cannot share keys or put
@@ -32,27 +33,69 @@ func (p *accountPaths) add(f AccountFiles) (AccountFiles, error) {
 		return f, fmt.Errorf("stateDir and encryptionKeyFile are required")
 	}
 	f.StateDir, f.EncryptionKeyFile = resolve(f.StateDir), resolve(f.EncryptionKeyFile)
-	if f.CredentialsFile != "" {
-		if strings.TrimSpace(f.CredentialsFile) == "" {
-			return f, fmt.Errorf("credentialsFile must be a file path")
+	for _, path := range []*string{&f.CredentialsFile, &f.DevicesFile} {
+		if *path == "" {
+			continue
 		}
-		f.CredentialsFile = resolve(f.CredentialsFile)
+		if strings.TrimSpace(*path) == "" {
+			return f, fmt.Errorf("credentialsFile and devicesFile must be file paths when specified")
+		}
+		*path = resolve(*path)
+	}
+	seen := make(map[string]bool)
+	for _, path := range f.paths() {
+		if path == "" {
+			continue
+		}
+		if seen[path] || inside(f.StateDir, path) {
+			return f, fmt.Errorf("mount distinct account files outside state directories")
+		}
+		seen[path] = true
 	}
 	for _, other := range p.files {
-		if other.StateDir == f.StateDir || other.EncryptionKeyFile == f.EncryptionKeyFile ||
-			f.CredentialsFile != "" && other.CredentialsFile == f.CredentialsFile {
-			return f, fmt.Errorf("use separate stateDir, encryptionKeyFile and credentialsFile paths per account")
+		if other.StateDir == f.StateDir {
+			return f, fmt.Errorf("use a separate stateDir per account")
+		}
+		for _, path := range other.paths() {
+			if seen[path] || inside(f.StateDir, path) {
+				return f, fmt.Errorf("use separate account files outside state directories")
+			}
+		}
+		for path := range seen {
+			if inside(other.StateDir, path) {
+				return f, fmt.Errorf("mount account files outside state directories")
+			}
 		}
 	}
 	p.files = append(p.files, f)
-	for _, other := range p.files {
-		if f.CredentialsFile == other.EncryptionKeyFile || other.CredentialsFile == f.EncryptionKeyFile ||
-			inside(other.StateDir, f.EncryptionKeyFile) || inside(other.StateDir, f.CredentialsFile) ||
-			inside(f.StateDir, other.EncryptionKeyFile) || inside(f.StateDir, other.CredentialsFile) {
-			return f, fmt.Errorf("mount distinct secret files outside account state directories")
-		}
-	}
 	return f, nil
+}
+
+func (f AccountFiles) paths() []string {
+	return []string{f.EncryptionKeyFile, f.CredentialsFile, f.DevicesFile}
+}
+
+// An account can take its alias map from camera configuration or a mounted
+// document. Never merge partial mappings or guess a device from list order.
+func validateMapping(credentialsFile, devicesFile string, ids map[string]string, aliases []string) error {
+	if devicesFile != "" && len(ids) > 0 {
+		return fmt.Errorf("choose either devicesFile or per-camera deviceId")
+	}
+	if len(ids) == 0 {
+		if len(aliases) > 0 && credentialsFile != "" && devicesFile == "" {
+			return fmt.Errorf("credentialsFile requires deviceId on every camera or a devicesFile")
+		}
+		return nil
+	}
+	seen := make(map[string]bool)
+	for _, alias := range aliases {
+		id := ids[alias]
+		if id == "" || strings.TrimSpace(id) != id || seen[id] {
+			return fmt.Errorf("supply a distinct non-empty deviceId on every camera in this account")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func inside(dir, path string) bool {

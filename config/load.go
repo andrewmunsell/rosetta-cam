@@ -53,6 +53,7 @@ type camera struct {
 	Codec             rc.Codec                 `yaml:"codec"`
 	Account           string                   `yaml:"account"`
 	Device            string                   `yaml:"device"`
+	DeviceID          *string                  `yaml:"deviceId"`
 	LiveVideo         *bool                    `yaml:"liveVideo"`
 	FollowLiveView    *bool                    `yaml:"followLiveView"`
 	Type              string                   `yaml:"type"`

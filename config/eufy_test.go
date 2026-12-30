@@ -140,24 +140,60 @@ func TestAccountCredentialsPath(t *testing.T) {
 	t.Setenv("PATH", "")
 	const field = "country: US"
 	with := func(path string) string {
-		return strings.Replace(withEufy, field, field+", credentialsFile: "+path, 1)
+		return strings.Replace(withEufy, field, field+", devicesFile: mappings/home.json, credentialsFile: "+path, 1)
 	}
 	path := writeConfig(t, with("secrets/./home.credentials.json"))
 	plan, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Eufy["home"].CredentialsFile != filepath.Join(filepath.Dir(path), "secrets/home.credentials.json") {
+	if plan.Eufy["home"].DevicesFile != filepath.Join(filepath.Dir(path), "mappings/home.json") ||
+		plan.Eufy["home"].CredentialsFile != filepath.Join(filepath.Dir(path), "secrets/home.credentials.json") {
 		t.Fatal("credentialsFile did not resolve relative to the YAML")
 	}
 	for _, invalid := range []string{
-		with("' '"), with("secrets/key"), with("data/home/file"), with("data/home"),
+		with("' '"), with("secrets/key"), with("mappings/home.json"), with("data/home/file"), with("data/home"),
 		with("{email: test, password: test}"),
 		strings.Replace(with("data/other/file"), "cameras:\n", "      other: {country: US, stateDir: data/other, encryptionKeyFile: other.key}\ncameras:\n", 1),
 		strings.Replace(with("other.key"), "cameras:\n", "      other: {country: US, stateDir: data/other, encryptionKeyFile: other.key}\ncameras:\n", 1),
 	} {
 		if _, err := config.Load(writeConfig(t, invalid)); !errors.Is(err, rc.ErrInvalid) {
 			t.Fatalf("expected invalid credential configuration, got %v", err)
+		}
+	}
+}
+
+func TestCameraMappingsIndependentFromCredentials(t *testing.T) {
+	example, err := config.Load("../examples/file-login/rosetta.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := example.Eufy["home"]; a.DeviceIDs["yard"] == "" || a.CredentialsFile == "" {
+		t.Fatal("file login example must supply camera configuration and a separate login file")
+	}
+	account := strings.Replace(withEufy, "country: US", "country: US, credentialsFile: secrets/home.json", 1)
+	one := strings.Replace(account, "device: yard", "device: yard, deviceId: CAMERA_ONE", 1)
+	both := strings.Replace(one, "device: gate", "device: gate, deviceId: CAMERA_TWO", 1)
+	for _, data := range []string{both, strings.Replace(both, ", credentialsFile: secrets/home.json", "", 1)} {
+		plan, err := config.Load(writeConfig(t, data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := plan.Eufy["home"]
+		if a.DeviceIDs["yard"] != "CAMERA_ONE" || a.DeviceIDs["gate"] != "CAMERA_TWO" || a.DevicesFile != "" {
+			t.Fatal("missing camera mapping")
+		}
+	}
+	for _, data := range []string{
+		account, one,
+		strings.Replace(both, "CAMERA_TWO", "CAMERA_ONE", 1),
+		strings.Replace(both, "CAMERA_TWO", "''", 1),
+		strings.Replace(both, "type: sim", "type: sim, deviceId: CAMERA_THREE", 1),
+		strings.Replace(both, "country: US", "country: US, devicesFile: cameras.json", 1),
+		strings.Replace(account, "country: US", "country: US, devicesFile: data/home/mappings", 1),
+	} {
+		if _, err := config.Load(writeConfig(t, data)); !errors.Is(err, rc.ErrInvalid) || strings.Contains(err.Error(), "CAMERA_") {
+			t.Fatalf("invalid or disclosed camera mapping: %v", err)
 		}
 	}
 }

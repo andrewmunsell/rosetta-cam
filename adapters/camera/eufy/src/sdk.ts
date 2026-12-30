@@ -4,7 +4,7 @@ import {
   PushClient, resolveDevice, SessionExpiredError,
   type FcmCredentials, type MegaClientConfig, type PersistedPush, type PersistedSession, type PushEvent,
 } from '@mega-yfue/eufy-sdk'
-import { CredentialsError, matchesAccount, provisionAccount, readCredentials } from '../../shared/credentials.mts'
+import { bindDevices, CredentialsError, readCredentials, readDevices, sameDevices, type AccountSources } from '../../shared/credentials.mts'
 import type { Account, Vault } from './state.ts'
 
 export type Prompt = (label: string, secret: boolean, image?: string) => Promise<string>
@@ -103,32 +103,53 @@ async function authenticate(account: Account, vault: Vault, { email, password }:
   return { cameras, session: { cloud: saved } satisfies Session }
 }
 
-// A matching saved account can try its token first. If it is expired, the
-// caller may renew once, before any online events. Re-read the file then so
-// the watch loop never has to retain a password.
-export async function prepareAccount(account: Account, vault: Vault, file: string, aliases: string[],
+// Validate camera changes with the saved token, independently of whether a
+// password is mounted. A changed email must never reuse another account's token.
+export async function prepareAccount(account: Account, vault: Vault, source: AccountSources, aliases: string[],
   signal: AbortSignal, transport = sdk, renew = false): Promise<boolean> {
-  const request = readCredentials(file, account.stateDir, aliases, fields => {
-    const { email, password } = fields
-    if (Object.keys(fields).length !== 2 || typeof email !== 'string' || !email.trim() ||
-        typeof password !== 'string' || !password) throw new CredentialsError('credentials_invalid')
-    return { identity: email.trim(), credentials: { email: email.trim(), password } }
-  })
-  const matched = matchesAccount(vault.state, request)
-  if (!renew && matched) return true
-  if (renew && !matched) throw new CredentialsError('credentials_devices')
+  const devices = readDevices(source, account.stateDir, aliases)
+  const login = source.credentialsFile === undefined ? undefined :
+    readCredentials(source.credentialsFile, account.stateDir, fields => {
+      const { email, password } = fields
+      if (Object.keys(fields).length !== 2 || typeof email !== 'string' || !email.trim() ||
+          typeof password !== 'string' || !password) throw new CredentialsError('credentials_invalid')
+      return { email: email.trim(), password }
+    })
+
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)])
-  await provisionAccount(vault, request, async credentials => {
-    deadline.throwIfAborted()
-    try {
-      const { session, cameras } = await startup(authenticate(account, vault, credentials, transport), deadline)
-      return { session, ids: new Set(cameras.map(camera => camera.serial)) }
-    } catch (error) {
-      if (error instanceof CredentialsError) throw error
-      if (signal.aborted) throw signal.reason
-      throw new CredentialsError('credentials_rejected')
+  deadline.throwIfAborted()
+  const saved = vault.state.session as Session | undefined
+  const matching = saved?.cloud && (!login || vault.state.identity === login.email)
+  const unchanged = sameDevices(vault.state.devices, devices)
+  if (renew && (!matching || !unchanged)) throw new CredentialsError('credentials_devices')
+  if (!renew && matching) {
+    if (unchanged) return true
+    const store = new MemorySessionStore()
+    store.save(saved.cloud)
+    const cloud = transport.cloud({
+      email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid,
+    })
+    if (cloud.auth) {
+      try {
+        const cameras = await startup(inventory(cloud), deadline)
+        const token = store.load()
+        if (!token) throw new PairingRequired()
+        await bindDevices(vault, devices, cameras.map(c => c.serial), { ...saved, cloud: token }, vault.state.identity)
+        return true
+      } catch (error) {
+        if (!(error instanceof SessionExpiredError)) throw error
+        if (error.contended || error.retryAfterMs > 0) throw new PairingRequired()
+      }
     }
+  }
+  if (!login) throw new PairingRequired()
+  deadline.throwIfAborted()
+  const result = await startup(authenticate(account, vault, login, transport), deadline).catch(error => {
+    if (error instanceof CredentialsError) throw error
+    if (signal.aborted) throw signal.reason
+    throw new CredentialsError('credentials_rejected')
   })
+  await bindDevices(vault, devices, result.cameras.map(c => c.serial), result.session, login.email)
   return false
 }
 
