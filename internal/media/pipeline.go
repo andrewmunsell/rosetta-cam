@@ -53,6 +53,7 @@ type Pipeline struct {
 	cfg   Config
 	accel Acceleration
 	limit *Limiter
+	ready chan struct{} // an independent picture can start a decoder between ticks
 
 	mu          sync.Mutex
 	state       rc.State
@@ -77,7 +78,7 @@ type Pipeline struct {
 }
 
 func NewPipeline(cfg Config, accel Acceleration, limit *Limiter) *Pipeline {
-	return &Pipeline{cfg: cfg, accel: accel, limit: limit, state: rc.Sleeping}
+	return &Pipeline{cfg: cfg, accel: accel, limit: limit, state: rc.Sleeping, ready: make(chan struct{}, 1)}
 }
 
 func (p *Pipeline) Stats() Stats { p.mu.Lock(); defer p.mu.Unlock(); return p.stats }
@@ -139,16 +140,22 @@ func (p *Pipeline) Submit(u rc.Update) {
 		// JPEGs are independent. Decode only the latest one per output tick.
 		p.pending = []rc.Frame{u.Frame}
 		p.bytes = len(u.Frame.JPEG)
-		return
+	} else {
+		// Only the most recent preview (p.last) is useful for snapshots.
+		u.Frame.JPEG = nil
+		if len(p.pending) >= maxQueued || p.bytes+len(v.Data) > maxBytes {
+			p.stats.Drops += uint64(len(p.pending))
+			p.invalidate()
+		}
+		p.pending = append(p.pending, u.Frame)
+		p.bytes += len(v.Data)
 	}
-	// Only the most recent preview (p.last) is useful for snapshots.
-	u.Frame.JPEG = nil
-	if len(p.pending) >= maxQueued || p.bytes+len(v.Data) > maxBytes {
-		p.stats.Drops += uint64(len(p.pending))
-		p.invalidate()
+	if p.active == nil && (v == nil || v.Keyframe) {
+		select {
+		case p.ready <- struct{}{}:
+		default:
+		}
 	}
-	p.pending = append(p.pending, u.Frame)
-	p.bytes += len(v.Data)
 }
 
 func (p *Pipeline) cardFor(state rc.State) *statusCard {
@@ -356,6 +363,30 @@ func (s *session) canReplay(p *Pipeline) bool {
 	return !s.replayClosed && len(s.initial)+len(p.pending) <= maxQueued && s.initialBytes+p.bytes <= maxBytes
 }
 
+// Queue a prefix of the input in decode order. Always encode the first
+// independent picture by itself, even if the source delivered a burst.
+func (s *session) enqueue(p *Pipeline, count int, allowReplay bool) {
+	batch := p.pending[:count:count]
+	size := p.bytes
+	if count == len(p.pending) {
+		p.pending, p.bytes = nil, 0
+	} else if count == 1 {
+		// Video burst. The remaining pictures still depend on this one.
+		p.pending = p.pending[1:]
+		p.bytes -= len(batch[0].Video.Data)
+	} else {
+		// Dynamic cadence holds back only the last picture.
+		p.pending = []rc.Frame{p.pending[count]}
+		p.bytes = len(p.pending[0].Video.Data)
+	}
+	if allowReplay && !s.replayClosed {
+		s.initial = append(s.initial, batch...)
+		s.initialBytes += size - p.bytes
+	}
+	s.jobs <- job{frames: batch, refresh: s.cadence.refresh(), fps: s.cadence.fps}
+	s.inflight = true
+}
+
 // step runs under the input lock. It never blocks on worker I/O.
 func (s *session) step(p *Pipeline, now time.Time, allowReplay, dynamic bool) result {
 	var r result
@@ -390,21 +421,11 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay, dynamic bool) re
 		return r
 	}
 	if !s.inflight && s.cadence.due(len(p.pending) != 0) {
-		if allowReplay && !s.replayClosed {
-			s.initial = append(s.initial, p.pending...)
-			s.initialBytes += p.bytes
+		count := len(p.pending)
+		if s.cadence.keepLast(p.pending) {
+			count--
 		}
-		batch := p.pending
-		p.pending, p.bytes = nil, 0
-		if s.cadence.keepLast(batch) {
-			// A variable IDR has already closed the recovery buffer.
-			last := len(batch) - 1
-			p.pending = []rc.Frame{batch[last]}
-			p.bytes = len(batch[last].Video.Data)
-			batch = batch[:last:last]
-		}
-		s.jobs <- job{frames: batch, refresh: s.cadence.refresh(), fps: s.cadence.fps}
-		s.inflight = true
+		s.enqueue(p, count, allowReplay)
 	}
 	return r
 }
@@ -519,15 +540,18 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 	defer ticker.Stop()
 	var timeline timeline90k
 	for {
+		early := false
 		if timeline.started {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
+			case <-p.ready:
+				early = true
 			case <-ticker.C:
 			}
 		}
 		now := time.Now()
-		if timing.SourceFPS != nil {
+		if !early && timing.SourceFPS != nil {
 			if measured := timing.SourceFPS(); measured >= 1 && measured <= MaxFPS {
 				if measured != cfg.FPS {
 					calibrate <- measured
@@ -535,8 +559,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 				timing.SourceFPS = nil
 			}
 		}
-		dynamic := timing.Dynamic != nil && timing.Dynamic()
-		pts := timeline.next(rate)
+		dynamic := !early && timing.Dynamic != nil && timing.Dynamic()
 		p.mu.Lock()
 		if child != nil && child.epoch != p.epoch {
 			// A closing decoder may finish its bounded readback while
@@ -555,6 +578,20 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 			}
 		}
 		state := p.state
+		replay := k.backend == "intel" && a.Fallback == "software"
+		if state == rc.Live && child == nil && !now.Before(retry) {
+			child = p.admit(ctx, k)
+			if child != nil {
+				child.enqueue(p, 1, replay)
+			}
+		}
+		// A wake signal only overlaps worker startup with the remaining
+		// frame period. Publication and both clocks still run on ticks.
+		if early {
+			p.mu.Unlock()
+			continue
+		}
+		pts := timeline.next(rate)
 		nextRate := p.standard[rc.Sleeping].fps()
 		dynamic = dynamic && nextRate > 1
 		if rate != nextRate {
@@ -568,11 +605,8 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		}
 		var r result
 		if state == rc.Live {
-			if child == nil && !now.Before(retry) {
-				child = p.admit(ctx, k)
-			}
 			if child != nil {
-				r = child.step(p, now, k.backend == "intel" && a.Fallback == "software", dynamic)
+				r = child.step(p, now, replay, dynamic)
 				if r.err != nil {
 					p.mu.Unlock()
 					stop()
