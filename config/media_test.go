@@ -1,10 +1,53 @@
 package config_test
 
 import (
+	"strings"
 	"testing"
 
 	"rosettacam/config"
+	"rosettacam/virtualcam"
 )
+
+func TestDynamicTimingPerCamera(t *testing.T) {
+	t.Setenv("PATH", "")
+	doc := withEufy + `  main:
+    type: onvif
+    cameras: [garden]
+    onvif: {advertisedHost: 192.0.2.10, username: test, passwordFile: garden.password}
+  other:
+    type: onvif
+    cameras: [side]
+    onvif: {advertisedHost: 192.0.2.10, onvifPort: 8081, rtspPort: 8555, username: test, passwordFile: side.password}
+`
+	for _, modes := range [][2]string{{"", ""}, {"auto", "always"}, {"always", "never"}, {"never", "auto"}} {
+		input := doc
+		for i, key := range []string{"device: yard", "side: {type: sim"} {
+			if modes[i] != "" {
+				input = strings.Replace(input, key, key+", dynamicTiming: "+modes[i], 1)
+			}
+		}
+		plan, err := config.Load(writeConfig(t, input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range []string{"main", "other"} {
+			want := modes[i]
+			if want == "" {
+				want = "auto"
+			}
+			device := plan.Config.Recorders[id].Adapter.(*virtualcam.Device)
+			if got := device.DynamicTiming(); string(got) != want {
+				t.Fatalf("%s got %s, want %s", id, got, want)
+			}
+		}
+	}
+	for _, bad := range []string{"sometimes", "true", "1"} {
+		input := strings.Replace(doc, "device: gate", "device: gate, dynamicTiming: "+bad, 1)
+		if _, err := config.Load(writeConfig(t, input)); err == nil || !strings.Contains(err.Error(), "dynamicTiming") {
+			t.Errorf("expected rejection even for unmapped ONVIF camera, got %v", err)
+		}
+	}
+}
 
 func TestMediaOptions(t *testing.T) {
 	const base = `apiVersion: rosettacam/v1

@@ -48,16 +48,17 @@ type document struct {
 }
 
 type camera struct {
-	Codec          rc.Codec      `yaml:"codec"`
-	Account        string        `yaml:"account"`
-	Device         string        `yaml:"device"`
-	LiveVideo      *bool         `yaml:"liveVideo"`
-	FollowLiveView *bool         `yaml:"followLiveView"`
-	Type           string        `yaml:"type"`
-	Group          string        `yaml:"group"`
-	SelfWakeOnly   bool          `yaml:"selfWakeOnly"`
-	Latency        time.Duration `yaml:"latency"`
-	Interval       time.Duration `yaml:"interval"`
+	DynamicTiming  virtualcam.DynamicTiming `yaml:"dynamicTiming"`
+	Codec          rc.Codec                 `yaml:"codec"`
+	Account        string                   `yaml:"account"`
+	Device         string                   `yaml:"device"`
+	LiveVideo      *bool                    `yaml:"liveVideo"`
+	FollowLiveView *bool                    `yaml:"followLiveView"`
+	Type           string                   `yaml:"type"`
+	Group          string                   `yaml:"group"`
+	SelfWakeOnly   bool                     `yaml:"selfWakeOnly"`
+	Latency        time.Duration            `yaml:"latency"`
+	Interval       time.Duration            `yaml:"interval"`
 }
 
 type recorder struct {
@@ -140,6 +141,9 @@ func (d document) build(base string) (*Plan, error) {
 		}
 	}
 	for id, c := range d.Cameras {
+		if err := c.DynamicTiming.Validate(); err != nil {
+			return nil, fmt.Errorf("cameras.%s: %w", id, err)
+		}
 		if c.Type == "eufy" {
 			cfg.Cameras[id] = rc.Camera{Group: c.Group, Adapter: bound[c.Account][c.Device]}
 			continue
@@ -190,7 +194,9 @@ func (d document) build(base string) (*Plan, error) {
 			}
 			opts := *r.ONVIF
 			opts.Acceleration, opts.Limiter = acceleration, limit
-			if c := d.Cameras[r.Cameras[0]]; c.Type == "sim" {
+			c := d.Cameras[r.Cameras[0]]
+			opts.DynamicTiming = c.DynamicTiming
+			if c.Type == "sim" {
 				for id, stream := range opts.Streams {
 					if tier, ok := simQualities[stream.SourceQuality]; ok {
 						if stream.Width == 0 && stream.Height == 0 {

@@ -37,6 +37,25 @@ type profile struct {
 // Acceleration selects the media worker backend.
 type Acceleration = media.Acceleration
 
+// DynamicTiming controls all profiles of one camera. The zero value requires
+// every reader of a profile to explicitly request dynamic timing.
+type DynamicTiming string
+
+const (
+	TimingAuto   DynamicTiming = "auto"
+	TimingAlways DynamicTiming = "always"
+	TimingNever  DynamicTiming = "never"
+)
+
+func (t DynamicTiming) Validate() error {
+	switch t {
+	case "", TimingAuto, TimingAlways, TimingNever:
+		return nil
+	default:
+		return fmt.Errorf("dynamicTiming must be auto, always or never")
+	}
+}
+
 // Limiter caps concurrent live transcodes across a set of virtual cameras.
 type Limiter = media.Limiter
 
@@ -47,6 +66,7 @@ func NewLimiter(n int) (*Limiter, error) { return media.NewLimiter(n) }
 type Config struct {
 	Limiter             *Limiter          `yaml:"-"`
 	Acceleration        Acceleration      `yaml:"-"`
+	DynamicTiming       DynamicTiming     `yaml:"-"`
 	Name                string            `yaml:"name"`
 	Identity            string            `yaml:"identity"`
 	ListenHost          string            `yaml:"listenHost"`
@@ -137,6 +157,12 @@ func (d *Device) Qualities() []string {
 }
 
 func New(camera string, cfg Config) (*Device, error) {
+	if err := cfg.DynamicTiming.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.DynamicTiming == "" {
+		cfg.DynamicTiming = TimingAuto
+	}
 	if err := media.ValidateClock(); err != nil {
 		return nil, err
 	}
@@ -216,6 +242,9 @@ func (d *Device) baseURL() string {
 func (d *Device) StreamURL() string {
 	return "rtsp://" + hostPort(d.cfg.AdvertisedHost, d.cfg.AdvertisedRTSPPort) + "/" + d.camera
 }
+
+// DynamicTiming returns the configured policy, independent of current readers.
+func (d *Device) DynamicTiming() DynamicTiming { return d.cfg.DynamicTiming }
 
 // Ready closes after the first complete keyframe can be described to clients.
 func (d *Device) Ready() <-chan struct{} { return d.ready }

@@ -21,6 +21,12 @@ import (
 // Keep one reader open through shared and exclusive playback, including a
 // real transcode. Measure the RTP timeline rather than local arrival jitter.
 func TestDynamicRTSPCadence(t *testing.T) {
+	for _, policy := range []DynamicTiming{TimingAuto, TimingAlways, TimingNever} {
+		t.Run(string(policy), func(t *testing.T) { checkDynamicTiming(t, policy) })
+	}
+}
+
+func checkDynamicTiming(t *testing.T, policy DynamicTiming) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil && os.Getenv("ROSETTA_MEDIA_TEST") != "1" {
 		t.Skip("requires ffmpeg with libx264")
 	}
@@ -28,6 +34,7 @@ func TestDynamicRTSPCadence(t *testing.T) {
 	defer cancel()
 	secret := rand.Text()
 	device := newLoopbackDevice(t, "yard", secret)
+	device.cfg.DynamicTiming = policy
 	camera := encoded.NewCamera("yard")
 	const sourceFPS = 10
 	clip, err := encoded.Generate(ctx, rc.CodecH264, 320, 180, sourceFPS, 192)
@@ -123,10 +130,21 @@ func TestDynamicRTSPCadence(t *testing.T) {
 		}
 	}
 
-	_, dynamic := play("?videozfpsmode=dynamic&videozminfps=1")
+	const query = "?videozfpsmode=dynamic&videozminfps=1"
+	step := uint32(90000 / device.cfg.Video.FPS)
+	switch policy {
+	case TimingAlways:
+		_, plain := play("")
+		expect("forced dynamic for plain reader", plain, 90000, 2)
+		return
+	case TimingNever:
+		_, requested := play(query)
+		expect("forced fixed despite request", requested, step, 4)
+		return
+	}
+	_, dynamic := play(query)
 	expect("sleep", dynamic, 90000, 2)
 	plain, fixed := play("")
-	step := uint32(90000 / device.cfg.Video.FPS)
 	expect("mixed dynamic reader", dynamic, step, 4)
 	expect("mixed plain reader", fixed, step, 4)
 	plain.Close()

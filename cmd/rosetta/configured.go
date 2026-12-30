@@ -78,7 +78,7 @@ func runPlan(ctx context.Context, out io.Writer, plan *config.Plan, dir string) 
 		if !ok {
 			if device, ok := binding.Adapter.(*virtualcam.Device); ok {
 				output.Lock()
-				fmt.Fprintf(out, "%s configured for %s and %s\n", id, device.DeviceURL(), device.StreamURL())
+				fmt.Fprintf(out, "%s configured for %s and %s (dynamicTiming=%s)\n", id, device.DeviceURL(), device.StreamURL(), device.DynamicTiming())
 				output.Unlock()
 			}
 			binding.Adapter = service{binding.Adapter, cancel}
