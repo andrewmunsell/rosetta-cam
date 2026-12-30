@@ -78,7 +78,7 @@ The track's SETUP query must preserve both parameters. A minimum of `0` is also 
 
 Readers on the same profile share one H.264 stream. In `auto` mode an ordinary reader restores the normal cadence, and disconnecting it allows dynamic operation again. A reader on another profile has no effect. The `always` and `never` overrides ignore reader requests. No capture or additional encoder starts when a reader joins.
 
-- Stable sleeping, waking and unavailable cards repeat their independent keyframe once per second. Card changes can send a fresh keyframe sooner. Motion and new frames are checked at the normal rate.
+- Sleeping, waking and unavailable cards alternate between two cached keyframes, one per second. Card changes can send a fresh keyframe sooner. Motion and new frames are checked at the normal rate.
 - Live video follows source updates up to the profile's measured or configured rate. Rosetta skips duplicate encoder ticks before encoding and consumes compressed reference pictures in order. It can hold one picture from a burst for the next tick. A stalled live input gets a heartbeat after a second while the camera state machine handles timeouts.
 - The Eufy adapter uses differences between valid device timestamps, falling back to arrival intervals. The media pipeline bounds clock corrections to less than one output tick. Missing, reordered or discontinuous timestamps fall back to the local clock. JPEG simulators use the proxy's JPEG update clock.
 - The output keeps a continuous 90 kHz RTP timeline. Dynamic mode starts on an independent frame with compatible H.264 timing. Incompatible encoder timing keeps regular output. Reduced frame count does not imply a proportional reduction in bandwidth. A full keyframe still travels each second.
@@ -87,7 +87,9 @@ Readers on the same profile share one H.264 stream. In `auto` mode an ordinary r
 
 ## What runs while the camera sleeps
 
-On startup the [cache](../internal/media/cache.go) draws the blue sleeping, waking and unavailable cards at each output resolution. The worker receives lossless PNG artwork and encodes a closed, one-second group of H.264 pictures per card. Matching profiles can share these generic loops. Each has its own playback position and RTP timestamps.
+Two blocks inside the upper-right corner of the sleeping, waking and unavailable cards light up in turn. The bright block switches sides once per second at every supported frame rate. This shows that the recorder is receiving fresh video from Rosetta. The battery camera can still be asleep or offline. Live footage has no added indicator.
+
+On startup the [cache](../internal/media/cache.go) draws both positions on the blue cards at each output resolution. The worker receives lossless PNG artwork and encodes a closed, one-second group of H.264 pictures per position. Fixed timing plays each group in full. At 1 fps, dynamic playback sends just the first keyframe of each group. Changes to the artwork or playback policy can send a keyframe immediately without resetting the alternating pattern. ONVIF snapshots use the cached JPEG for the current position. Matching profiles can share these generic loops. Each has its own playback position and RTP timestamps.
 
 When live video ends, each profile takes one final picture from its decoder, including any frames queued after the last output tick. A usable snapshot can serve as a fallback. Rosetta [softens and dims the scene](../internal/picture/backdrop.go) once and draws the sleeping and waking overlays on that same background at the profile's resolution. The previous sleeping card can appear briefly while the selected encoder prepares both loops. Rosetta switches the pair together. Each starts with a keyframe. The unavailable card remains blue.
 
