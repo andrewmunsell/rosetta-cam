@@ -52,6 +52,8 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 A [Eufy camera](eufy.md) requires an `account` from `adapters.eufy.accounts` and a `device` alias unique within that account. Supply a two-letter uppercase `country`, `stateDir` and `encryptionKeyFile` for each account. Paths resolve relative to the YAML file. Assign the aliases during pairing. Passwords, camera serials and tokens stay out of YAML. Only Eufy cameras accept the optional boolean [`liveVideo`](eufy.md#enable-motion-video). The default, `false`, keeps the camera event-only. Setting it to `true` permits the core to open a stream for motion or authorized library demand. It does not grant wake permission to ONVIF clients. Simulator events cannot target a Eufy source.
 
+For T8160 cameras on a T8030, [`followLiveView: true`](eufy.md#follow-eufy-live-view) also follows external live viewers using a parallel stream. It requires `liveVideo: true` and defaults to false.
+
 `recorders` is an optional map. Each entry requires a type and a nonempty `cameras` list of distinct configured camera IDs.
 
 - **sim** keeps the latest frame per camera. Set `history` to retain more updates per camera. The CLI prints state changes. Scheduled viewer events require `allowDemand: true` and only work on mapped cameras. A recorder is passive by default.

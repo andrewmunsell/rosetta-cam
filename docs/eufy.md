@@ -23,8 +23,27 @@ A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** dur
 - **Battery use.** Each distinct detection restarts [`policy.motionHold`](configuration.md#motion-video-duration) (default 30 seconds), including connection time. The session still ends by `maxLive`. The alarm clears separately after `alarmTimeout`. A longer hold increases battery use.
 - **Early stream end.** After video arrives, a station stop without an error or a peer close releases the motion hold. Rosetta Cam waits for fresh motion before waking the camera again. Eufy can also end a stream during a reconnect, so this signal alone cannot confirm physical sleep. Failed starts, timeouts and explicit SDK errors remain retryable within the hold.
 - **Hub capacity.** Give cameras on the same HomeBase the same `group` to allow one pull at a time. A competing camera can run out of hold time while waiting. Concurrent live video on one HomeBase remains unverified.
-- **App views.** Opening Protect, an RTSP reader or a snapshot URL stays passive. Rosetta Cam also has no signal that a user opened Eufy's own live view. It cannot attach to that session. NVR live-view wake remains unsupported.
+- **App views.** Opening Protect, an RTSP reader or a snapshot URL stays passive. See below to follow a view opened from Eufy.
 - **Failures.** A missing stream or lost connection can show **Unavailable**. Look for `stream_ended`, `first_frame_timeout`, `stalled` or `offline` in the monitor log. Consider `policy.retryDelay: 5s` to space retries during a hold. Disable `liveVideo` if a device repeatedly fails to stream.
+
+## Follow Eufy live view
+
+For an eufyCam 3 (T8160) on a HomeBase 3 (T8030), enable both options in the camera entry. `followLiveView` defaults to false.
+
+```yaml
+cameras:
+  yard:
+    type: eufy
+    account: home
+    device: yard
+    group: homebase
+    liveVideo: true
+    followLiveView: true
+```
+
+Rosetta Cam keeps one control connection per selected HomeBase. It checks the station and channel on [HomeBase viewer-count messages](https://github.com/abz2much/anker-eufy-security/blob/main/docs/protocol/media.md). The count identifies an external stream, not a person or app. **Any external viewer can cause live pictures to reach the NVR**, where they may be recorded. The worker never forwards app credentials or takes control of another viewer's session.
+
+An external viewer starts a separate video pull or shares Rosetta Cam's existing pull. The worker subtracts its own viewer from the count. Closing the last external view releases this demand. An overlapping motion hold or authorized viewer can keep the stream open. The follow feature raises no ONVIF motion alarm and is independent of `motionHold`. The `maxLive` battery limit still applies. A lost control connection clears external demand. If a notification is missed, the view can be missed or continue until the hard limit. Open the app after the proxy is online when testing. Other camera and HomeBase models are unsupported.
 
 ## Pair in Docker
 

@@ -16,6 +16,16 @@
 
 UniFi Protect is the first recorder test target. The [Protect API review](architecture.md#recorder-trigger-evidence) did not establish a per-camera viewer signal. Rosetta Cam v1 includes no native app wake integration for any NVR. Frigate is listed to avoid confusion with the [separate Frigate bridge](https://github.com/ljlongwing/eufy-frigate-battery-bridge). Its behavior does not establish Rosetta Cam compatibility.
 
+## Does opening the Eufy app show live video on the NVR?
+
+| Camera and recorder | Follow Eufy live view |
+| --- | --- |
+| T8160 via T8030 and UniFi Protect | Verified with [`followLiveView`](eufy.md#follow-eufy-live-view) enabled |
+| T8160 via T8030 and other NVRs | Untested |
+| Other Eufy combinations | Unsupported |
+
+On December 29, 2026, the HomeBase viewer count went from one to two during a separate pull, then back to one and zero as each viewer left. The app kept playing. In the integrated test the proxy received live video 2.86 seconds after the viewer signal, both apps displayed video, and closing or backgrounding Eufy returned the proxy to sleep. Motion stayed false. This measures source startup, not display latency. Opening Protect alone still cannot wake the camera.
+
 ## Which features work together?
 
 Read across one pairing. Motion video means the picture switches to live footage on a camera event. An ONVIF alarm means the NVR receives and clears the motion event. Either can succeed independently.
