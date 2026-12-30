@@ -1,0 +1,128 @@
+"""Exercise the private framed protocol, including one uninterrupted decoder.
+
+Run make test with ROSETTA_INTEL_TEST=/dev/dri/renderD128 to require the
+same tests on a physical Intel device. The tests never fall back silently.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+import os
+import re
+from struct import pack, unpack_from
+from subprocess import PIPE, run
+import unittest
+
+
+WORKER = Path(__file__).with_name("rosetta-media").resolve()
+DEVICE = os.environ.get("ROSETTA_INTEL_TEST")
+JPEG, H264, HEVC, TICK, SNAPSHOT = range(1, 6)
+
+
+def message(op, data=b""):
+    return pack(">BI", op, len(data)) + data
+
+
+def launch(backend, device, data):
+    return run([WORKER, "320", "180", "10", "750", backend, device],
+               input=data, stdout=PIPE, stderr=PIPE, timeout=20)
+
+
+def ffmpeg(*args, data=b""):
+    return run(["ffmpeg", "-v", "error", "-xerror", "-threads", "1",
+                *args, "-threads", "1", "pipe:1"],
+               input=data, stdout=PIPE, check=True, timeout=20).stdout
+
+
+@lru_cache
+def fixture(op, size, color="white", count=1):
+    encode = {
+        JPEG: ["-f", "mjpeg"],
+        H264: ["-c:v", "libx264", "-x264-params", "aud=1", "-f", "h264"],
+        HEVC: ["-c:v", "libx265", "-x265-params",
+               "pools=none:aud=1:frame-threads=1:log-level=error", "-f", "hevc"],
+    }
+    data = ffmpeg("-f", "lavfi", "-i", f"color={color}:size={size}:rate=10",
+                  "-frames:v", str(count), "-bf", "0", *encode[op])
+    if count == 1:
+        return [data]
+    delimiter = b"\x09" if op == H264 else b"\x46\x01"
+    starts = [m.start() for m in re.finditer(b"\x00\x00\x00?\x01" + delimiter, data)]
+    assert len(starts) == count, starts
+    starts[0] = 0
+    starts.append(len(data))
+    return [data[a:b] for a, b in zip(starts, starts[1:])]
+
+
+def grayscale(codec, data):
+    return ffmpeg("-f", codec, "-i", "pipe:0", "-pix_fmt", "gray", "-f", "rawvideo", data=data)
+
+
+class Protocol(unittest.TestCase):
+    def test_rejects_bad_input(self):
+        for data in [b"\x01", message(0), message(TICK, b"bad"), message(H264),
+                     pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"),
+                     message(HEVC, b"oops"), message(H264, b"malformed")]:
+            result = launch("software", "-", data)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"media processing failed", result.stderr)
+
+    def test_no_implicit_fallback(self):
+        result = launch("intel", "/dev/dri/invalid", message(TICK))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"VA-API device", result.stderr)
+
+    def exchange(self, requests, backend, device):
+        result = launch(backend, device, b"".join(requests))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replies = []
+        offset = 0
+        for request in requests:
+            n, = unpack_from(">I", result.stdout, offset)
+            if request[0] < TICK:
+                self.assertEqual(n, 0)
+            offset += 4
+            replies.append(result.stdout[offset:offset+n])
+            offset += n
+        self.assertEqual(len(result.stdout), offset)
+        return replies
+
+    def test_transcode(self):
+        for op in (JPEG, H264, HEVC):
+            requests = [message(TICK), message(SNAPSHOT)]
+            for frame in fixture(op, "320x240", count=1 if op == JPEG else 4):
+                requests.append(message(op, frame))
+            requests += [message(TICK)] * 7 + [message(SNAPSHOT)]
+            requests += [message(op, fixture(op, "640x360", "black")[0])]
+            requests += [message(TICK)] * 5
+            for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+                with self.subTest(backend=backend, op=op):
+                    replies = self.exchange(requests, backend, device)
+                    self.assertEqual(replies[:2], [b"", b""])
+                    video = [reply for request, reply in zip(requests, replies)
+                             if request[0] == TICK][1:]
+                    self.assertEqual(len(video), 12)
+                    for i, frame in enumerate(video):
+                        nals = [nal[0] & 31 for nal in re.split(b"\x00\x00\x00?\x01", frame) if nal]
+                        if i % 10 == 0:
+                            self.assertTrue({5, 7, 8}.issubset(nals), nals)
+                        else:
+                            self.assertIn(1, nals)
+                    raw = grayscale("h264", b"".join(video))
+                    self.assertEqual(len(raw), 320 * 180 * 12)
+                    for i in range(12):
+                        row = raw[(i * 180 + 90) * 320:][:320]
+                        self.assertLess(row[10], 30)
+                        if i < 7:
+                            self.assertGreater(row[160], 220)
+                            self.assertLess(row[300], 30)
+                        else:
+                            self.assertLess(row[160], 30)
+                    jpg = grayscale("mjpeg", replies[-7])
+                    self.assertEqual(len(jpg), 480 * 270)
+                    self.assertGreater(jpg[135 * 480 + 240], 220)
+                    self.assertLess(jpg[135 * 480 + 10], 30)
+
+
+if __name__ == "__main__":
+    unittest.main()
