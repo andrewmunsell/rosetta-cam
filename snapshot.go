@@ -72,23 +72,23 @@ func (p *Proxy) scheduledSnapshot(id string, c *source, now time.Time, busy map[
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, min(p.policy.FirstFrameTimeout, p.policy.MaxLive))
 	s.cancel = cancel
-	rates := newFrameRateSamples(c.tracks)
+	samples := newStreamSamples(c.tracks)
 	p.wg.Go(func() {
-		still, err := c.Adapter.(SnapshotCameraAdapter).CaptureSnapshot(ctx, rates)
+		still, err := c.Adapter.(SnapshotCameraAdapter).CaptureSnapshot(ctx, samples)
 		still, ok := stillPicture(still)
 		p.mu.Lock()
 		s.cancel = nil
 		valid := ctx.Err() == nil && err == nil && ok
 		cancel()
 		if valid {
-			rates.apply(c.tracks)
+			samples.apply(c.tracks)
 		}
 		p.reconcile(time.Now(), false)
 		p.mu.Unlock()
 		if !valid {
 			return
 		}
-		// Only a stable rate may reach the normal update queue. The
+		// Only stream metadata reaches the normal update queue. The
 		// private picture goes exclusively to background renderers.
 		for _, output := range outputs {
 			select {

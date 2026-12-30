@@ -71,6 +71,10 @@ func TestJPEGSourceDimensions(t *testing.T) {
 		if u := check(t, p, "x", rc.Live, false); !bytes.Equal(u.Frame.JPEG, photo) {
 			t.Fatal("lost valid full-size JPEG")
 		}
+		must(t, p.Release("x"))
+		if u := check(t, p, "x", rc.Sleeping, false); u.SourceWidth != 1280 || u.SourceHeight != 960 {
+			t.Fatal("short session did not lock the largest valid JPEG")
+		}
 	})
 }
 

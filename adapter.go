@@ -46,11 +46,11 @@ type CameraAdapter interface {
 // SnapshotCameraAdapter can provide one fresh, independently decodable
 // picture for private artwork. The adapter chooses how to capture it.
 // Honor cancellation promptly and never substitute a cached thumbnail.
-// A native still ignores rates. A private video pull can use SnapshotFromStream.
-// Finish all calls to rates.Observe before CaptureSnapshot returns.
+// A native still ignores samples. A private video pull can use SnapshotFromStream.
+// Finish all calls to samples.Observe before CaptureSnapshot returns.
 type SnapshotCameraAdapter interface {
 	CameraAdapter
-	CaptureSnapshot(ctx context.Context, rates FrameRateSamples) (Frame, error)
+	CaptureSnapshot(ctx context.Context, samples StreamSamples) (Frame, error)
 }
 
 // DefaultQuality selects the ordinary Stream input.
@@ -146,7 +146,7 @@ type RecorderAdapter interface {
 // StatusPreference lets a recorder with its own playback clock opt out of
 // repeated ticks. Such recorders receive live JPEGs on arrival. By default
 // JPEGs are sampled on the policy clock. Both modes receive initial status,
-// state, motion, fault and rate changes, and compressed packets immediately.
+// state, motion, fault and format changes, and compressed packets immediately.
 type StatusPreference interface {
 	StatusChangesOnly() bool
 }
@@ -205,13 +205,14 @@ const (
 // the upstream input, including on slates. Sequence increases per virtual
 // camera across qualities and transitions. Fault is a sanitized category.
 type Update struct {
-	Camera    string
-	Quality   string
-	SourceFPS int // first stable input rate, zero until known
-	State     State
-	Motion    bool
-	Frame     Frame
-	Sequence  uint64
-	At        time.Time
-	Fault     string
+	Camera                    string
+	Quality                   string
+	SourceFPS                 int // first stable input rate, zero until known
+	SourceWidth, SourceHeight int // largest input dimensions during initial measurement, zero until known
+	State                     State
+	Motion                    bool
+	Frame                     Frame
+	Sequence                  uint64
+	At                        time.Time
+	Fault                     string
 }

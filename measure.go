@@ -1,18 +1,64 @@
 package rosettacam
 
-import "time"
+import (
+	"image"
+	"time"
+)
 
-// FrameRateSamples collects timing for one private camera operation. The
-// zero value requests no samples. Only a completed rate leaves the operation.
-type FrameRateSamples struct {
-	inputs map[string]*rateMeter
+// Two runs of six intervals. A fixed-rate live output samples the same
+// number of pictures even though it needs no timing estimate.
+const rateIntervals = 6
+
+// A meter belongs to one camera quality. Keep complete size pairs so a
+// change in aspect ratio can never synthesize a resolution the source lacks.
+type streamMeter struct {
+	rate          *rateMeter
+	size, largest image.Point
+	frames        int
 }
 
-func newFrameRateSamples(tracks map[string]*track) FrameRateSamples {
-	r := FrameRateSamples{inputs: make(map[string]*rateMeter)}
+func (m *streamMeter) observe(frame Frame, at time.Time, independent bool) bool {
+	pending := m.rate != nil && m.rate.fps == 0 && m.rate.observe(frame, at) == 0
+	if m.size.X == 0 {
+		if independent {
+			w, h := sourceDimensions(frame)
+			if w*h > m.largest.X*m.largest.Y {
+				m.largest = image.Pt(w, h)
+			}
+		}
+		m.frames++
+		if !pending && (m.rate != nil || m.frames >= 2*rateIntervals+1) {
+			m.lockSize()
+		}
+	}
+	// A private capture never waits for extra frames just to learn size.
+	return pending
+}
+
+// A short stream still provides an exact size. Keep it across sessions,
+// even when FPS needs another attempt before a profile can be published.
+func (m *streamMeter) lockSize() {
+	if m.size.X == 0 {
+		m.size = m.largest
+		m.frames, m.largest = 0, image.Point{}
+	}
+}
+
+// StreamSamples collects input metadata for one private video operation.
+// The zero value requests no samples. A native still ignores this collector.
+type StreamSamples struct {
+	inputs map[string]*streamMeter
+}
+
+func newStreamSamples(tracks map[string]*track) StreamSamples {
+	r := StreamSamples{inputs: make(map[string]*streamMeter)}
 	for quality, t := range tracks {
+		m := &streamMeter{size: t.size}
 		if t.rate != nil && t.rate.fps == 0 {
-			r.inputs[quality] = new(rateMeter)
+			m.rate = new(rateMeter)
+		}
+		if m.size.X == 0 || m.rate != nil {
+			r.inputs[quality] = m
 		}
 	}
 	return r
@@ -20,28 +66,33 @@ func newFrameRateSamples(tracks map[string]*track) FrameRateSamples {
 
 // Observe reports whether more frames of this quality are needed. Call
 // serially in source order. Private frames never enter a recorder queue.
-func (r FrameRateSamples) Observe(quality string, frame Frame) bool {
+func (r StreamSamples) Observe(quality string, frame Frame) bool {
 	m := r.inputs[quality]
-	if m == nil || m.fps != 0 {
+	if m == nil {
 		return false
 	}
-	var valid bool
+	var valid, independent bool
 	if frame.Video != nil {
-		_, valid = inspectVideo(frame.Video)
+		independent, valid = inspectVideo(frame.Video)
 	} else {
-		valid = validFrame(frame)
+		independent, valid = true, validFrame(frame)
 	}
 	if !valid {
-		m.reset()
-		return true
+		m.rate.reset()
+		return m.rate != nil && m.rate.fps == 0
 	}
-	return m.observe(frame, time.Now()) == 0
+	return m.observe(frame, time.Now(), independent)
 }
 
-func (r FrameRateSamples) apply(tracks map[string]*track) {
+func (r StreamSamples) apply(tracks map[string]*track) {
 	for quality, m := range r.inputs {
-		if m.fps != 0 {
-			tracks[quality].rate.fps = m.fps
+		t := tracks[quality]
+		if t.size.X == 0 {
+			m.lockSize()
+			t.size = m.size
+		}
+		if m.rate != nil && m.rate.fps != 0 && t.rate.fps == 0 {
+			t.rate.fps = m.rate.fps
 		}
 	}
 }
@@ -103,14 +154,13 @@ func (m *rateMeter) observe(frame Frame, at time.Time) int {
 	// Average two independent runs to absorb jitter and millisecond rounding.
 	// Require agreement within 12.5%. A burst with only 1 ms between
 	// pictures can come from the adapter's minimum arrival-time increment.
-	const intervals = 6
 	m.count++
 	m.span += d
-	if m.count == intervals {
+	if m.count == rateIntervals {
 		short, long := min(m.previous, m.span), max(m.previous, m.span)
-		if short > intervals*time.Millisecond && long-short <= short/8 {
+		if short > rateIntervals*time.Millisecond && long-short <= short/8 {
 			span := short + long
-			fps := int((2*intervals*time.Second + span/2) / span)
+			fps := int((2*rateIntervals*time.Second + span/2) / span)
 			*m = rateMeter{fps: max(1, fps)}
 			return m.fps
 		}

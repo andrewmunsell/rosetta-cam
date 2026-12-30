@@ -7,10 +7,10 @@ import (
 )
 
 // SnapshotFromStream captures DefaultQuality using CameraAdapter.Stream.
-// For named inputs call rates.Observe with the actual quality instead.
+// For named inputs call samples.Observe with the actual quality instead.
 // After the first usable picture only an unmeasured automatic
 // input needs additional frames. Keep the picture even if timing stalls.
-func SnapshotFromStream(ctx context.Context, camera CameraAdapter, rates FrameRateSamples) (Frame, error) {
+func SnapshotFromStream(ctx context.Context, camera CameraAdapter, samples StreamSamples) (Frame, error) {
 	pull, stop := context.WithCancel(ctx)
 	defer stop()
 	var still Frame
@@ -20,7 +20,7 @@ func SnapshotFromStream(ctx context.Context, camera CameraAdapter, rates FrameRa
 			return
 		}
 		if timer != nil {
-			if !rates.Observe(DefaultQuality, f) {
+			if !samples.Observe(DefaultQuality, f) {
 				stop()
 			}
 			return
@@ -31,8 +31,8 @@ func SnapshotFromStream(ctx context.Context, camera CameraAdapter, rates FrameRa
 		}
 		// The first picture is already validated. Only keep the pull
 		// open if this input needs its initial rate measurement.
-		m := rates.inputs[DefaultQuality]
-		if m == nil || m.observe(still, time.Now()) != 0 {
+		m := samples.inputs[DefaultQuality]
+		if m == nil || !m.observe(still, time.Now(), f.Video == nil || still.Video != nil) {
 			stop()
 			return
 		}

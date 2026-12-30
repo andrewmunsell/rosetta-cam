@@ -3,6 +3,8 @@ package rosettacam
 import (
 	"testing"
 	"time"
+
+	"rosettacam/internal/picture"
 )
 
 func rateSample(pts, arrival time.Duration) (Frame, time.Time) {
@@ -133,6 +135,32 @@ func TestRateMeterIdenticalJPEG(t *testing.T) {
 		at := time.Unix(1, 0).Add(time.Duration(i) * 200 * time.Millisecond)
 		if got := m.observe(frame, at); i < 12 && got != 0 || i == 12 && got != 5 {
 			t.Fatalf("JPEG callback %d: got %d fps", i, got)
+		}
+	}
+}
+
+func TestMaximumResolutionAndRateShareSampleWindow(t *testing.T) {
+	// The first run of timestamps is unstable. The largest picture arrives
+	// after the nominal 13 frames but before the actual rate lock.
+	m := streamMeter{rate: new(rateMeter)}
+	var stamp time.Duration
+	for i := range 32 {
+		stamp += 100 * time.Millisecond
+		if i < 7 {
+			stamp += 100 * time.Millisecond
+		}
+		w, h := 320, 180
+		switch i {
+		case 14:
+			w, h = 640, 400
+		case 16:
+			w, h = 800, 240 // wider, fewer pixels
+		case 23:
+			w, h = 1280, 720 // after lock
+		}
+		m.observe(Frame{JPEG: picture.SlateAt("Source", w, h)}, time.Unix(1, 0).Add(stamp), true)
+		if i < 18 && (m.size.X != 0 || m.rate.fps != 0) || i >= 18 && (m.size.X != 640 || m.size.Y != 400 || m.rate.fps != 10) {
+			t.Fatalf("frame %d: got %v at %d fps", i, m.size, m.rate.fps)
 		}
 	}
 }

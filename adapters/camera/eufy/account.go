@@ -103,8 +103,8 @@ type boundCamera struct{ rc.CameraAdapter }
 
 // SDK 0.8.0's snapshotStored returns a push thumbnail and snapshotLive
 // itself collects a live burst. Use a private pull for a fresh image.
-func (c boundCamera) CaptureSnapshot(ctx context.Context, rates rc.FrameRateSamples) (rc.Frame, error) {
-	return rc.SnapshotFromStream(ctx, c.CameraAdapter, rates)
+func (c boundCamera) CaptureSnapshot(ctx context.Context, samples rc.StreamSamples) (rc.Frame, error) {
+	return rc.SnapshotFromStream(ctx, c.CameraAdapter, samples)
 }
 
 // Pair leaves all credentials with the child on its private terminal.

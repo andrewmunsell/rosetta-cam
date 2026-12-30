@@ -47,9 +47,9 @@ type source struct {
 // One track per requested upstream quality. A camera's tracks share demand,
 // a wake budget and a hub slot, but never share decoder reference chains.
 type track struct {
-	latest        Update
-	selfClocked   int // subscribed recorders that take JPEGs on arrival
-	rate          *rateMeter
+	latest      Update
+	selfClocked int // subscribed recorders that take JPEGs on arrival
+	streamMeter
 	frame         Frame
 	lastFrame     time.Time
 	videoSequence uint64
@@ -229,6 +229,7 @@ func (c *source) stop() {
 	for _, t := range c.tracks {
 		t.frame = Frame{}
 		t.lastFrame = time.Time{}
+		t.lockSize()
 		t.rate.reset()
 		t.discontinuity = false
 	}
@@ -386,9 +387,7 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 				v.Sequence = t.videoSequence
 			}
 			t.frame, t.lastFrame, c.lastFrame = frame, now, now
-			if t.rate != nil && t.rate.fps == 0 {
-				t.rate.observe(frame, now)
-			}
+			t.observe(frame, now, v == nil || v.Keyframe)
 			if t.latest.State != Live {
 				p.reconcile(now, false)
 			} else if frame.Video != nil || t.latest.Frame.Video != nil || t.selfClocked > 0 {

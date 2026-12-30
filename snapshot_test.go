@@ -29,8 +29,8 @@ type autoSink struct{ backgroundSink }
 
 func (autoSink) MeasureFrameRate(_, quality string) bool { return quality == rc.DefaultQuality }
 
-func (c *packetSource) CaptureSnapshot(ctx context.Context, rates rc.FrameRateSamples) (rc.Frame, error) {
-	return rc.SnapshotFromStream(ctx, c, rates)
+func (c *packetSource) CaptureSnapshot(ctx context.Context, samples rc.StreamSamples) (rc.Frame, error) {
+	return rc.SnapshotFromStream(ctx, c, samples)
 }
 
 func TestLiveRateResetsOnPacketLoss(t *testing.T) {
@@ -72,7 +72,7 @@ func TestSnapshotCountsIdenticalJPEGCallbacks(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 		u := check(t, p, "a", rc.Sleeping, false)
-		if u.SourceFPS != 5 || len(sink.photos) != 1 {
+		if u.SourceFPS != 5 || u.SourceWidth != 480 || u.SourceHeight != 640 || len(sink.photos) != 1 {
 			t.Fatalf("got %d fps and %d captures", u.SourceFPS, len(sink.photos))
 		}
 	})
@@ -126,7 +126,7 @@ func TestSnapshotLearnsRateOnlyOnce(t *testing.T) {
 				if !liveFirst && i == 0 {
 					want = 13
 				}
-				if got := c.Stats().Frames - before; got != want || u.SourceFPS != 15 || len(sink.photos) != i+1 {
+				if got := c.Stats().Frames - before; got != want || u.SourceFPS != 15 || u.SourceWidth != 64 || u.SourceHeight != 64 || len(sink.photos) != i+1 {
 					t.Fatalf("live first %t refresh %d: got %d frames, want %d, FPS %d", liveFirst, i, got, want, u.SourceFPS)
 				}
 			}
@@ -313,7 +313,7 @@ type stillCamera struct {
 	stills int
 }
 
-func (c *stillCamera) CaptureSnapshot(ctx context.Context, _ rc.FrameRateSamples) (rc.Frame, error) {
+func (c *stillCamera) CaptureSnapshot(ctx context.Context, _ rc.StreamSamples) (rc.Frame, error) {
 	c.stills++
 	switch c.stills {
 	case 1:
@@ -337,6 +337,9 @@ func TestAdapterOwnsSnapshotCapture(t *testing.T) {
 		}
 		nextMinute()
 		nextMinute()
+		if u := check(t, p, "a", rc.Sleeping, false); u.SourceWidth != 0 || u.SourceHeight != 0 {
+			t.Fatal("a native still must not set video resolution")
+		}
 		if c.stills != 3 || c.Stats().Starts != 0 || len(sink.photos) != 0 {
 			t.Fatal("scheduler opened video, retried, or forwarded a failed capture")
 		}
@@ -357,8 +360,24 @@ func TestSnapshotFromStreamStopsAtFirstIndependentPicture(t *testing.T) {
 	key := packet(rc.CodecH264, avcHeader+avcIDR)
 	camera.input <- key
 	close(camera.input)
-	frame, err := rc.SnapshotFromStream(t.Context(), camera, rc.FrameRateSamples{})
+	frame, err := rc.SnapshotFromStream(t.Context(), camera, rc.StreamSamples{})
 	if err != nil || frame.Video == nil || !frame.Video.Keyframe || !bytes.Equal(frame.Video.Data, key.Video.Data) {
 		t.Fatalf("missing independent picture: %v", err)
 	}
+}
+
+func TestSizeOnlyPrivatePullStopsAtFirstKeyframe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &packetSource{sim.NewCamera("a", sim.CameraConfig{}), make(chan rc.Frame, 1)}
+		cfg, _ := scheduleConfig(c, "* * * * *")
+		p := open(t, cfg)
+		defer p.Close()
+		f := packet(rc.CodecH265, hevcHeader+hevcIDR)
+		f.JPEG = picture.Live("preview", 1)
+		c.input <- f
+		nextMinute()
+		if u := check(t, p, "a", rc.Sleeping, false); u.SourceWidth != 64 || u.SourceHeight != 64 || u.SourceFPS != 0 {
+			t.Fatalf("private capture did not select the video size immediately: %dx%d at %d", u.SourceWidth, u.SourceHeight, u.SourceFPS)
+		}
+	})
 }
