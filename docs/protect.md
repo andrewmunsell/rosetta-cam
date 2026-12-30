@@ -4,7 +4,15 @@
 
 The [sample](../examples/protect.yaml) runs one simulated yard camera continuously. Its schedule supplies motion, live video, an outage and recovery. No vendor account, camera hardware or simulator commands are needed.
 
-**Protect adoption, recording and motion delivery are unverified.** The automated checks exercise real ONVIF requests and FFmpeg readers. The steps below are a way to test a specific Protect release. Native app live-view wake is unsupported.
+Protect 7.4.119 on a UNVR successfully adopted the simulator and showed live video and basic motion events. Continuous playback across outages and motion-only recording remain unverified. Native app live-view wake is unsupported.
+
+## Verified motion events
+
+In **Find Anything**, choose **Basic** or **All**. The simulator sends motion alarms, which the Smart-only view excludes. The device list also shows the time of the last event.
+
+On December 29, 2026, we tested the CPU image with the yard scenario on a UNVR running UniFi OS 6.1.7 and Protect 7.4.119. With an empty `MessageContentFilterDialect`, Protect called `GetEventProperties` once and never subscribed. Advertising the ONVIF `ItemFilter` URI in that field alone restored `CreatePullPointSubscription` and `PullMessages`. Protect used Media2, received alternating true and false `VideoSource/MotionAlarm` notifications for three observed cycles and displayed recent events in Basic. This test covers the single motion topic and unfiltered subscription. Arbitrary client-supplied filter expressions are not evaluated.
+
+For cameras adopted with the earlier build, try a fresh adoption if events remain missing. In this test a video reconnect alone did not repeat discovery. Choose the archive option when removing the simulated camera to preserve existing recordings.
 
 ## Start one container
 

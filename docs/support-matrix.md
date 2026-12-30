@@ -22,7 +22,7 @@ Read across one pairing. Motion video means the picture switches to live footage
 
 | NVR | Camera platform | Adoption | Continuous video | Motion video | ONVIF alarm | NVR live-view wake |
 | --- | --- | --- | --- | --- | --- | --- |
-| UniFi Protect | [Simulator](protect.md) | Untested | Untested | Untested | Untested | **Unsupported** |
+| UniFi Protect 7.4.119 | [Simulator](protect.md#verified-motion-events) | Supported | Untested | Supported | Supported | **Unsupported** |
 | Frigate | Simulator | Untested | Untested | Untested | Untested | **Unsupported** |
 | UniFi Protect | Eufy via HomeBase | Unsupported | Unsupported | Unsupported | Unsupported | **Unsupported** |
 | UniFi Protect | Eufy standalone | Unsupported | Unsupported | Unsupported | Unsupported | **Unsupported** |

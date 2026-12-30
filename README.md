@@ -8,7 +8,7 @@ The Go proxy exposes simulated cameras as authenticated ONVIF devices with conti
 
 ## Try a virtual camera
 
-Follow the [UniFi Protect trial guide](docs/protect.md) to build the image, mount a password file and adopt the [sample camera](examples/protect.yaml) by IP. The sample repeats a 30-second scenario with motion, live video, outage and recovery. The service supports one fixed, video-only H.264 profile per virtual camera. **Actual Protect adoption is unverified.** Use a trusted LAN because HTTP and RTSP are unencrypted.
+Follow the [UniFi Protect trial guide](docs/protect.md) to build the image, mount a password file and adopt the [sample camera](examples/protect.yaml) by IP. The sample repeats a 30-second scenario with motion, live video, outage and recovery. The service supports one fixed, video-only H.264 profile per virtual camera. [Protect 7.4.119](docs/protect.md#verified-motion-events) accepted the simulator and displayed basic motion events. Use a trusted LAN because HTTP and RTSP are unencrypted.
 
 For a hardware-free check with Go and FFmpeg built with libx264, run the [recorder scenario](virtualcam/interop_test.go). It opens real loopback listeners, authenticates over ONVIF, obtains the stream URI, checks motion notifications and decodes the pictures through one continuous RTSP session.
 
