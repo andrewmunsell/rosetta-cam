@@ -58,6 +58,36 @@ func TestPassiveEufyConfiguration(t *testing.T) {
 	}
 }
 
+func TestEufyLiveVideoOptIn(t *testing.T) {
+	t.Setenv("PATH", "")
+	data := strings.Replace(withEufy, "device: yard", "device: yard, liveVideo: true", 1)
+	data = strings.Replace(data, "device: gate", "device: gate, liveVideo: false", 1)
+	p, err := config.Load(writeConfig(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live := p.Eufy["home"].LiveDevices; len(live) != 1 || live[0] != "yard" {
+		t.Fatalf("unexpected streaming aliases: %v", live)
+	}
+	// Neither validation nor pre-watch capability checks can start Node.
+	for id, enabled := range map[string]bool{"garden": true, "front": false} {
+		adapter := p.Config.Cameras[id].Adapter
+		if adapter.Capabilities().RemoteWake != enabled {
+			t.Errorf("incorrect wake capability for %s", id)
+		}
+		want := rc.ErrUnsupported
+		if enabled {
+			want = rc.ErrUnavailable
+		}
+		if err := adapter.Stream(t.Context(), rc.AllowWake, nil); !errors.Is(err, want) {
+			t.Errorf("pre-watch stream %s: got %v, want %v", id, err, want)
+		}
+	}
+	if p.Config.Recorders["monitor"].AllowDemand {
+		t.Fatal("enabling live video granted a recorder wake permission")
+	}
+}
+
 func TestEufyErrors(t *testing.T) {
 	for _, change := range [][2]string{
 		{"device: gate", "device: yard"}, {"device: yard", "device: bad/alias"},
@@ -66,6 +96,9 @@ func TestEufyErrors(t *testing.T) {
 		{"secrets/key", "data/home/key"}, {"secrets/key", "./data/other/../home/key"},
 		{"type: sim", "type: sim, account: home"}, {"device: gate", "device: gate, interval: 1s"},
 		{"device: yard", "device: yard, wakeOnMotion: true"},
+		{"type: sim", "type: sim, liveVideo: true"},
+		{"type: sim", "type: sim, liveVideo: false"},
+		{"device: yard", "device: yard, liveVideo: auto"},
 		{"device: yard", "device: yard, codec: h265"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/home, encryptionKeyFile: second.key}\ncameras:\n"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/other, encryptionKeyFile: secrets/key}\ncameras:\n"},

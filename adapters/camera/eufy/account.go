@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,9 @@ type Account struct {
 	StateDir          string   `json:"stateDir"`
 	EncryptionKeyFile string   `json:"encryptionKeyFile"`
 	Devices           []string `json:"-"`
+	// LiveDevices is the subset of assigned aliases allowed to wake and stream.
+	// An empty list keeps the account event-only.
+	LiveDevices []string `json:"-"`
 }
 
 // Use the source tree for untrimmed development builds and the fixed image
@@ -38,13 +42,30 @@ func script(name string) string {
 	return filepath.Join("/opt/rosetta/adapters/camera/eufy/src", name)
 }
 
-func (a Account) Bind() map[string]rc.CameraAdapter {
-	w := worker.New("node", []string{script("watch.ts")}, &wire.Init{
+// Derive the Go capabilities and the worker's allowlist from the same set.
+func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
+	init := &wire.Init{
 		Account: a.Name, Devices: a.Devices,
 		Settings: map[string]string{
 			"country": a.Country, "stateDir": a.StateDir, "encryptionKeyFile": a.EncryptionKeyFile,
 		},
-	})
+	}
+	caps := make(map[string]rc.Capabilities)
+	for _, alias := range a.LiveDevices {
+		if slices.Contains(a.Devices, alias) {
+			caps[alias] = rc.Capabilities{RemoteWake: true}
+		}
+	}
+	if len(caps) > 0 {
+		aliases, _ := json.Marshal(slices.Sorted(maps.Keys(caps))) // []string always encodes
+		init.Settings["liveDevices"] = string(aliases)
+	}
+	return init, caps
+}
+
+func (a Account) Bind() map[string]rc.CameraAdapter {
+	init, caps := a.workerInit()
+	w := worker.NewStreaming("node", []string{script("watch.ts")}, init, caps)
 	out := make(map[string]rc.CameraAdapter, len(a.Devices))
 	for _, alias := range a.Devices {
 		out[alias] = w.Camera(alias)
