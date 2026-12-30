@@ -2,6 +2,7 @@ package rosettacam
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -23,6 +24,10 @@ type Camera struct {
 type Recorder struct {
 	Adapter RecorderAdapter
 	Cameras []string
+	// Qualities selects distinct upstream inputs for a single camera.
+	// Snapshot reads the first one. An empty list follows each camera's
+	// primary input without requesting an additional stream.
+	Qualities []string
 	// AllowDemand authorizes simulated or explicitly trusted viewing requests.
 	// A passive recorder never needs this permission.
 	AllowDemand bool
@@ -71,7 +76,7 @@ func (p *Policy) defaults() error {
 	return nil
 }
 
-// Validate checks bindings and policy without contacting adapters.
+// Validate checks bindings and policy using only cached adapter metadata.
 func (cfg Config) Validate() error {
 	if err := cfg.Policy.defaults(); err != nil {
 		return err
@@ -94,6 +99,25 @@ func (cfg Config) Validate() error {
 				return fmt.Errorf("%w: recorder %q mapping %q", ErrInvalid, id, cam)
 			}
 			seen[cam] = true
+		}
+		if len(r.Qualities) > 0 {
+			if len(r.Cameras) != 1 {
+				return fmt.Errorf("%w: recorder %q qualities require one camera", ErrInvalid, id)
+			}
+			var supported []string
+			if a, ok := cfg.Cameras[r.Cameras[0]].Adapter.(QualityCameraAdapter); ok {
+				supported = a.Qualities()
+			}
+			used := make(map[string]bool)
+			for _, q := range r.Qualities {
+				if !ValidID(q) || used[q] {
+					return fmt.Errorf("%w: recorder %q invalid or duplicate quality %q", ErrInvalid, id, q)
+				}
+				if q != DefaultQuality && !slices.Contains(supported, q) {
+					return fmt.Errorf("%w: recorder %q camera %q does not support quality %q", ErrInvalid, id, r.Cameras[0], q)
+				}
+				used[q] = true
+			}
 		}
 	}
 	return nil

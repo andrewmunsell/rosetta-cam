@@ -42,6 +42,20 @@ type CameraAdapter interface {
 	Stream(ctx context.Context, mode OpenMode, emit func(Frame)) error
 }
 
+// DefaultQuality selects the ordinary Stream input.
+const DefaultQuality = "default"
+
+// QualityCameraAdapter exposes camera inputs that can run together. Qualities
+// returns cached IDs without contacting the device. The proxy always allows
+// DefaultQuality, including alongside named inputs. StreamQualities replaces
+// Stream for a pull with named inputs. It shares one wake and cancellation
+// scope, emitting serial callbacks tagged with the requested input IDs.
+type QualityCameraAdapter interface {
+	CameraAdapter
+	Qualities() []string
+	StreamQualities(ctx context.Context, mode OpenMode, qualities []string, emit func(quality string, frame Frame)) error
+}
+
 type Capabilities struct {
 	RemoteWake bool
 }
@@ -90,7 +104,7 @@ const (
 // VideoPacket carries one complete Annex B access unit in decode order, up to
 // 8 MiB. Every random access point must include its parameter sets in-band.
 // PTS and DTS are source-relative, or zero when unavailable. The proxy derives
-// Keyframe from the bitstream and assigns Sequence per camera across streams.
+// Keyframe from the bitstream and assigns Sequence per camera and quality.
 // A gap means a lost packet. Resume decoding only at a keyframe. Alarm edges
 // can repeat the latest packet with the same Sequence.
 type VideoPacket struct {
@@ -153,10 +167,12 @@ const (
 	Unavailable State = "unavailable"
 )
 
-// Update combines a frame and the current alarm state. Sequence increases per
-// virtual camera across source transitions. Fault is a sanitized category.
+// Update combines a frame and the current alarm state. Quality identifies
+// the upstream input, including on slates. Sequence increases per virtual
+// camera across qualities and transitions. Fault is a sanitized category.
 type Update struct {
 	Camera   string
+	Quality  string
 	State    State
 	Motion   bool
 	Frame    Frame

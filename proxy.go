@@ -53,9 +53,23 @@ func Open(ctx context.Context, cfg Config) (*Proxy, error) {
 	p := &Proxy{ctx: ctx, cancel: cancel, policy: policy, cameras: make(map[string]*source), ports: make(map[string]*port)}
 	for id, c := range cfg.Cameras {
 		p.ids = append(p.ids, id)
-		p.cameras[id] = &source{Camera: c, remote: c.Adapter.Capabilities().RemoteWake, leases: make(map[session]time.Time), latest: Update{Camera: id}}
+		p.cameras[id] = &source{Camera: c, remote: c.Adapter.Capabilities().RemoteWake, leases: make(map[session]time.Time), tracks: make(map[string]*track)}
 	}
 	slices.Sort(p.ids)
+	// Build the union once. A passive monitor follows the first requested
+	// quality in deterministic recorder order without adding another input.
+	for _, id := range slices.Sorted(maps.Keys(cfg.Recorders)) {
+		r := cfg.Recorders[id]
+		for _, q := range r.Qualities {
+			cam := r.Cameras[0]
+			p.cameras[cam].addTrack(cam, q)
+		}
+	}
+	for id, c := range p.cameras {
+		if len(c.qualities) == 0 {
+			c.addTrack(id, DefaultQuality)
+		}
+	}
 	for id, r := range cfg.Recorders {
 		p.ports[id] = newPort(p, id, r)
 	}
@@ -106,14 +120,11 @@ func (p *Proxy) Close() error {
 	return errors.Join(p.failures...)
 }
 
-// Snapshot reads the latest frame without requesting video.
+// Snapshot reads the primary input's latest frame without requesting video.
+// The first explicit quality in recorder ID order is primary, otherwise default.
 func (p *Proxy) Snapshot(camera string) (Update, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.snapshot(camera)
-}
-
-func (p *Proxy) snapshot(camera string) (Update, error) {
 	if p.ctx.Err() != nil {
 		return Update{}, ErrClosed
 	}
@@ -121,7 +132,7 @@ func (p *Proxy) snapshot(camera string) (Update, error) {
 	if c == nil {
 		return Update{}, ErrDenied
 	}
-	return clone(c.latest), nil
+	return clone(c.primary().latest), nil
 }
 
 func clone(u Update) Update {

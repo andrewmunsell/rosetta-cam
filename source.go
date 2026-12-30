@@ -25,12 +25,12 @@ type source struct {
 	motionTriggered                 bool
 	view                            viewState
 	leases                          map[session]time.Time
-	latest                          Update
+	qualities                       []string
+	tracks                          map[string]*track
+	sequence                        uint64
 	alarmUntil, motionUntil         time.Time
 	coolUntil, retryAt              time.Time
 	sessionStart, opened, lastFrame time.Time
-	frame                           Frame
-	videoSequence                   uint64
 	cancel                          context.CancelFunc
 	stopping                        bool
 	fault                           string
@@ -41,6 +41,25 @@ type source struct {
 	cursor                          int
 	lastEvent                       [ExternalView + 1]time.Time
 }
+
+// One track per requested upstream quality. A camera's tracks share demand,
+// a wake budget and a hub slot, but never share decoder reference chains.
+type track struct {
+	latest        Update
+	frame         Frame
+	lastFrame     time.Time
+	videoSequence uint64
+	discontinuity bool
+}
+
+func (c *source) addTrack(camera, quality string) {
+	if c.tracks[quality] == nil {
+		c.qualities = append(c.qualities, quality)
+		c.tracks[quality] = &track{latest: Update{Camera: camera, Quality: quality}}
+	}
+}
+
+func (c *source) primary() *track { return c.tracks[c.qualities[0]] }
 
 func (p *Proxy) watch(c *source) {
 	for p.ctx.Err() == nil {
@@ -200,7 +219,11 @@ func (c *source) stop() {
 		c.stopping = true
 		c.cancel()
 	}
-	c.frame = Frame{}
+	for _, t := range c.tracks {
+		t.frame = Frame{}
+		t.lastFrame = time.Time{}
+		t.discontinuity = false
+	}
 	c.lastFrame = time.Time{}
 }
 
@@ -210,7 +233,7 @@ func (c *source) fail(reason string, now time.Time, policy Policy) {
 	c.retryAt = now.Add(policy.RetryDelay)
 }
 
-func (c *source) status(now time.Time) (State, string) {
+func (c *source) status(t *track, now time.Time, policy Policy) (State, string) {
 	switch {
 	case c.blocked != "":
 		return Unavailable, c.blocked
@@ -222,8 +245,16 @@ func (c *source) status(now time.Time) (State, string) {
 		return Unavailable, c.fault
 	case c.cancel == nil || c.stopping:
 		return Waking, "waiting"
-	case c.lastFrame.IsZero():
+	// An individual input can time out without interrupting another
+	// quality. Only loss of all tracks triggers the shared retry in expire.
+	case t.lastFrame.IsZero():
+		if now.Sub(c.opened) >= policy.FirstFrameTimeout {
+			return Unavailable, "first_frame_timeout"
+		}
 		return Waking, ""
+	case now.Sub(t.lastFrame) >= policy.StallTimeout:
+		t.frame, t.discontinuity = Frame{}, true
+		return Unavailable, "stalled"
 	default:
 		return Live, ""
 	}
@@ -263,8 +294,11 @@ func (p *Proxy) reconcile(now time.Time, tick bool) {
 	}
 	for _, id := range p.ids {
 		c := p.cameras[id]
-		state, fault := c.status(now)
-		p.publish(c, state, fault, now, tick)
+		for _, q := range c.qualities {
+			t := c.tracks[q]
+			state, fault := c.status(t, now, p.policy)
+			p.publish(c, t, state, fault, now, tick)
+		}
 	}
 }
 
@@ -280,33 +314,21 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 	}
 	p.wg.Go(func() {
 		defer cancel()
-		// Adapter callbacks are serial. A new stream or a damaged access unit
-		// invalidates the decoder's reference chain until a random access point.
-		var synced Codec
-		var discontinuity bool
-		err := c.Adapter.Stream(ctx, mode, func(frame Frame) {
-			if ctx.Err() != nil {
+		emit := func(quality string, frame Frame) {
+			t := c.tracks[quality]
+			if t == nil || ctx.Err() != nil {
 				return
 			}
+			valid := true
 			if frame.Video != nil {
-				key, valid := inspectVideo(frame.Video)
-				if !valid || !key && synced != frame.Video.Codec {
-					discontinuity = true
-					synced = ""
-					return
-				}
-				synced = frame.Video.Codec
 				v := *frame.Video
-				v.Keyframe = key
+				v.Keyframe, valid = inspectVideo(frame.Video)
 				frame.Video = &v
 				if len(frame.JPEG) == 0 || !validFrame(frame) {
 					frame.JPEG = slates()[Live].JPEG
 				}
-			} else {
-				synced = ""
-				if !validFrame(frame) {
-					return
-				}
+			} else if !validFrame(frame) {
+				return
 			}
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -321,24 +343,35 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 				p.reconcile(now, false)
 				return
 			}
-			first := c.lastFrame.IsZero()
-			if frame.Video != nil {
-				if discontinuity && c.videoSequence != 0 {
-					c.videoSequence++ // signal a broken prediction chain
+			if v := frame.Video; v != nil {
+				previous := t.frame.Video
+				synced := previous != nil && previous.Codec == v.Codec && !t.discontinuity && now.Sub(t.lastFrame) < p.policy.StallTimeout
+				if !valid || !v.Keyframe && !synced {
+					t.discontinuity = true
+					return
 				}
-				discontinuity = false
-				c.videoSequence++
-				frame.Video.Sequence = c.videoSequence
+				if t.discontinuity && t.videoSequence != 0 {
+					t.videoSequence++ // signal a broken prediction chain
+				}
+				t.discontinuity = false
+				t.videoSequence++
+				v.Sequence = t.videoSequence
 			}
-			c.frame, c.lastFrame = frame, now
-			if first {
-				p.reconcile(c.lastFrame, false)
-			} else if frame.Video != nil || c.latest.Frame.Video != nil {
+			t.frame, t.lastFrame, c.lastFrame = frame, now, now
+			if t.latest.State != Live {
+				p.reconcile(now, false)
+			} else if frame.Video != nil || t.latest.Frame.Video != nil {
 				// Inter pictures depend on earlier packets, even when the
 				// adapter produces them faster than the proxy's JPEG clock.
-				p.publish(c, Live, "", c.lastFrame, false)
+				p.publish(c, t, Live, "", now, false)
 			}
-		})
+		}
+		var err error
+		if len(c.qualities) == 1 && c.qualities[0] == DefaultQuality {
+			err = c.Adapter.Stream(ctx, mode, func(frame Frame) { emit(DefaultQuality, frame) })
+		} else {
+			err = c.Adapter.(QualityCameraAdapter).StreamQualities(ctx, mode, slices.Clone(c.qualities), emit)
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		now := time.Now()

@@ -11,17 +11,29 @@ type port struct {
 	p           *Proxy
 	id          string
 	allowDemand bool
-	cameras     map[string]bool
+	cameras     map[string]*track
+	tracks      map[*track]bool
 	queue       chan Update
 	closed      chan struct{}
 	terminal    error
 }
 
 func newPort(p *Proxy, id string, r Recorder) *port {
-	a := &port{p: p, id: id, allowDemand: r.AllowDemand, cameras: map[string]bool{}, queue: make(chan Update, 16+2*len(r.Cameras)), closed: make(chan struct{})}
+	a := &port{p: p, id: id, allowDemand: r.AllowDemand, cameras: map[string]*track{}, tracks: map[*track]bool{}, closed: make(chan struct{})}
 	for _, cam := range r.Cameras {
-		a.cameras[cam] = true
+		c := p.cameras[cam]
+		if len(r.Qualities) == 0 {
+			a.cameras[cam] = c.primary()
+			a.tracks[c.primary()] = true
+			continue
+		}
+		a.cameras[cam] = c.tracks[r.Qualities[0]]
+		for _, q := range r.Qualities {
+			a.tracks[c.tracks[q]] = true
+		}
 	}
+	// Reserve capacity for simultaneous state changes on every input.
+	a.queue = make(chan Update, 8+10*len(a.tracks))
 	return a
 }
 
@@ -55,10 +67,13 @@ func (a *port) Snapshot(camera string) (Update, error) {
 	if a.terminal != nil {
 		return Update{}, a.terminal
 	}
-	if !a.cameras[camera] {
+	if a.cameras[camera] == nil {
 		return Update{}, ErrDenied
 	}
-	return a.p.snapshot(camera)
+	if a.p.ctx.Err() != nil {
+		return Update{}, ErrClosed
+	}
+	return clone(a.cameras[camera].latest), nil
 }
 
 func (a *port) Request(d Demand) error {
@@ -67,7 +82,7 @@ func (a *port) Request(d Demand) error {
 	if a.terminal != nil {
 		return a.terminal
 	}
-	if !a.allowDemand || !a.cameras[d.Camera] {
+	if !a.allowDemand || a.cameras[d.Camera] == nil {
 		return ErrDenied
 	}
 	return a.p.request(a.id, d)
@@ -93,30 +108,31 @@ func (p *Proxy) detach(a *port) {
 	}
 }
 
-func (p *Proxy) publish(c *source, state State, fault string, now time.Time, tick bool) {
-	u := c.latest
+func (p *Proxy) publish(c *source, t *track, state State, fault string, now time.Time, tick bool) {
+	u := t.latest
 	alarm := now.Before(c.alarmUntil)
 	edge := u.State != state || u.Motion != alarm || u.Fault != fault
 	// Clock JPEGs, publish compressed video once on receipt, and always
 	// deliver alarm and state edges, including during a video stall.
-	newPacket := c.frame.Video != u.Frame.Video
-	jpegTick := tick && c.frame.Video == nil
+	newPacket := t.frame.Video != u.Frame.Video
+	jpegTick := tick && t.frame.Video == nil
 	if !edge && !newPacket && !jpegTick {
 		return
 	}
-	u.Sequence++
+	c.sequence++
+	u.Sequence = c.sequence
 	u.At, u.State, u.Motion, u.Fault = now, state, alarm, fault
 	if state == Live {
-		u.Frame = c.frame
+		u.Frame = t.frame
 	} else {
 		u.Frame = slates()[state]
 	}
-	c.latest = u
+	t.latest = u
 	for _, a := range p.ports {
-		if !a.cameras[u.Camera] {
+		if !a.tracks[t] {
 			continue
 		}
-		if !edge && len(a.queue) >= cap(a.queue)-8 {
+		if !edge && len(a.queue) >= cap(a.queue)-8*len(a.tracks) {
 			continue
 		}
 		select {
