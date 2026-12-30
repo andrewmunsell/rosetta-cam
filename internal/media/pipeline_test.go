@@ -1,0 +1,187 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	rc "rosettacam"
+	"rosettacam/internal/picture"
+	"rosettacam/testkit/encoded"
+)
+
+func requireWorker(t *testing.T) string {
+	t.Helper()
+	name, err := exec.LookPath("rosetta-media")
+	if err != nil {
+		if os.Getenv("ROSETTA_MEDIA_TEST") == "1" {
+			t.Fatal(err)
+		}
+		t.Skip("use make test to include native media tests")
+	}
+	return name
+}
+
+var small = Config{320, 180, 10, 750}
+
+func TestSharedClips(t *testing.T) {
+	requireWorker(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	k := profile{small, "software", ""}
+	a, release, err := acquire(ctx, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, releaseB, err := acquire(ctx, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	for _, state := range []rc.State{rc.Sleeping, rc.Waking, rc.Unavailable} {
+		if len(a[state]) != small.FPS || &a[state][0][0][0] != &b[state][0][0][0] {
+			t.Fatalf("missing shared GOP for %s", state)
+		}
+	}
+	releaseB()
+	cache.Lock()
+	defer cache.Unlock()
+	if cache.byProfile[k] != nil {
+		t.Fatal("profile retained after final release")
+	}
+}
+
+func TestCachedLoopAndFallback(t *testing.T) {
+	requireWorker(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	accel := Acceleration{Backend: "intel", Device: "/dev/dri/renderD9999"}
+	strict := NewPipeline(small, accel, nil)
+	if err := strict.Run(ctx, nil); err == nil || !strings.Contains(err.Error(), "intel") || strict.Stats().Fallbacks != 0 {
+		t.Fatalf("strict mode: %v", err)
+	}
+	accel.Fallback = "software"
+	p := NewPipeline(small, accel, nil)
+	var first [][]byte
+	stop := errors.New("end")
+	count := 0
+	err := p.Run(ctx, func(au [][]byte, pts int64) error {
+		if pts != int64(count*9000) {
+			t.Fatalf("unexpected cached PTS %d", pts)
+		}
+		if count < small.FPS {
+			first = append(first, bytes.Join(au, nil))
+		} else if !bytes.Equal(first[count%small.FPS], bytes.Join(au, nil)) {
+			t.Fatal("GOP changed on repeat")
+		}
+		count++
+		if count == small.FPS*2 {
+			return stop
+		}
+		return nil
+	})
+	if s := p.Stats(); err != stop || s.Backend != "software" || s.Starts != 0 || s.CachedFrames != 20 || s.Fallbacks != 1 {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+func TestRecoveryAndSlotRelease(t *testing.T) {
+	requireWorker(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	limit, _ := NewLimiter(1)
+	p := NewPipeline(small, Acceleration{}, limit)
+	if !limit.acquire() {
+		t.Fatal("slot unavailable")
+	}
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: []byte("invalid")}})
+	sleep := picture.Slate("Camera sleeping")
+	err := p.Run(ctx, func(_ [][]byte, _ int64) error {
+		s := p.Stats()
+		switch {
+		case s.CachedFrames == 1:
+			if s.Starts != 0 {
+				t.Fatal("ignored exhausted limit")
+			}
+			limit.release()
+		case s.Failures == 1 && s.LiveFrames == 0:
+			p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("demo", 1)}})
+		case s.LiveFrames > 0:
+			if bytes.Equal(p.Snapshot(), sleep) {
+				if !limit.acquire() {
+					t.Fatal("live worker retained on sleep")
+				}
+				limit.release()
+				cancel()
+			} else {
+				p.Submit(rc.Update{State: rc.Sleeping, Frame: rc.Frame{JPEG: sleep}})
+			}
+		}
+		return nil
+	})
+	if s := p.Stats(); !errors.Is(err, context.Canceled) || s.Starts != 2 || s.Failures != 1 || s.LiveFrames == 0 {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+func TestSoftwareReplayAfterDeviceFailure(t *testing.T) {
+	exe := requireWorker(t)
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	clip, err := encoded.Generate(ctx, rc.CodecH264, 320, 180, 10, 170)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Emulate a driver that supports slate encoding, but rejects live decode.
+	// The real software worker must recover from a single buffered IDR.
+	script := `#!/bin/sh
+if [ "$5" = intel ]; then
+  if [ -f "` + dir + `/ready" ]; then exit 1; fi
+  echo warm >> "` + dir + `/count"
+  if [ "$(wc -l < "` + dir + `/count")" -ge 3 ]; then touch "` + dir + `/ready"; fi
+fi
+exec "` + exe + `" "$1" "$2" "$3" "$4" software -
+`
+	if err := os.WriteFile(filepath.Join(dir, "rosetta-media"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	p := NewPipeline(small, Acceleration{Backend: "intel", Fallback: "software"}, nil)
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &clip[0]}})
+	err = p.Run(ctx, func(_ [][]byte, _ int64) error {
+		if p.Stats().LiveFrames > 0 {
+			if len(p.Snapshot()) == 0 {
+				t.Fatal("missing preview")
+			}
+			cancel()
+		}
+		return nil
+	})
+	if s := p.Stats(); !errors.Is(err, context.Canceled) || s.Fallbacks != 1 || s.LiveFrames == 0 || s.Backend != "software" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+func TestBoundedInput(t *testing.T) {
+	p := NewPipeline(small, Acceleration{}, nil)
+	for i := range maxQueued + 1 {
+		v := rc.VideoPacket{Sequence: uint64(i + 1), Codec: rc.CodecH264, Data: []byte{1}}
+		p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &v}})
+	}
+	if len(p.pending) != 1 || p.Stats().Drops != maxQueued {
+		t.Fatal("queue did not shed stale frames")
+	}
+	if s := p.admit(t.Context(), profile{}); s != nil {
+		t.Fatal("started from inter picture")
+	}
+}

@@ -1,0 +1,419 @@
+package media
+
+import (
+	"context"
+	"errors"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	rc "rosettacam"
+)
+
+// A Limiter is shared by every virtual camera in a configuration. Slot
+// contention never blocks event handling, passive slates or other cameras.
+type Limiter struct{ slots chan struct{} }
+
+func NewLimiter(maxLive int) (*Limiter, error) {
+	if maxLive < 0 || maxLive > 1024 {
+		return nil, errors.New("maxConcurrentTranscodes must be between 0 and 1024")
+	}
+	if maxLive == 0 {
+		return nil, nil
+	}
+	return &Limiter{make(chan struct{}, maxLive)}, nil
+}
+func (l *Limiter) acquire() bool {
+	if l == nil {
+		return true
+	}
+	select {
+	case l.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+func (l *Limiter) release() {
+	if l != nil {
+		<-l.slots
+	}
+}
+
+type Stats struct {
+	LiveFrames, CachedFrames, Failures, Starts, Fallbacks, Drops uint64
+	Backend                                                      string
+}
+
+// Pipeline keeps an output clock independent of camera PTS and child restarts.
+// Submit takes ownership of immutable inputs and never waits for a decoder.
+type Pipeline struct {
+	cfg   Config
+	accel Acceleration
+	limit *Limiter
+
+	mu          sync.Mutex
+	state       rc.State
+	epoch       uint64
+	last        rc.Frame
+	pending     []rc.Frame
+	bytes       int
+	stats       Stats
+	preview     []byte
+	previewTime time.Time
+	wantPreview chan struct{}
+	active      *session
+}
+
+func NewPipeline(cfg Config, accel Acceleration, limit *Limiter) *Pipeline {
+	return &Pipeline{cfg: cfg, accel: accel, limit: limit, state: rc.Sleeping}
+}
+
+func (p *Pipeline) Stats() Stats { p.mu.Lock(); defer p.mu.Unlock(); return p.stats }
+
+func (p *Pipeline) invalidate() {
+	p.epoch++
+	p.pending = nil
+	p.bytes = 0
+	p.preview = nil
+	p.active = nil
+	if p.wantPreview != nil {
+		close(p.wantPreview)
+		p.wantPreview = nil
+	}
+}
+
+const (
+	maxQueued = 64
+	maxBytes  = 16 << 20
+)
+
+func (p *Pipeline) Submit(u rc.Update) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v, old := u.Frame.Video, p.last.Video
+	switch {
+	case p.state != u.State || (v == nil) != (old == nil):
+		p.invalidate()
+	case v != nil:
+		if v.Sequence == old.Sequence { // repeated on an alarm edge
+			return
+		}
+		if v.Codec != old.Codec || v.Sequence != old.Sequence+1 {
+			p.invalidate()
+		}
+	}
+	p.state, p.last = u.State, u.Frame
+	if u.State != rc.Live {
+		return
+	}
+	if v == nil {
+		// JPEGs are independent. Decode only the latest one per output tick.
+		p.pending = []rc.Frame{u.Frame}
+		return
+	}
+	if len(p.pending) >= maxQueued || p.bytes+len(v.Data) > maxBytes {
+		p.stats.Drops += uint64(len(p.pending))
+		p.invalidate()
+	}
+	p.pending = append(p.pending, u.Frame)
+	p.bytes += len(v.Data)
+}
+
+// Only an authenticated snapshot request asks the worker to download a
+// picture. Coalesce concurrent requests and cap readbacks to one per second.
+func (p *Pipeline) Snapshot() []byte {
+	p.mu.Lock()
+	if p.active != nil && p.last.Video != nil && (p.preview == nil || time.Since(p.previewTime) > time.Second) {
+		if p.wantPreview == nil {
+			p.wantPreview = make(chan struct{})
+			p.active.snapshot <- struct{}{}
+		}
+		wait := p.wantPreview
+		p.mu.Unlock()
+		select {
+		case <-wait:
+		case <-time.After(500 * time.Millisecond):
+		}
+		p.mu.Lock()
+	}
+	defer p.mu.Unlock()
+	if p.preview != nil {
+		return p.preview
+	}
+	return p.last.JPEG
+}
+
+type result struct {
+	au  h264.AnnexB
+	err error
+}
+
+type session struct {
+	epoch        uint64
+	snapshot     chan struct{}
+	initial      []rc.Frame
+	initialBytes int
+	cancel       context.CancelFunc
+	jobs         chan []rc.Frame
+	results      chan result
+	done         chan struct{}
+	inflight     bool
+	deadline     time.Time
+}
+
+func (s *session) stop() {
+	s.cancel()
+	<-s.done
+}
+
+// Each live session owns exactly one native process. A stalled pipe must
+// never hold the proxy mutex or prevent status cards from being published.
+func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
+	ctx, cancel := context.WithCancel(ctx)
+	s := &session{
+		epoch: p.epoch, cancel: cancel, snapshot: make(chan struct{}, 1),
+		jobs: make(chan []rc.Frame, 1), results: make(chan result, 1),
+		done: make(chan struct{}), deadline: time.Now().Add(3 * time.Second),
+	}
+	p.active = s
+	go func() {
+		defer close(s.done)
+		n, err := startNative(ctx, k.Config, k.backend, k.device)
+		if err != nil {
+			s.results <- result{err: err}
+			return
+		}
+		defer n.close()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.snapshot:
+				// Handle readback independently of the output frame period.
+				preview, err := n.exchange(snapshot, nil)
+				p.mu.Lock()
+				if p.active == s && p.wantPreview != nil {
+					if err == nil && len(preview) > 0 {
+						p.preview = preview
+						p.previewTime = time.Now()
+					}
+					close(p.wantPreview)
+					p.wantPreview = nil
+				}
+				p.mu.Unlock()
+			case j := <-s.jobs:
+				r := n.process(j)
+				s.results <- r // at most one outstanding job
+				if r.err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return s
+}
+
+func (n *native) process(frames []rc.Frame) result {
+	var r result
+	for _, f := range frames {
+		if r.err = n.feed(f); r.err != nil {
+			return r
+		}
+	}
+	r.au, r.err = n.encode()
+	return r
+}
+
+// Admit a worker only with a decodable input. Caller holds p.mu.
+func (p *Pipeline) admit(ctx context.Context, k profile) *session {
+	for len(p.pending) > 0 {
+		v := p.pending[0].Video
+		if v == nil || v.Keyframe {
+			break
+		}
+		p.bytes -= len(v.Data)
+		p.pending[0] = rc.Frame{}
+		p.pending = p.pending[1:]
+		p.stats.Drops++
+	}
+	if len(p.pending) == 0 || !p.limit.acquire() {
+		return nil
+	}
+	p.stats.Starts++
+	return p.startSession(ctx, k)
+}
+
+// A device can encode the JPEG slates yet reject a particular camera codec.
+// Keep only bounded compressed references until the first successful output.
+func (s *session) canReplay(p *Pipeline) bool {
+	return len(s.initial)+len(p.pending) <= maxQueued && s.initialBytes+p.bytes <= maxBytes
+}
+
+// step runs under the input lock. It never blocks on worker I/O.
+func (s *session) step(p *Pipeline, now time.Time, allowReplay bool) result {
+	var r result
+	select {
+	case r = <-s.results:
+		s.inflight = false
+	default:
+	}
+	if len(r.au) > 0 {
+		s.deadline = now.Add(2 * time.Second)
+		s.initial = nil
+		s.initialBytes = 0
+	} else if now.After(s.deadline) {
+		r.err = errors.New("media worker stalled")
+	}
+	if r.err != nil {
+		p.stats.Failures++
+		pending, size := p.pending, p.bytes
+		replay := allowReplay && len(s.initial) > 0 && s.canReplay(p)
+		p.invalidate()
+		if replay {
+			p.pending = append(s.initial, pending...)
+			p.bytes = s.initialBytes + size
+		}
+		return r
+	}
+	if !s.inflight {
+		if allowReplay && len(r.au) == 0 && s.canReplay(p) {
+			s.initial = append(s.initial, p.pending...)
+			s.initialBytes += p.bytes
+		}
+		s.jobs <- p.pending
+		p.pending, p.bytes = nil, 0
+		s.inflight = true
+	}
+	return r
+}
+
+// Run keeps a single monotonically increasing 90 kHz timeline. Idle playback
+// loops an immutable closed GOP. Every new source begins with an IDR.
+func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error) error {
+	cfg, err := p.cfg.Normalize()
+	if err != nil {
+		return err
+	}
+	a, err := p.accel.Normalize()
+	if err != nil {
+		return err
+	}
+	k := profile{cfg, a.preferred(), a.Device}
+	if k.backend == "software" {
+		k.device = ""
+	}
+	fallback := func(err error) bool {
+		if k.backend != "intel" || a.Fallback != "software" {
+			return false
+		}
+		log.Printf("Intel media unavailable (%v), switching to software", err)
+		k.backend, k.device = "software", ""
+		p.mu.Lock()
+		p.stats.Fallbacks++
+		p.stats.Backend = k.backend
+		p.mu.Unlock()
+		return true
+	}
+	cards, release, err := acquire(ctx, k)
+	if err != nil && ctx.Err() == nil && fallback(err) {
+		cards, release, err = acquire(ctx, k)
+	}
+	if ctx.Err() != nil {
+		if release != nil {
+			release()
+		}
+		return ctx.Err()
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	p.mu.Lock()
+	p.stats.Backend = k.backend
+	p.mu.Unlock()
+	var child *session
+	stop := func() {
+		if child != nil {
+			child.stop()
+			p.limit.release()
+			child = nil
+		}
+	}
+	defer func() {
+		p.mu.Lock()
+		p.invalidate()
+		p.mu.Unlock()
+		stop()
+	}()
+	var previous rc.State
+	var index int
+	var retry time.Time
+	ticker := time.NewTicker(time.Second / time.Duration(cfg.FPS))
+	defer ticker.Stop()
+	for i := int64(0); ; i++ {
+		if i != 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		}
+		now := time.Now()
+		p.mu.Lock()
+		if child != nil && child.epoch != p.epoch {
+			p.mu.Unlock()
+			stop()
+			p.mu.Lock()
+		}
+		state := p.state
+		var r result
+		if state == rc.Live {
+			if child == nil && !now.Before(retry) {
+				child = p.admit(ctx, k)
+			}
+			if child != nil {
+				r = child.step(p, now, k.backend == "intel" && a.Fallback == "software")
+				if r.err != nil {
+					p.mu.Unlock()
+					stop()
+					if !fallback(r.err) {
+						log.Printf("media session failed: %v", r.err)
+						retry = now.Add(time.Second)
+					}
+					p.mu.Lock()
+					state = rc.Unavailable
+				}
+			}
+			if len(r.au) == 0 {
+				switch {
+				case child == nil:
+					state = rc.Unavailable
+				case previous != rc.Live:
+					state = rc.Waking
+				default:
+					// A late P frame must remain adjacent to its reference. Do not
+					// splice in a new GOP or duplicate a delta during a short delay.
+					p.mu.Unlock()
+					continue
+				}
+			}
+		}
+		if state != rc.Live {
+			if state != previous {
+				index = 0
+			}
+			r.au = cards[state][index]
+			index = (index + 1) % cfg.FPS
+			p.stats.CachedFrames++
+		} else {
+			p.stats.LiveFrames++
+		}
+		p.mu.Unlock()
+		previous = state
+		if err := publish(r.au, i*90000/int64(cfg.FPS)); err != nil {
+			return err
+		}
+	}
+}
