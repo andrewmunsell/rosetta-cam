@@ -70,6 +70,7 @@ const (
 	background
 	idrTick
 	setRate
+	still
 )
 
 // A child owns all decoded surfaces. Only encoded bytes cross its pipes.
@@ -141,7 +142,7 @@ func (n *native) exchange(op byte, b []byte) ([]byte, error) {
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(header[:4])
-	if size > rc.MaxVideoPacketSize || (op < tick || op == feedPNG || op == setRate) && size != 0 || (op == snapshot || op == background) && size > 1<<20 {
+	if size > rc.MaxVideoPacketSize || (op < tick || op == feedPNG || op == setRate) && size != 0 || (op == snapshot || op == background || op == still) && size > 1<<20 {
 		return nil, rc.ErrInvalid
 	}
 	if size == 0 {

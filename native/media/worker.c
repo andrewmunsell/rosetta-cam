@@ -12,7 +12,7 @@
 #include <libavutil/opt.h>
 #include "scale.h"
 
-enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, RATE };
+enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, RATE, STILL };
 enum { MAX_PACKET = 8 << 20, BACKGROUND_EDGE = 640 };
 
 typedef struct {
@@ -49,7 +49,7 @@ static enum AVPixelFormat select_vaapi(AVCodecContext *ctx, const enum AVPixelFo
     return AV_PIX_FMT_NONE;
 }
 
-static int decode(Worker *w, enum AVCodecID id)
+static int decode(Worker *w, enum AVCodecID id, AVPacket *packet)
 {
     int hardware = w->device && (id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC);
     if (!w->decoder || w->decoder->codec_id != id) {
@@ -78,9 +78,9 @@ static int decode(Worker *w, enum AVCodecID id)
 
     // Each status PNG is a complete image. Without the key flag libavcodec
     // can add the new pixels to the previous image as a PNG delta frame.
-    if (id == AV_CODEC_ID_PNG)
-        w->packet->flags |= AV_PKT_FLAG_KEY;
-    int ret = avcodec_send_packet(w->decoder, w->packet);
+    if (packet && id == AV_CODEC_ID_PNG)
+        packet->flags |= AV_PKT_FLAG_KEY;
+    int ret = avcodec_send_packet(w->decoder, packet);
     if (ret < 0)
         return ret;
     while ((ret = avcodec_receive_frame(w->decoder, w->incoming)) >= 0) {
@@ -94,7 +94,7 @@ static int decode(Worker *w, enum AVCodecID id)
         av_frame_unref(w->latest);
         av_frame_move_ref(w->latest, f);
     }
-    return ret == AVERROR(EAGAIN) ? 0 : ret;
+    return ret == AVERROR(EAGAIN) || (!packet && ret == AVERROR_EOF) ? 0 : ret;
 }
 
 static int init_encoder(Worker *w, AVFrame *f, int snapshot)
@@ -152,23 +152,32 @@ static int init_encoder(Worker *w, AVFrame *f, int snapshot)
 
 static int encode(Worker *w, unsigned op)
 {
+    // A one-shot decoder has no following pictures to release a delayed IDR.
+    // Only drain this private worker. Live snapshots must preserve references.
+    if (op == STILL && w->decoder) {
+        int ret = decode(w, w->decoder->codec_id, NULL);
+        if (ret < 0)
+            return ret;
+    }
     if (!w->latest->buf[0])
         return 0;
-    int snapshot = op == SNAPSHOT || op == BACKGROUND;
+    int snapshot = op == SNAPSHOT || op == BACKGROUND || op == STILL;
     AVFrame *f = snapshot ? w->thumbnail : w->surface;
     int ret = 0;
     if (snapshot) {
         int width = 480, height = 270;
         AVFrame *source = w->latest;
-        if (op == BACKGROUND) {
-            // Match the output shape, rounding to even dimensions for 4:2:0.
-            int limit = FFMAX(BACKGROUND_EDGE, FFMAX(w->width, w->height));
-            width = 2 * av_rescale(w->width, BACKGROUND_EDGE / 2, limit);
-            height = 2 * av_rescale(w->height, BACKGROUND_EDGE / 2, limit);
+        if (op == BACKGROUND || op == STILL) {
+            // Keep the source shape for a still shared across profiles.
+            int x = op == STILL ? source->width : w->width;
+            int y = op == STILL ? source->height : w->height;
+            int limit = FFMAX(BACKGROUND_EDGE, FFMAX(x, y));
+            width = 2 * av_rescale(x, BACKGROUND_EDGE / 2, limit);
+            height = 2 * av_rescale(y, BACKGROUND_EDGE / 2, limit);
             // decode() invalidates the scaled surface on every new picture.
             // A final frame can arrive after the last tick, so fall back to
             // scaling it directly without touching the video encoder.
-            if (w->surface->buf[0])
+            if (op == BACKGROUND && w->surface->buf[0])
                 source = w->surface;
         }
         av_frame_unref(f);
@@ -202,7 +211,7 @@ static int encode(Worker *w, unsigned op)
 
 static int run(Worker *w)
 {
-    static const enum AVCodecID codecs[IDR_TICK + 1] = {
+    static const enum AVCodecID codecs[STILL + 1] = {
         [JPEG] = AV_CODEC_ID_MJPEG, [H264] = AV_CODEC_ID_H264,
         [HEVC] = AV_CODEC_ID_HEVC, [PNG] = AV_CODEC_ID_PNG
     };
@@ -229,7 +238,7 @@ static int run(Worker *w)
                 return AVERROR(EIO);
             continue;
         }
-        if (op < JPEG || op > IDR_TICK || size > MAX_PACKET ||
+        if (op < JPEG || op > STILL || size > MAX_PACKET ||
             ((codecs[op] != AV_CODEC_ID_NONE) != (size > 0)))
             return AVERROR_INVALIDDATA;
         int ret;
@@ -239,7 +248,7 @@ static int run(Worker *w)
                 return ret;
             if (fread(w->packet->data, 1, size, stdin) != size)
                 return AVERROR_INVALIDDATA;
-            ret = decode(w, codecs[op]);
+            ret = decode(w, codecs[op], w->packet);
             av_packet_unref(w->packet);
         } else {
             ret = encode(w, op);
