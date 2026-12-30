@@ -2,20 +2,34 @@
 
 [Quick start](../README.md) · [Proposal](proposal.md) · [Support matrix](support-matrix.md) · [Architecture and security](architecture.md)
 
-These commands and tags describe the planned production interface. No artifacts have been published. The [virtual camera trial](protect.md) uses the current CPU image. Both [local image targets](media.md) run in one container. The [offline quick start](../README.md#run-in-one-container) uses the same image without network access.
+The [container workflow](../.github/workflows/images.yml) builds the current [Dockerfile](../Dockerfile). Use the [virtual camera trial](protect.md) for a working deployment or the [offline quick start](../README.md#run-in-one-container) for a self-check. The later sections describe the planned production interface.
 
 ## One container for every platform combination
 
 Select one image by hardware. Both images contain the Go daemon and CLI, ONVIF/RTSP services, FFmpeg, all supported camera and recorder workers and their production runtimes. Additional cameras, accounts and integrations are configuration changes. The installer never asks the user to deploy another process separately.
 
-| OCI image under `ghcr.io/<owner>/` | Platforms to qualify | Media backend |
+| Image under `ghcr.io/andrewmunsell/` | Platforms | Media backend |
 | --- | --- | --- |
-| `rosetta-cam:<version>-cpu` | Linux amd64, arm64 | Software FFmpeg with libx264 |
-| `rosetta-cam:<version>-intel` | Linux amd64 | FFmpeg VA-API, libva and Intel media driver, software fallback |
+| `rosetta-cam:latest` | Linux AMD64 and ARM64 | Software FFmpeg with libx264 |
+| `rosetta-cam:intel-latest` | Linux AMD64 | Includes the Intel media driver and VA-API tools. Select [Intel acceleration](media.md#intel-preview) in YAML and pass the render device. |
 
-Package the same adapter catalog in both images. A platform-specific build with a missing required adapter fails qualification. Unused SDKs occupy disk space but stay unloaded. No runtime package downloads. Publish one digest per image variant and a single-service Compose example.
+Both variants include the same adapters. Docker resolves the platform from the image index. Unused SDKs occupy disk space but stay unloaded.
 
-## Manual Docker run
+## Container publishing
+
+The [Actions runs](https://github.com/andrewmunsell/rosetta-cam/actions/workflows/images.yml) use native Linux runners. Every platform runs the Dockerfile's media, Eufy and Go tests. Each exported OCI archive then runs the offline simulator as a non-root user. This verifies packaging and software operation. Physical GPU qualification requires an [Intel host](media.md#intel-preview).
+
+| Trigger | CPU tags | Intel tags |
+| --- | --- | --- |
+| Pull request or manual run on a feature branch | Build and test only | Build and test only |
+| Push to `main` or manual run on `main` | `sha-<full-commit>`, `latest` | `intel-sha-<full-commit>`, `intel-latest` |
+| Version tag such as `v1.2.3` | `1.2.3` | `intel-1.2.3` |
+
+Build jobs have read-only repository permissions. After all three builds pass, the publisher uses the workflow token to upload the tested archives to [GHCR](https://github.com/andrewmunsell/rosetta-cam/pkgs/container/rosetta-cam) with their SBOMs and provenance. It checks both platform lists, reports their digests in the job summary and moves the rolling tags only for the current head of `main`. For reproducible deployment, use `ghcr.io/andrewmunsell/rosetta-cam@sha256:<digest>`.
+
+To release, wait for a successful publication of the chosen commit and push a stable Git tag in `vMAJOR.MINOR.PATCH` form on that commit. The release job looks up both commit tags before promoting either image. It reuses the existing indexes without rebuilding or changing the rolling tags. The version above is an example.
+
+## Planned manual Docker setup
 
 The planned first-run flow uses one Linux container throughout setup, pairing, operation and recovery. Set `RC_IMAGE` to a verified image digest and `RC_IP` to an assigned LAN address. The image prepares its mount points for the non-root user so new [Docker named volumes](https://docs.docker.com/engine/storage/volumes/) can be initialized without a helper container.
 
@@ -84,7 +98,7 @@ Use strict `intel` mode and verify that each input decodes on hardware. Test fal
 
 ## Publishing and licensing
 
-Use a public GitHub repository, GitHub Actions and GHCR. Choose the final owner before naming the Go module. Include MIT LICENSE for original code, contribution guide, security disclosure policy, support matrix and third-party notices from the first public release.
+The following release goals extend the [current container workflow](#container-publishing). Include the MIT license for original code, contribution guide, security disclosure policy, support matrix and third-party notices from the first public release.
 
 **Dependencies.** Commit Go checksums and one independent lockfile per adapter. Run `go mod verify`, immutable Go builds and `npm ci` in the Eufy directory. Use multi-stage image builds with isolated build contexts, pinned base digests and reviewed install scripts. Copy only production dependencies. Assemble every approved worker into each final variant. Check the SBOM against the catalog and scan even inactive dependencies. Prove the Go module has no vendor SDK imports. Test that disabled workers never start, load an SDK, read credentials or initiate network activity. Automate scoped update PRs with Renovate and rerun contract tests on every SDK update.
 

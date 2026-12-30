@@ -51,6 +51,15 @@ When the variable is set, `simulate` also uses the file. To restore the built-in
 
 ## Run in one container
 
+The [container workflow](docs/delivery.md#container-publishing) publishes to `ghcr.io/andrewmunsell/rosetta-cam`. The CPU image covers Linux AMD64 and ARM64. The [Intel image](docs/media.md#intel-preview) covers Linux AMD64 and requires a render device and YAML settings to use VA-API.
+
+```sh
+docker pull ghcr.io/andrewmunsell/rosetta-cam:latest
+docker pull ghcr.io/andrewmunsell/rosetta-cam:intel-latest
+```
+
+Choose one image. For versioned releases, the CPU tag is the version number and the Intel tag adds an `intel-` prefix. To build and run the offline simulator locally, use the following commands.
+
 ```sh
 docker build -t rosetta-cam:sim-local .
 docker run --rm --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges rosetta-cam:sim-local
