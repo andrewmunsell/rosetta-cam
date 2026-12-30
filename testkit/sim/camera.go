@@ -4,6 +4,8 @@ package sim
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -21,6 +23,10 @@ type CameraConfig struct {
 	// Clip optionally generates an immutable loop of encoded packets on
 	// the first unstalled frame of each session. It must honor cancellation.
 	Clip func(context.Context) ([]rc.VideoPacket, error)
+	// QualityClips provides additional independently encoded loops. Each
+	// selected loop advances one packet per Interval. "default" always
+	// refers to Clip, or to the JPEG simulator when Clip is nil.
+	QualityClips map[string]func(context.Context) ([]rc.VideoPacket, error)
 }
 
 // CameraStats counts successful stream opens and emitted frames. A stalled
@@ -56,7 +62,18 @@ func NewCamera(name string, cfg CameraConfig) *Camera {
 	if cfg.Interval <= 0 {
 		cfg.Interval = 100 * time.Millisecond
 	}
+	cfg.QualityClips = maps.Clone(cfg.QualityClips)
+	for id, generate := range cfg.QualityClips {
+		if id == "default" || !rc.ValidID(id) || generate == nil {
+			delete(cfg.QualityClips, id)
+		}
+	}
 	return &Camera{name: name, cfg: cfg, ready: make(chan struct{})}
+}
+
+// Qualities lists additional inputs without opening the camera.
+func (c *Camera) Qualities() []string {
+	return slices.Sorted(maps.Keys(c.cfg.QualityClips))
 }
 
 func (c *Camera) Capabilities() rc.Capabilities {
@@ -212,7 +229,62 @@ func (c *Camera) open(mode rc.OpenMode) (<-chan struct{}, error) {
 }
 
 func (c *Camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Frame)) error {
+	return c.StreamQualities(ctx, mode, []string{"default"}, func(_ string, f rc.Frame) { emit(f) })
+}
+
+type clipLoop struct {
+	quality  string
+	generate func(context.Context) ([]rc.VideoPacket, error)
+	packets  []rc.VideoPacket
+	index    int
+	pts      time.Duration
+}
+
+func (c *Camera) selectClips(qualities []string) ([]clipLoop, error) {
+	loops := make([]clipLoop, len(qualities))
+	seen := make(map[string]bool, len(qualities))
+	for i, id := range qualities {
+		if !rc.ValidID(id) || seen[id] {
+			return nil, rc.ErrInvalid
+		}
+		seen[id] = true
+		generate := c.cfg.QualityClips[id]
+		if id == "default" {
+			generate = c.cfg.Clip
+		} else if generate == nil {
+			return nil, rc.ErrUnsupported
+		}
+		loops[i] = clipLoop{quality: id, generate: generate}
+	}
+	return loops, nil
+}
+
+func (loop *clipLoop) prepare(ctx context.Context) error {
+	if loop.generate == nil {
+		return nil
+	}
+	clip, err := loop.generate(ctx)
+	if err != nil {
+		return err
+	}
+	if len(clip) == 0 || !clip[0].Keyframe {
+		return rc.ErrInvalid
+	}
+	loop.packets = clip
+	return nil
+}
+
+// StreamQualities holds one camera session for all requested inputs. Frames
+// arrive serially in selection order, each with its own loop and timestamps.
+func (c *Camera) StreamQualities(ctx context.Context, mode rc.OpenMode, qualities []string, emit func(string, rc.Frame)) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(qualities) == 0 || emit == nil {
+		return rc.ErrInvalid
+	}
+	loops, err := c.selectClips(qualities)
+	if err != nil {
 		return err
 	}
 	drop, err := c.open(mode)
@@ -227,11 +299,9 @@ func (c *Camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Fram
 		c.mu.Unlock()
 	}()
 
-	var clip []rc.VideoPacket
-	var index int
-	var pts time.Duration
 	timer := time.NewTimer(c.cfg.Latency)
 	defer timer.Stop()
+	prepared := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -239,44 +309,49 @@ func (c *Camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Fram
 		case <-drop:
 			return rc.ErrUnavailable
 		case <-timer.C:
-			timer.Reset(c.cfg.Interval)
-			c.mu.Lock()
-			stalled := c.stalled
-			seq := c.stats.Frames + 1
-			c.mu.Unlock()
-			if stalled {
-				continue
+		}
+		timer.Reset(c.cfg.Interval)
+		c.mu.Lock()
+		stalled := c.stalled
+		seq := c.stats.Frames + 1
+		c.mu.Unlock()
+		if stalled {
+			continue
+		}
+		if !prepared {
+			for i := range loops {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := loops[i].prepare(ctx); err != nil {
+					return err
+				}
 			}
+			prepared = true
+			timer.Reset(c.cfg.Interval)
+		}
+		for i := range loops {
+			loop := &loops[i]
 			var frame rc.Frame
-			if c.cfg.Clip == nil {
+			if loop.packets == nil {
 				frame.JPEG = picture.Live(c.name, uint64(seq))
 			} else {
-				if clip == nil {
-					clip, err = c.cfg.Clip(ctx)
-					if err != nil {
-						return err
-					}
-					if len(clip) == 0 || !clip[0].Keyframe {
-						return rc.ErrInvalid
-					}
-					timer.Reset(c.cfg.Interval)
-				}
-				packet := clip[index]
-				packet.DTS, packet.PTS = pts, pts
+				packet := loop.packets[loop.index]
+				packet.DTS, packet.PTS = loop.pts, loop.pts
 				frame.Video = &packet
 			}
 			c.mu.Lock()
 			if c.stalled || c.drop == nil || ctx.Err() != nil {
 				c.mu.Unlock()
-				continue
+				break
 			}
 			c.stats.Frames++
 			c.mu.Unlock()
-			if clip != nil {
-				index = (index + 1) % len(clip)
-				pts += c.cfg.Interval
+			if loop.packets != nil {
+				loop.index = (loop.index + 1) % len(loop.packets)
+				loop.pts += c.cfg.Interval
 			}
-			emit(frame)
+			emit(loop.quality, frame)
 		}
 	}
 }
