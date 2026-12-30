@@ -72,23 +72,24 @@ func (p *Proxy) scheduledSnapshot(id string, c *source, now time.Time, busy map[
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, min(p.policy.FirstFrameTimeout, p.policy.MaxLive))
 	s.cancel = cancel
+	rates := newFrameRateSamples(c.tracks)
 	p.wg.Go(func() {
-		still, err := c.Adapter.(SnapshotCameraAdapter).CaptureSnapshot(ctx)
+		still, err := c.Adapter.(SnapshotCameraAdapter).CaptureSnapshot(ctx, rates)
+		still, ok := stillPicture(still)
 		p.mu.Lock()
 		s.cancel = nil
-		valid := ctx.Err() == nil
+		valid := ctx.Err() == nil && err == nil && ok
 		cancel()
+		if valid {
+			rates.apply(c.tracks)
+		}
 		p.reconcile(time.Now(), false)
 		p.mu.Unlock()
-		if !valid || err != nil {
+		if !valid {
 			return
 		}
-		still, ok := stillPicture(still)
-		if !ok {
-			return
-		}
-		// This path never touches the normal source, FPS meter, recorder
-		// queues, snapshots or motion events. Only renderers get the still.
+		// Only a stable rate may reach the normal update queue. The
+		// private picture goes exclusively to background renderers.
 		for _, output := range outputs {
 			select {
 			case <-output.closed:

@@ -78,7 +78,15 @@ func Open(ctx context.Context, cfg Config) (*Proxy, error) {
 		}
 	}
 	for id, r := range cfg.Recorders {
-		p.ports[id] = newPort(p, id, r)
+		a := newPort(p, id, r)
+		p.ports[id] = a
+		if auto, ok := r.Adapter.(AutoFrameRate); ok {
+			for t := range a.tracks {
+				if auto.MeasureFrameRate(t.latest.Camera, t.latest.Quality) {
+					t.rate = new(rateMeter)
+				}
+			}
+		}
 	}
 	p.reconcile(time.Now(), true)
 	ports := maps.Clone(p.ports)

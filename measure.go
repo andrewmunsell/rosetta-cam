@@ -1,12 +1,52 @@
-package virtualcam
+package rosettacam
 
 import (
 	"bytes"
 	"time"
-
-	rc "rosettacam"
-	"rosettacam/internal/media"
 )
+
+// FrameRateSamples collects timing for one private camera operation. The
+// zero value requests no samples. Only a completed rate leaves the operation.
+type FrameRateSamples struct {
+	inputs map[string]*rateMeter
+}
+
+func newFrameRateSamples(tracks map[string]*track) FrameRateSamples {
+	r := FrameRateSamples{inputs: make(map[string]*rateMeter)}
+	for quality, t := range tracks {
+		if t.rate != nil && t.rate.fps == 0 {
+			r.inputs[quality] = new(rateMeter)
+		}
+	}
+	return r
+}
+
+// Observe reports whether more frames of this quality are needed. Call
+// serially in source order. Private frames never enter a recorder queue.
+func (r FrameRateSamples) Observe(quality string, frame Frame) bool {
+	m := r.inputs[quality]
+	if m == nil || m.fps != 0 {
+		return false
+	}
+	if frame.Video != nil {
+		v := *frame.Video
+		if _, valid := inspectVideo(&v); !valid {
+			*m = rateMeter{}
+			return true
+		}
+		v.Sequence = m.seq + 1
+		frame.Video = &v
+	}
+	return m.observe(Update{State: Live, Frame: frame, At: time.Now()}) == 0
+}
+
+func (r FrameRateSamples) apply(tracks map[string]*track) {
+	for quality, m := range r.inputs {
+		if m.fps != 0 {
+			tracks[quality].rate.fps = m.fps
+		}
+	}
+}
 
 // One meter per source quality, called serially before profile fan-out.
 // The first stable estimate lasts for the device's lifetime. Partial
@@ -16,7 +56,7 @@ type rateMeter struct {
 
 	at    time.Time
 	seq   uint64
-	codec rc.Codec
+	codec Codec
 	pts   time.Duration
 	jpeg  []byte
 
@@ -26,12 +66,12 @@ type rateMeter struct {
 	previous time.Duration
 }
 
-func (m *rateMeter) observe(u rc.Update) int {
+func (m *rateMeter) observe(u Update) int {
 	if m.fps != 0 {
 		return m.fps
 	}
 	v := u.Frame.Video
-	if u.State != rc.Live || v == nil && len(u.Frame.JPEG) == 0 {
+	if u.State != Live || v == nil && len(u.Frame.JPEG) == 0 {
 		*m = rateMeter{}
 		return 0
 	}
@@ -75,7 +115,7 @@ func (m *rateMeter) observe(u rc.Update) int {
 			span := short + long
 			fps := int((2*intervals*time.Second + span/2) / span)
 			// Release the JPEG reference and all timing history immediately.
-			*m = rateMeter{fps: min(media.MaxFPS, max(1, fps))}
+			*m = rateMeter{fps: max(1, fps)}
 			return m.fps
 		}
 		m.previous, m.span, m.count = m.span, 0, 0

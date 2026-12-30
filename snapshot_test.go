@@ -25,6 +25,54 @@ func (s backgroundSink) RefreshBackground(_ context.Context, _ string, _ time.Ti
 	return nil
 }
 
+type autoSink struct{ backgroundSink }
+
+func (autoSink) MeasureFrameRate(_, quality string) bool { return quality == rc.DefaultQuality }
+
+func TestSnapshotLearnsRateOnlyOnce(t *testing.T) {
+	for _, liveFirst := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c := sim.NewCamera("a", sim.CameraConfig{
+				Interval: time.Second / 15,
+				Clip: func(context.Context) ([]rc.VideoPacket, error) {
+					key := *packet(rc.CodecH264, avcHeader+avcIDR).Video
+					key.Keyframe = true
+					return []rc.VideoPacket{key, *packet(rc.CodecH264, avcP).Video}, nil
+				},
+			})
+			cfg, sink := scheduleConfig(c, "* * * * *")
+			cfg.Recorders["cards"] = rc.Recorder{Adapter: autoSink{sink}, Cameras: []string{"a"}}
+			p := open(t, cfg)
+			defer p.Close()
+			if liveFirst {
+				must(t, p.Wake("a", 2*sec))
+				time.Sleep(3 * sec)
+			}
+			for i := range 2 {
+				before := c.Stats().Frames
+				nextMinute()
+				time.Sleep(2 * sec)
+				synctest.Wait()
+				u := check(t, p, "a", rc.Sleeping, false)
+				want := 1
+				if !liveFirst && i == 0 {
+					want = 13
+				}
+				if got := c.Stats().Frames - before; got != want || u.SourceFPS != 15 || len(sink.photos) != i+1 {
+					t.Fatalf("live first %t refresh %d: got %d frames, want %d, FPS %d", liveFirst, i, got, want, u.SourceFPS)
+				}
+			}
+			if !liveFirst {
+				for _, u := range sink.History("a") {
+					if u.State != rc.Sleeping || u.Motion || u.Frame.Video != nil {
+						t.Fatal("FPS sampling exposed a private frame or wake")
+					}
+				}
+			}
+		})
+	}
+}
+
 func scheduleConfig(c rc.CameraAdapter, rules ...string) (rc.Config, backgroundSink) {
 	sink := backgroundSink{sim.NewRecorder(200), make(chan rc.Frame, 8)}
 	return rc.Config{
@@ -197,7 +245,7 @@ type stillCamera struct {
 	stills int
 }
 
-func (c *stillCamera) CaptureSnapshot(ctx context.Context) (rc.Frame, error) {
+func (c *stillCamera) CaptureSnapshot(ctx context.Context, _ rc.FrameRateSamples) (rc.Frame, error) {
 	c.stills++
 	switch c.stills {
 	case 1:
@@ -241,7 +289,7 @@ func TestSnapshotFromStreamStopsAtFirstIndependentPicture(t *testing.T) {
 	key := packet(rc.CodecH264, avcHeader+avcIDR)
 	camera.input <- key
 	close(camera.input)
-	frame, err := rc.SnapshotFromStream(t.Context(), camera)
+	frame, err := rc.SnapshotFromStream(t.Context(), camera, rc.FrameRateSamples{})
 	if err != nil || frame.Video == nil || !frame.Video.Keyframe || !bytes.Equal(frame.Video.Data, key.Video.Data) {
 		t.Fatalf("missing independent picture: %v", err)
 	}

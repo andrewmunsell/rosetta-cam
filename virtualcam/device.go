@@ -22,7 +22,7 @@ var _ rc.RecorderAdapter = (*Device)(nil)
 var _ rc.BackgroundRenderer = (*Device)(nil)
 
 // RefreshBackground decodes once for all profiles. This private input
-// bypasses live submission, rate measurement and ONVIF motion completely.
+// bypasses live submission and ONVIF motion completely.
 func (d *Device) RefreshBackground(ctx context.Context, camera string, capturedAt time.Time, still rc.Frame) error {
 	if camera != d.camera {
 		return rc.ErrDenied
@@ -75,11 +75,9 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	paths := make([]string, len(d.profiles))
 	profiles := make([]onvif.Profile, len(d.profiles))
 	pipelines := make([]*media.Pipeline, len(d.profiles))
-	// One serial observation per input, even when several profile encoders
-	// share the same compressed pictures. Only the estimate crosses goroutines.
+	// All profiles of an input share its first stable rate, including a
+	// rate learned while its only visible picture was the sleeping card.
 	type input struct {
-		meter   rateMeter
-		measure bool
 		fps     atomic.Int32
 		outputs []*media.Pipeline
 	}
@@ -94,7 +92,6 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			byQuality[p.SourceQuality] = source
 		}
 		source.outputs = append(source.outputs, pipeline)
-		source.measure = source.measure || p.measureFPS
 		profiles[i] = onvif.Profile{
 			Token: p.token, Name: p.name, StreamURL: d.StreamURL() + p.suffix,
 			Width: p.Width, Height: p.Height, FPS: p.FPS, BitrateKbps: p.BitrateKbps,
@@ -112,12 +109,9 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 		if source == nil {
 			return
 		}
-		if source.measure {
-			if fps := source.meter.observe(u); fps > 0 {
-				source.measure = false
-				source.fps.Store(int32(fps))
-				log.Printf("camera=%s sourceQuality=%s measuredFPS=%d", d.camera, quality, fps)
-			}
+		if u.SourceFPS > 0 && source.fps.Load() == 0 {
+			source.fps.Store(int32(min(media.MaxFPS, u.SourceFPS)))
+			log.Printf("camera=%s sourceQuality=%s measuredFPS=%d", d.camera, quality, u.SourceFPS)
 		}
 		for _, pipeline := range source.outputs {
 			pipeline.Submit(u)

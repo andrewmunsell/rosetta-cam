@@ -47,6 +47,7 @@ type source struct {
 // a wake budget and a hub slot, but never share decoder reference chains.
 type track struct {
 	latest        Update
+	rate          *rateMeter
 	frame         Frame
 	lastFrame     time.Time
 	videoSequence uint64
@@ -223,6 +224,9 @@ func (c *source) stop() {
 	for _, t := range c.tracks {
 		t.frame = Frame{}
 		t.lastFrame = time.Time{}
+		if t.rate != nil && t.rate.fps == 0 {
+			*t.rate = rateMeter{}
+		}
 		t.discontinuity = false
 	}
 	c.lastFrame = time.Time{}
@@ -367,6 +371,9 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 				v.Sequence = t.videoSequence
 			}
 			t.frame, t.lastFrame, c.lastFrame = frame, now, now
+			if t.rate != nil && t.rate.fps == 0 {
+				t.rate.observe(Update{State: Live, Frame: frame, At: now})
+			}
 			if t.latest.State != Live {
 				p.reconcile(now, false)
 			} else if frame.Video != nil || t.latest.Frame.Video != nil {

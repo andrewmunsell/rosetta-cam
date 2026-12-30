@@ -95,9 +95,9 @@ func (a Account) Bind() map[string]rc.CameraAdapter {
 type boundCamera struct{ rc.CameraAdapter }
 
 // SDK 0.8.0's snapshotStored returns a push thumbnail and snapshotLive
-// itself collects a live burst. Stop at the first usable picture instead.
-func (c boundCamera) CaptureSnapshot(ctx context.Context) (rc.Frame, error) {
-	return rc.SnapshotFromStream(ctx, c.CameraAdapter)
+// itself collects a live burst. Use a private pull for a fresh image.
+func (c boundCamera) CaptureSnapshot(ctx context.Context, rates rc.FrameRateSamples) (rc.Frame, error) {
+	return rc.SnapshotFromStream(ctx, c.CameraAdapter, rates)
 }
 
 // Pair leaves all credentials with the child on its private terminal.

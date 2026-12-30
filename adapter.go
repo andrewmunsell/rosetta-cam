@@ -46,9 +46,10 @@ type CameraAdapter interface {
 // SnapshotCameraAdapter can provide one fresh, independently decodable
 // picture for private artwork. The adapter chooses how to capture it.
 // Honor cancellation promptly and never substitute a cached thumbnail.
+// A native still ignores rates. A private video pull can use SnapshotFromStream.
 type SnapshotCameraAdapter interface {
 	CameraAdapter
-	CaptureSnapshot(ctx context.Context) (Frame, error)
+	CaptureSnapshot(ctx context.Context, rates FrameRateSamples) (Frame, error)
 }
 
 // DefaultQuality selects the ordinary Stream input.
@@ -140,6 +141,12 @@ type RecorderAdapter interface {
 	Run(ctx context.Context, port RecorderPort) error
 }
 
+// AutoFrameRate lets a recorder request a one-time measurement for a source
+// quality. The proxy shares the result across all consumers of that input.
+type AutoFrameRate interface {
+	MeasureFrameRate(camera, quality string) bool
+}
+
 // BackgroundRenderer is an optional, private status-artwork input. The
 // still must only be used to produce a blurred background. Never expose it
 // as live video, a snapshot response or a recording. Calls may overlap Run
@@ -188,12 +195,13 @@ const (
 // the upstream input, including on slates. Sequence increases per virtual
 // camera across qualities and transitions. Fault is a sanitized category.
 type Update struct {
-	Camera   string
-	Quality  string
-	State    State
-	Motion   bool
-	Frame    Frame
-	Sequence uint64
-	At       time.Time
-	Fault    string
+	Camera    string
+	Quality   string
+	SourceFPS int // first stable input rate, zero until known
+	State     State
+	Motion    bool
+	Frame     Frame
+	Sequence  uint64
+	At        time.Time
+	Fault     string
 }

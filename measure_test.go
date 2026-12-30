@@ -1,17 +1,15 @@
-package virtualcam
+package rosettacam
 
 import (
 	"reflect"
 	"testing"
 	"time"
-
-	rc "rosettacam"
 )
 
-func rateSample(seq int, pts, arrival time.Duration) rc.Update {
-	return rc.Update{
-		State: rc.Live, At: time.Unix(1, 0).Add(arrival),
-		Frame: rc.Frame{Video: &rc.VideoPacket{Codec: rc.CodecH265, Sequence: uint64(seq), PTS: pts}},
+func rateSample(seq int, pts, arrival time.Duration) Update {
+	return Update{
+		State: Live, At: time.Unix(1, 0).Add(arrival),
+		Frame: Frame{Video: &VideoPacket{Codec: CodecH265, Sequence: uint64(seq), PTS: pts}},
 	}
 }
 
@@ -32,8 +30,8 @@ func TestRateMeterSourceClock(t *testing.T) {
 			t.Fatal("alarm counted as video")
 		}
 	}
-	for _, state := range []rc.State{rc.Sleeping, rc.Waking, rc.Unavailable} {
-		if m.observe(rc.Update{State: state}) != 15 {
+	for _, state := range []State{Sleeping, Waking, Unavailable} {
+		if m.observe(Update{State: state}) != 15 {
 			t.Fatalf("lost learned rate on %s", state)
 		}
 	}
@@ -57,7 +55,7 @@ func TestRateMeterArrivalAndLimits(t *testing.T) {
 	}{
 		{time.Second + time.Second/2, 1},
 		{time.Second / 15, 15},
-		{time.Second / 60, 30},
+		{time.Second / 60, 60},
 	} {
 		var m rateMeter
 		for i := range 25 {
@@ -106,7 +104,7 @@ func TestRateMeterReset(t *testing.T) {
 				switch edge {
 				case "sleep":
 					if i%8 == 0 {
-						m.observe(rc.Update{State: rc.Sleeping})
+						m.observe(Update{State: Sleeping})
 					}
 				case "packet loss":
 					u.Frame.Video.Sequence += uint64(i / 8)
@@ -116,7 +114,7 @@ func TestRateMeterReset(t *testing.T) {
 					u.Frame.Video.PTS = step % (800 * time.Millisecond)
 				case "codec switch":
 					if i/8%2 == 1 {
-						u.Frame.Video.Codec = rc.CodecH264
+						u.Frame.Video.Codec = CodecH264
 					}
 				}
 				if got := m.observe(u); got != 0 {
@@ -131,7 +129,7 @@ func TestRateMeterJPEG(t *testing.T) {
 	var m rateMeter
 	for i := range 60 {
 		// Ten policy ticks per second, five distinct images per second.
-		u := rc.Update{State: rc.Live, At: time.Unix(1, 0).Add(time.Duration(i) * 100 * time.Millisecond)}
+		u := Update{State: Live, At: time.Unix(1, 0).Add(time.Duration(i) * 100 * time.Millisecond)}
 		u.Frame.JPEG = []byte{byte(i / 2)}
 		if got := m.observe(u); i >= 24 && got != 5 {
 			t.Fatalf("JPEG tick %d: got %d fps", i, got)

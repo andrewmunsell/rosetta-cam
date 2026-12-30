@@ -3,23 +3,44 @@ package rosettacam
 import (
 	"bytes"
 	"context"
+	"time"
 )
 
 // SnapshotFromStream is a helper for adapters without a native still
-// command. Stop the private pull at the first self-contained picture.
-func SnapshotFromStream(ctx context.Context, camera CameraAdapter) (Frame, error) {
+// command. After the first usable picture only an unmeasured automatic
+// input needs additional frames. Keep the picture even if timing stalls.
+func SnapshotFromStream(ctx context.Context, camera CameraAdapter, rates FrameRateSamples) (Frame, error) {
 	pull, stop := context.WithCancel(ctx)
 	defer stop()
 	var still Frame
+	var timer *time.Timer
 	err := camera.Stream(pull, AllowWake, func(f Frame) {
 		if pull.Err() != nil {
 			return
 		}
-		if picture, ok := stillPicture(f); ok {
-			still = picture
+		if timer == nil {
+			var ok bool
+			if still, ok = stillPicture(f); !ok {
+				return
+			}
+		}
+		if !rates.Observe(DefaultQuality, f) {
 			stop()
+			return
+		}
+		if timer == nil {
+			// Allow two six-interval samples down to 1 fps, reserving
+			// time to stop the private pull before the outer deadline.
+			budget := 13 * time.Second
+			if deadline, ok := ctx.Deadline(); ok {
+				budget = min(budget, time.Until(deadline)-250*time.Millisecond)
+			}
+			timer = time.AfterFunc(budget, stop)
 		}
 	})
+	if timer != nil {
+		timer.Stop()
+	}
 	if ctx.Err() != nil {
 		return Frame{}, ctx.Err()
 	}

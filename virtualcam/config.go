@@ -146,6 +146,12 @@ func (cfg Config) profiles() ([]profile, error) {
 	return out, nil
 }
 
+func (d *Device) MeasureFrameRate(camera, quality string) bool {
+	return camera == d.camera && slices.ContainsFunc(d.profiles, func(p profile) bool {
+		return p.SourceQuality == quality && p.measureFPS
+	})
+}
+
 // Qualities lists the source inputs to request on this device's recorder
 // binding, starting with the main profile's input.
 func (d *Device) Qualities() []string {
