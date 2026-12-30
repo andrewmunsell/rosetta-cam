@@ -50,3 +50,27 @@ func TestFrameRateAlias(t *testing.T) {
 		t.Fatalf("changed an unrelated alias: %+v", cfg)
 	}
 }
+
+func TestAutomaticDimensions(t *testing.T) {
+	const base = "recorders:\n  yard:\n    onvif:\n      "
+	for _, settings := range []string{
+		"video: {width: auto, height: auto, fps: 25}",
+		"streams: {width: {width: &size auto, height: *size}}",
+		"streams: {height: {width: 3840, height: 2160, fps: auto}}",
+	} {
+		var doc document
+		if err := decodeDocument([]byte(base+settings), &doc); err != nil {
+			t.Errorf("%s: %v", settings, err)
+		}
+	}
+	for _, settings := range []string{
+		"video: {width: 0}", "video: {height: null}", "video: {height: '720'}",
+		"video: {width: 1920, width: auto}", "video: {height: 2.5}",
+		"streams: {detail: {width: auto, height: maximum}}",
+		"streams: {detail: {height: auto, typo: 1}}",
+	} {
+		if err := decodeDocument([]byte(base+settings), &document{}); err == nil {
+			t.Errorf("accepted %s", settings)
+		}
+	}
+}

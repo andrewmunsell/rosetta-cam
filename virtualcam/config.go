@@ -20,7 +20,8 @@ import (
 	"rosettacam/internal/media"
 )
 
-// Video fixes the output for the entire lifetime of the device.
+// Video controls a profile. Zero FPS or a zero width/height pair requests
+// one-time calibration from the source.
 type Video = media.Config
 
 // Stream selects an adapter input independently of the H.264 output settings.
@@ -32,8 +33,8 @@ type Stream struct {
 
 type profile struct {
 	Stream
-	measureFPS          bool
-	token, name, suffix string
+	measureFPS, measureSize bool
+	token, name, suffix     string
 }
 
 // Acceleration selects the media worker backend.
@@ -66,6 +67,8 @@ func NewLimiter(n int) (*Limiter, error) { return media.NewLimiter(n) }
 // Config contains no credentials other than a username and secret file path.
 // The advertised address is independent of the bind address for Docker NAT.
 type Config struct {
+	// InputDefaults are provisional encoder settings, never explicit overrides.
+	InputDefaults            map[string]Video  `yaml:"-"`
 	Limiter                  *Limiter          `yaml:"-"`
 	Acceleration             Acceleration      `yaml:"-"`
 	DynamicTiming            DynamicTiming     `yaml:"-"`
@@ -97,16 +100,39 @@ type Device struct {
 	pipelines []*media.Pipeline // published by closing ready
 }
 
+func (cfg Config) profile(s Stream, token, name, suffix string) (profile, error) {
+	if s.SourceQuality == "" {
+		s.SourceQuality = rc.DefaultQuality
+	}
+	if !rc.ValidID(s.SourceQuality) {
+		return profile{}, fmt.Errorf("sourceQuality must be a valid ID")
+	}
+	if (s.Width == 0) != (s.Height == 0) {
+		return profile{}, fmt.Errorf("set width and height together or leave both automatic")
+	}
+	p := profile{Stream: s, token: token, name: name, suffix: suffix, measureFPS: s.FPS == 0, measureSize: s.Width == 0}
+	initial := cfg.InputDefaults[s.SourceQuality]
+	if p.measureSize {
+		p.Width, p.Height = initial.Width, initial.Height
+	}
+	if p.BitrateKbps == 0 {
+		p.BitrateKbps = initial.BitrateKbps
+	}
+	video, err := p.Video.Normalize()
+	p.Video = video
+	return p, err
+}
+
 func (cfg Config) profiles() ([]profile, error) {
 	if cfg.Streams == nil {
 		if cfg.MainStream != "" {
 			return nil, fmt.Errorf("mainStream requires streams")
 		}
-		video, err := cfg.Video.Normalize()
+		p, err := cfg.profile(Stream{Video: cfg.Video}, "main", cfg.Name, "")
 		if err != nil {
 			return nil, err
 		}
-		return []profile{{Stream: Stream{SourceQuality: rc.DefaultQuality, Video: video}, measureFPS: cfg.Video.FPS == 0, token: "main", name: cfg.Name}}, nil
+		return []profile{p}, nil
 	}
 	if len(cfg.Streams) == 0 || cfg.Video != (Video{}) {
 		return nil, fmt.Errorf("streams must be nonempty and cannot be combined with video")
@@ -126,23 +152,18 @@ func (cfg Config) profiles() ([]profile, error) {
 		if !rc.ValidID(id) || id == "main" && id != cfg.MainStream {
 			return nil, fmt.Errorf("invalid stream ID %q (main is reserved for the primary profile)", id)
 		}
-		if s.SourceQuality == "" {
-			s.SourceQuality = rc.DefaultQuality
+		token, suffix := id, "/"+id
+		if id == cfg.MainStream {
+			token, suffix = "main", ""
 		}
-		if !rc.ValidID(s.SourceQuality) {
-			return nil, fmt.Errorf("streams.%s.sourceQuality must be a valid ID", id)
-		}
-		measure := s.FPS == 0
-		video, err := s.Video.Normalize()
+		p, err := cfg.profile(s, token, cfg.Name+" ("+id+")", suffix)
 		if err != nil {
 			return nil, fmt.Errorf("streams.%s: %w", id, err)
 		}
-		s.Video = video
-		name := cfg.Name + " (" + id + ")"
 		if id == cfg.MainStream {
-			out[0] = profile{Stream: s, measureFPS: measure, token: "main", name: name}
+			out[0] = p
 		} else {
-			out = append(out, profile{Stream: s, measureFPS: measure, token: id, name: name, suffix: "/" + id})
+			out = append(out, p)
 		}
 	}
 	return out, nil
@@ -333,4 +354,20 @@ func password(path string) (string, error) {
 		return "", fmt.Errorf("passwordFile must contain a single password of 12 to 256 printable ASCII characters without spaces")
 	}
 	return value, nil
+}
+
+// Wait for all automatic fields. A short session can reveal the size before
+// enough timestamps are available, but a reader should reconnect only once.
+func (p profile) calibrated(input *Video) (Video, bool) {
+	if input == nil || p.measureFPS && input.FPS <= 0 || p.measureSize && (input.Width <= 0 || input.Height <= 0) {
+		return Video{}, false
+	}
+	v := p.Video
+	if p.measureFPS {
+		v.FPS = min(media.MaxFPS, input.FPS)
+	}
+	if p.measureSize {
+		v.Width, v.Height = media.FitSize(input.Width, input.Height)
+	}
+	return v, true
 }

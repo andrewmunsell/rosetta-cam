@@ -61,6 +61,7 @@ type Pipeline struct {
 	trace bool
 
 	mu          sync.Mutex
+	provisional bool
 	state       rc.State
 	epoch       uint64
 	last        rc.Frame
@@ -226,7 +227,7 @@ func (p *Pipeline) Snapshot() []byte {
 }
 
 type result struct {
-	fps     int
+	cfg     Config
 	au      h264.AnnexB
 	err     error
 	sample  time.Duration
@@ -237,7 +238,7 @@ type result struct {
 type job struct {
 	frames  []rc.Frame
 	refresh bool
-	fps     int
+	cfg     Config
 }
 
 type session struct {
@@ -265,6 +266,12 @@ func (s *session) stop() {
 // never hold the proxy mutex or prevent status cards from being published.
 func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 	ctx, cancel := context.WithCancel(ctx)
+	// If this session ends before calibration completes, the output can
+	// still include temporary letterboxing. Fit the source just once.
+	capture := background
+	if p.provisional {
+		capture = still
+	}
 	s := &session{
 		epoch: p.epoch, cancel: cancel, snapshot: make(chan struct{}, 1),
 		jobs: make(chan job, 1), results: make(chan result, 1),
@@ -325,7 +332,7 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 				p.mu.Unlock()
 			case j, ok := <-s.jobs:
 				if !ok {
-					s.final.capture(n)
+					s.final.capture(n, capture)
 					return
 				}
 				r := n.process(j)
@@ -344,7 +351,7 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 }
 
 func (n *native) process(j job) result {
-	r := result{fps: j.fps}
+	r := result{cfg: j.cfg}
 	for _, f := range j.frames {
 		if r.err = n.feed(f); r.err != nil {
 			return r
@@ -355,7 +362,7 @@ func (n *native) process(j job) result {
 			r.timed = false
 		}
 	}
-	if r.err = n.changeRate(j.fps); r.err == nil {
+	if r.err = n.configure(j.cfg); r.err == nil {
 		r.au, r.err = n.encodeTick(j.refresh)
 	}
 	return r
@@ -406,7 +413,7 @@ func (s *session) enqueue(p *Pipeline, count int, allowReplay bool) {
 		s.initial = append(s.initial, batch...)
 		s.initialBytes += size - p.bytes
 	}
-	s.jobs <- job{frames: batch, refresh: s.cadence.refresh(), fps: s.cadence.fps}
+	s.jobs <- job{frames: batch, refresh: s.cadence.refresh(), cfg: p.cfg}
 	s.inflight = true
 }
 
@@ -421,7 +428,9 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay, dynamic bool) re
 	if len(r.au) > 0 {
 		s.deadline = now.Add(2 * time.Second)
 	}
-	s.cadence.observe(&r, dynamic)
+	// A previous profile's last in-flight picture must not re-enable
+	// sparse playback before the new encoder produces its first IDR.
+	s.cadence.observe(&r, dynamic && (len(r.au) == 0 || r.cfg == p.cfg))
 	// A gap invalidates all subsequent deltas. Never replay a partial
 	// prediction chain or restart buffering after a successful output.
 	if len(r.au) > 0 || !s.canReplay(p) {
@@ -460,13 +469,13 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 }
 
 // Timing controls downstream pacing and upstream measurement.
-// A nil SourceFPS means the profile has an explicit numeric rate.
 type Timing struct {
-	Dynamic   func() bool
-	SourceFPS func() int
-	// OnCalibration runs immediately before publishing the new rate's
-	// first independent picture. Unchanged and explicit rates never call it.
-	OnCalibration func(int) error
+	Dynamic func() bool
+	// Calibration returns the complete profile once all its automatic
+	// fields are known. Bitrate stays configured.
+	Calibration func() (target Config, ready bool)
+	// OnCalibration runs just before the first IDR at a new profile.
+	OnCalibration func(Config) error
 }
 
 // RunAdaptive checks the authenticated downstream capability independently
@@ -517,6 +526,8 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		return err
 	}
 	p.mu.Lock()
+	p.cfg = cfg
+	p.provisional = timing.Calibration != nil
 	p.standard = cards
 	p.stats.Backend = k.backend
 	views := p.viewQueue()
@@ -525,7 +536,10 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 	renderCtx, cancelRender := context.WithCancel(ctx)
 	var renderer sync.WaitGroup
 	renderProfile := k
-	calibrate := make(chan int, 1)
+	var calibrate chan Config
+	if timing.Calibration != nil {
+		calibrate = make(chan Config, 1)
+	}
 	renderer.Go(func() {
 		p.renderViews(renderCtx, views, calibrate, renderProfile, release, a.Fallback == "software", clock)
 	})
@@ -557,7 +571,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 	var previous rc.State
 	var retry time.Time
 	rate := cfg.FPS
-	announced := rate
+	announced := cfg
 	ticker := time.NewTicker(time.Second / time.Duration(rate))
 	defer ticker.Stop()
 	var timeline timeline90k
@@ -573,12 +587,15 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 			}
 		}
 		now := time.Now()
-		if !early && timing.SourceFPS != nil {
-			if measured := timing.SourceFPS(); measured >= 1 && measured <= MaxFPS {
-				if measured != cfg.FPS {
-					calibrate <- measured
+		if !early && timing.Calibration != nil {
+			if target, ready := timing.Calibration(); ready {
+				target.BitrateKbps = cfg.BitrateKbps
+				if normalized, err := target.Normalize(); err != nil || normalized != target {
+					log.Printf("invalid measured output %dx%d at %d fps, keeping initial profile", target.Width, target.Height, target.FPS)
+					target = cfg
 				}
-				timing.SourceFPS = nil
+				calibrate <- target
+				timing.Calibration = nil
 			}
 		}
 		dynamic := !early && timing.Dynamic != nil && timing.Dynamic()
@@ -599,6 +616,12 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 				p.mu.Lock()
 			}
 		}
+		if k.Config != p.cfg {
+			k.Config = p.cfg
+			if child != nil {
+				child.cadence = liveCadence{fps: k.FPS}
+			}
+		}
 		state := p.state
 		replay := k.backend == "intel" && a.Fallback == "software"
 		if state == rc.Live && child == nil && !now.Before(retry) {
@@ -614,21 +637,20 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 			continue
 		}
 		pts := timeline.next(rate)
-		nextRate := p.standard[rc.Sleeping].fps()
-		dynamic = dynamic && nextRate > 1
-		if rate != nextRate {
-			rate, k.FPS = nextRate, nextRate
+		dynamic = dynamic && k.FPS > 1
+		if rate != k.FPS {
+			rate = k.FPS
 			ticker.Reset(time.Second / time.Duration(rate))
-			if child != nil {
-				child.cadence.fps = rate
-				child.cadence.gopTicks = rate
-				child.cadence.timed = false
-			}
 		}
 		var r result
 		if state == rc.Live {
 			if child != nil {
 				r = child.step(p, now, replay, dynamic)
+				// An old job can finish after the new waking card has
+				// already switched readers. Never switch them back.
+				if r.cfg != announced && r.cfg != k.Config {
+					r.au = nil
+				}
 				if r.err != nil {
 					p.mu.Unlock()
 					stop()
@@ -655,7 +677,9 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 			}
 		}
 		if state != rc.Live {
-			r.fps = rate
+			// Use the configuration swapped with these exact cards.
+			// The renderer may have finished while a failed worker stopped.
+			r.cfg = p.cfg
 			r.au = p.status.next(p.cardFor(state), dynamic)
 			if len(r.au) == 0 {
 				p.mu.Unlock()
@@ -672,13 +696,13 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		}
 		p.mu.Unlock()
 		previous = state
-		if r.fps != announced && h264.IsRandomAccess(r.au) {
+		if r.cfg != announced && h264.IsRandomAccess(r.au) {
 			if timing.OnCalibration != nil {
-				if err := timing.OnCalibration(r.fps); err != nil {
+				if err := timing.OnCalibration(r.cfg); err != nil {
 					return err
 				}
 			}
-			announced = r.fps
+			announced = r.cfg
 		}
 		if err := publish(r.au, pts); err != nil {
 			return err

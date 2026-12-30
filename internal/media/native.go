@@ -69,7 +69,7 @@ const (
 	feedPNG
 	background
 	idrTick
-	setRate
+	configure
 	still
 )
 
@@ -82,13 +82,13 @@ type native struct {
 	out    io.ReadCloser
 	log    errorLog
 	first  bool
-	fps    int
+	cfg    Config
 }
 
 func startNative(ctx context.Context, c Config, backend, device string) (*native, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, "rosetta-media", strconv.Itoa(c.Width), strconv.Itoa(c.Height), strconv.Itoa(c.FPS), strconv.Itoa(c.BitrateKbps), backend, device)
-	n := &native{cmd: cmd, cancel: cancel, first: true, fps: c.FPS}
+	n := &native{cmd: cmd, cancel: cancel, first: true, cfg: c}
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.Stderr = &n.log
 	var err error
@@ -142,7 +142,7 @@ func (n *native) exchange(op byte, b []byte) ([]byte, error) {
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(header[:4])
-	if size > rc.MaxVideoPacketSize || (op < tick || op == feedPNG || op == setRate) && size != 0 || (op == snapshot || op == background || op == still) && size > 1<<20 {
+	if size > rc.MaxVideoPacketSize || (op < tick || op == feedPNG || op == configure) && size != 0 || (op == snapshot || op == background || op == still) && size > 1<<20 {
 		return nil, rc.ErrInvalid
 	}
 	if size == 0 {
@@ -174,17 +174,21 @@ func (n *native) encode() (h264.AnnexB, error) {
 	return n.encodeTick(false)
 }
 
-func (n *native) changeRate(fps int) error {
-	if n.fps == fps {
+func (n *native) configure(c Config) error {
+	if n.cfg == c {
 		return nil
 	}
-	if fps < 1 || fps > MaxFPS {
+	if normalized, err := c.Normalize(); err != nil || normalized != c || c.BitrateKbps != n.cfg.BitrateKbps {
 		return rc.ErrInvalid
 	}
-	if _, err := n.exchange(setRate, []byte{byte(fps)}); err != nil {
+	var data [5]byte
+	data[0] = byte(c.FPS)
+	binary.BigEndian.PutUint16(data[1:3], uint16(c.Width))
+	binary.BigEndian.PutUint16(data[3:5], uint16(c.Height))
+	if _, err := n.exchange(configure, data[:]); err != nil {
 		return err
 	}
-	n.first, n.fps = true, fps
+	n.first, n.cfg = true, c
 	return nil
 }
 

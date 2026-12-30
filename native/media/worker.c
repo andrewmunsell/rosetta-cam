@@ -12,7 +12,7 @@
 #include <libavutil/opt.h>
 #include "scale.h"
 
-enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, RATE, STILL };
+enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, CONFIGURE, STILL };
 enum { MAX_PACKET = 8 << 20, BACKGROUND_EDGE = 640, MAX_FPS = 60 };
 
 typedef struct {
@@ -209,6 +209,37 @@ static int encode(Worker *w, unsigned op)
     return avcodec_receive_packet(enc, w->packet);
 }
 
+static int valid_dimensions(int width, int height)
+{
+    return width >= 16 && height >= 16 && !(width % 2) && !(height % 2) &&
+           FFMAX(width, height) <= 3840 && FFMIN(width, height) <= 2160;
+}
+
+// The encoder is low delay, with one complete reply per tick. Preserve the
+// decoder, its prediction chain and the latest unscaled picture throughout.
+static int configure(Worker *w, unsigned size)
+{
+    uint8_t data[5];
+    if (size != sizeof(data) || fread(data, 1, size, stdin) != size)
+        return AVERROR_INVALIDDATA;
+    int fps = data[0], width = AV_RB16(data + 1), height = AV_RB16(data + 3);
+    if (fps < 1 || fps > MAX_FPS || !valid_dimensions(width, height))
+        return AVERROR_INVALIDDATA;
+    if (w->fps == fps && w->width == width && w->height == height)
+        return 0;
+    avcodec_free_context(&w->encoder);
+    if (w->width != width || w->height != height) {
+        av_frame_unref(w->surface);
+        scaler_free(&w->video);
+        w->video = (Scaler){0};
+    }
+    w->fps = fps;
+    w->width = width;
+    w->height = height;
+    w->pts = 0;
+    return 0;
+}
+
 static int run(Worker *w)
 {
     static const enum AVCodecID codecs[STILL + 1] = {
@@ -223,26 +254,13 @@ static int run(Worker *w)
         if (count != sizeof(header))
             return AVERROR_INVALIDDATA;
         unsigned op = header[0], size = AV_RB32(header + 1);
-        if (op == RATE) {
-            // The encoder is low delay, with one complete reply per tick.
-            // Keep the decoder, its prediction chain, and any VAAPI surfaces.
-            int fps;
-            if (size != 1 || (fps = fgetc(stdin)) < 1 || fps > MAX_FPS)
-                return AVERROR_INVALIDDATA;
-            if (w->fps != fps) {
-                avcodec_free_context(&w->encoder);
-                w->fps = fps;
-                w->pts = 0;
-            }
-            if (fwrite("\0\0\0\0", 1, 4, stdout) != 4 || fflush(stdout) != 0)
-                return AVERROR(EIO);
-            continue;
-        }
         if (op < JPEG || op > STILL || size > MAX_PACKET ||
-            ((codecs[op] != AV_CODEC_ID_NONE) != (size > 0)))
+            ((codecs[op] != AV_CODEC_ID_NONE || op == CONFIGURE) != (size > 0)))
             return AVERROR_INVALIDDATA;
         int ret;
-        if (size) {
+        if (op == CONFIGURE) {
+            ret = configure(w, size);
+        } else if (size) {
             ret = av_new_packet(w->packet, (int)size);
             if (ret < 0)
                 return ret;
@@ -289,8 +307,8 @@ int main(int argc, char **argv)
 {
     av_log_set_level(AV_LOG_QUIET);
     Worker w = {0};
-    if (argc != 7 || !(w.width = number(argv[1], 16, 3840)) || w.width % 2 ||
-        !(w.height = number(argv[2], 16, 3840)) || w.height % 2 || FFMIN(w.width, w.height) > 2160 ||
+    if (argc != 7 || !valid_dimensions(w.width = number(argv[1], 16, 3840),
+                                       w.height = number(argv[2], 16, 3840)) ||
         !(w.fps = number(argv[3], 1, MAX_FPS)) || !(w.kbps = number(argv[4], 64, 50000)) ||
         (strcmp(argv[5], "software") && strcmp(argv[5], "intel"))) {
         fputs("invalid media configuration\n", stderr);

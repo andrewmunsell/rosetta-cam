@@ -302,3 +302,77 @@ func TestRefreshPreservesSleepTime(t *testing.T) {
 		t.Fatalf("step %d: %v", step, err)
 	}
 }
+
+func TestResizeRedrawsCachedView(t *testing.T) {
+	requireWorker(t)
+	t.Setenv("TZ", "UTC")
+	t.Setenv(layoutEnv, "%T")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	p := NewPipeline(small, Acceleration{}, nil)
+	p.Status.CameraName = "Gate"
+	at := time.Date(2026, 1, 1, 8, 9, 10, 0, time.UTC)
+	p.viewQueue()
+	// A very short first view ends before calibration. A private refresh
+	// updates its background while leaving the original sleep time intact.
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: solidJPEG(t, 90)}})
+	p.Submit(rc.Update{State: rc.Sleeping, At: at})
+	photo := picture.Live("gate", 3)
+	p.RefreshBackground(at.Add(time.Minute), photo)
+	want := Config{360, 640, small.FPS, small.BitrateKbps}
+	var step int
+	err := p.RunAdaptive(ctx, Timing{
+		Calibration: func() (Config, bool) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return want, p.personal != nil
+		},
+		OnCalibration: func(c Config) error {
+			if c != want || step != 0 {
+				t.Fatalf("unexpected calibration to %+v", c)
+			}
+			step++
+			return nil
+		},
+	}, func(au [][]byte, _ int64) error {
+		if step == 0 {
+			return nil
+		}
+		checkProfileIDR(t, au, want)
+		p.mu.Lock()
+		phase := p.status.phase
+		released := p.personal != nil && p.personal.backdrop == nil
+		p.mu.Unlock()
+		if !released {
+			t.Fatal("did not release temporary backdrop after calibration")
+		}
+		src, err := jpeg.Decode(bytes.NewReader(photo))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sleep, wake := picture.RenderStatusPair(src, want.Width, want.Height, "SINCE 08:09:10")
+		art := []*image.RGBA{sleep, wake, picture.RenderSlate("Unavailable", want.Width, want.Height)}[step-1]
+		picture.DrawCameraName(art, "Gate")
+		picture.DrawHeartbeat(art, phase == 1)
+		var expected bytes.Buffer
+		if err := jpeg.Encode(&expected, art, &jpeg.Options{Quality: 88}); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(p.Snapshot(), expected.Bytes()) {
+			t.Fatalf("incorrect native status snapshot after resize, step %d", step)
+		}
+		switch step {
+		case 1:
+			p.Submit(rc.Update{State: rc.Waking})
+		case 2:
+			p.Submit(rc.Update{State: rc.Unavailable})
+		case 3:
+			cancel()
+		}
+		step++
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || step != 4 || p.Stats().Starts != 0 {
+		t.Fatalf("resize during sleep: step=%d err=%v stats=%+v", step, err, p.Stats())
+	}
+}

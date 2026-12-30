@@ -18,6 +18,10 @@ import (
 // wake can never reveal a different scene or need a live encoder.
 type viewCards struct {
 	sleeping, waking statusCard
+	// Only needed until the profile locks. Keep softened pixels without
+	// the overlaid text so a resize can render everything at native size.
+	backdrop *picture.Backdrop
+	subtitle string
 }
 
 func (c *viewCards) forState(state rc.State) *statusCard {
@@ -43,13 +47,13 @@ type lastView struct {
 	image []byte
 }
 
-func (v *lastView) capture(n *native) {
+func (v *lastView) capture(n *native, op byte) {
 	for _, frame := range v.tail {
 		if err := n.feed(frame); err != nil {
 			return
 		}
 	}
-	if data, err := n.exchange(background, nil); err == nil && len(data) > 0 {
+	if data, err := n.exchange(op, nil); err == nil && len(data) > 0 {
 		v.image = data
 	}
 }
@@ -129,15 +133,28 @@ func (p *Pipeline) offerView(v lastView) {
 	views <- v
 }
 
-func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, calibrate <-chan int, k profile, release func(), fallback bool, clock sleepClock) {
+func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, calibrate <-chan Config, k profile, release func(), fallback bool, clock sleepClock) {
 	defer func() { release() }()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case fps := <-calibrate:
+		case target := <-calibrate:
+			calibrate = nil
+			p.mu.Lock()
+			old := p.personal
+			var bg *picture.Backdrop
+			if old != nil {
+				bg, old.backdrop = old.backdrop, nil
+			}
+			if k.Config == target {
+				p.provisional = false
+				p.mu.Unlock()
+				continue
+			}
+			p.mu.Unlock()
 			next := k
-			next.FPS = fps
+			next.Config = target
 			cards, drop, err := acquire(ctx, next)
 			if err != nil && ctx.Err() == nil && next.backend == "intel" && fallback {
 				next.backend, next.device = "software", ""
@@ -145,25 +162,28 @@ func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, calib
 			}
 			if err != nil {
 				if ctx.Err() == nil {
-					log.Printf("could not prepare measured %d fps cards: %v", fps, err)
+					log.Printf("could not prepare measured %dx%d at %d fps cards: %v", next.Width, next.Height, next.FPS, err)
 				}
 				continue
 			}
-			// A short previous session may have left a personalized scene.
-			// Retain that artwork without retaining or requesting the raw frame.
-			p.mu.Lock()
-			old := p.personal
-			p.mu.Unlock()
-			personal, err := old.retime(ctx, next, fallback)
+			var personal *viewCards
+			if old != nil && (k.Width != next.Width || k.Height != next.Height) {
+				sleep, wake := bg.RenderStatusPair(next.Width, next.Height, old.subtitle)
+				personal, err = new(viewCards).encode(ctx, next, fallback, sleep, wake)
+			} else {
+				personal, err = old.retime(ctx, next, fallback)
+			}
 			if err != nil {
 				drop()
 				if ctx.Err() == nil {
-					log.Printf("could not retime status cards: %v", err)
+					log.Printf("could not recalibrate status cards: %v", err)
 				}
 				continue
 			}
 			p.mu.Lock()
-			p.standard, p.personal = cards, personal
+			p.standard, p.personal, p.cfg = cards, personal, target
+			p.provisional = false
+			p.cardJPEG = nil
 			p.mu.Unlock()
 			release()
 			k, release = next, drop
@@ -175,6 +195,9 @@ func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, calib
 			if err != nil {
 				log.Printf("sleeping background unavailable (%s): %v", k.backend, err)
 				continue
+			}
+			if calibrate == nil {
+				card.backdrop = nil
 			}
 			p.mu.Lock()
 			if p.viewEpoch == view.epoch {
@@ -218,8 +241,9 @@ func buildViewCards(ctx context.Context, k profile, data []byte, fallback bool, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sleeping, waking := picture.RenderStatusPair(src, k.Width, k.Height, subtitle)
-	return new(viewCards).encode(ctx, k, fallback, sleeping, waking)
+	c := &viewCards{backdrop: picture.NewBackdrop(src, k.Width, k.Height), subtitle: subtitle}
+	sleeping, waking := c.backdrop.RenderStatusPair(k.Width, k.Height, subtitle)
+	return c.encode(ctx, k, fallback, sleeping, waking)
 }
 
 // Retry the entire pair on one backend. No partially encoded card is

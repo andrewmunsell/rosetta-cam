@@ -45,22 +45,23 @@ type Config struct {
 
 type Handler struct {
 	cfg        Config
-	profilesMu sync.RWMutex // only the FPS field of each profile can change
+	profilesMu sync.RWMutex // protects the output dimensions and rate of each profile
 	auth       authState
 	events     eventState
 }
 
-// SetFrameRate publishes a discovered output rate for subsequent Media and
-// Media2 queries. The profile token, URLs and snapshot callback stay stable.
-func (h *Handler) SetFrameRate(token string, fps int) {
-	if fps <= 0 || token == "" {
+// SetVideoFormat publishes the encoder's calibrated dimensions and rate in
+// one step so Media and Media2 never report a mixture of old and new values.
+func (h *Handler) SetVideoFormat(token string, width, height, fps int) {
+	if token == "" || width <= 0 || height <= 0 || fps <= 0 {
 		return
 	}
 	h.profilesMu.Lock()
 	defer h.profilesMu.Unlock()
 	for i := range h.cfg.Profiles {
-		if h.cfg.Profiles[i].Token == token {
-			h.cfg.Profiles[i].FPS = fps
+		p := &h.cfg.Profiles[i]
+		if p.Token == token {
+			p.Width, p.Height, p.FPS = width, height, fps
 			return
 		}
 	}

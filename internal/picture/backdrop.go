@@ -6,18 +6,19 @@ import (
 	"math"
 )
 
-// Soften at the smaller source resolution before scaling to the output grid.
-// draw.Draw has a direct YCbCr path for decoded JPEGs. Both scratch buffers
+// Backdrop retains only softened source pixels, so a change in output size
+// can redraw the lettering without keeping the original camera frame.
+type Backdrop struct{ pixels *image.RGBA }
+
+// NewBackdrop blurs at the smaller source resolution. Both scratch buffers
 // are source-sized, even for a 4K profile.
-func (c canvas) backdrop(src image.Image) {
+func NewBackdrop(src image.Image, w, h int) *Backdrop {
+	if src == nil || src.Bounds().Empty() {
+		return nil
+	}
 	b := src.Bounds()
 	sw, sh := b.Dx(), b.Dy()
-	w, h := c.Rect.Dx(), c.Rect.Dy()
 	scale := min(float64(w)/float64(sw), float64(h)/float64(sh))
-	dw := max(1, int(math.Round(float64(sw)*scale)))
-	dh := max(1, int(math.Round(float64(sh)*scale)))
-	left, top := (w-dw)/2, (h-dh)/2
-
 	in := image.NewRGBA(image.Rect(0, 0, sw, sh))
 	draw.Draw(in, in.Rect, src, b.Min, draw.Src)
 	tmp := image.NewRGBA(in.Rect)
@@ -26,6 +27,17 @@ func (c canvas) backdrop(src image.Image) {
 	radius := max(1, min(sw, sh)/180, int(math.Ceil(0.5/scale)))
 	blurLines(tmp.Pix, in.Pix, sw, sh, 4, in.Stride, radius)
 	blurLines(in.Pix, tmp.Pix, sh, sw, in.Stride, 4, radius)
+	return &Backdrop{pixels: in}
+}
+
+func (c canvas) backdrop(bg *Backdrop) {
+	in := bg.pixels
+	sw, sh := in.Rect.Dx(), in.Rect.Dy()
+	w, h := c.Rect.Dx(), c.Rect.Dy()
+	scale := min(float64(w)/float64(sw), float64(h)/float64(sh))
+	dw := max(1, int(math.Round(float64(sw)*scale)))
+	dh := max(1, int(math.Round(float64(sh)*scale)))
+	left, top := (w-dw)/2, (h-dh)/2
 
 	xs := make([]sample, dw)
 	for x := range xs {

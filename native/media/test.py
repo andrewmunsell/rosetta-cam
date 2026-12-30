@@ -15,11 +15,15 @@ import unittest
 
 WORKER = Path(__file__).with_name("rosetta-media").resolve()
 DEVICE = os.environ.get("ROSETTA_INTEL_TEST")
-JPEG, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, RATE, STILL = range(1, 11)
+JPEG, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, CONFIGURE, STILL = range(1, 11)
 
 
 def message(op, data=b""):
     return pack(">BI", op, len(data)) + data
+
+
+def configure(fps, width, height):
+    return message(CONFIGURE, pack(">BHH", fps, width, height))
 
 
 def launch(backend, device, data, profile=(320, 180)):
@@ -63,8 +67,10 @@ class Protocol(unittest.TestCase):
         for data in [b"\x01", message(0), message(TICK, b"bad"), message(H264),
                      pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"), message(PNG, b"bad"),
                      message(HEVC, b"oops"), message(H264, b"malformed"),
-                     message(BACKGROUND, b"bad"), message(STILL, b"bad"), message(IDR_TICK, b"bad"), message(RATE),
-                     message(RATE, bytes([61])), message(RATE, bytes([0])), message(STILL + 1)]:
+                     message(BACKGROUND, b"bad"), message(STILL, b"bad"), message(IDR_TICK, b"bad"),
+                     message(CONFIGURE), message(CONFIGURE, b"x"), configure(0, 320, 180),
+                     configure(61, 320, 180), configure(10, 319, 180), configure(10, 320, 0),
+                     configure(10, 2162, 2162), configure(10, 3842, 2160), message(STILL + 1)]:
             result = launch("software", "-", data)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
@@ -82,7 +88,7 @@ class Protocol(unittest.TestCase):
         offset = 0
         for request in requests:
             n, = unpack_from(">I", result.stdout, offset)
-            if request[0] < TICK or request[0] == PNG:
+            if request[0] < TICK or request[0] in (PNG, CONFIGURE):
                 self.assertEqual(n, 0)
             offset += 4
             replies.append(result.stdout[offset:offset+n])
@@ -107,13 +113,26 @@ class Protocol(unittest.TestCase):
         for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
             with self.subTest(backend=backend):
                 clip = fixture(HEVC, "320x180", count=3)
-                req = [message(HEVC, clip[0]), message(TICK), message(RATE, bytes([60])),
+                req = [message(HEVC, clip[0]), message(TICK), configure(60, 320, 180),
                        message(HEVC, clip[1]), message(TICK), message(HEVC, clip[2]), message(TICK)]
                 replies = self.exchange(req, backend, device)
                 self.assertEqual(replies[2], b"")
                 types = {n[0] & 31 for n in re.split(b"\\x00\\x00\\x00?\\x01", replies[4]) if n}
                 self.assertTrue({5, 7, 8}.issubset(types))
                 self.assertEqual(len(grayscale("h264", replies[4] + replies[6])), 320 * 180 * 2)
+
+    def test_resize_without_new_decoder(self):
+        for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+            for codec in (JPEG, H264, HEVC):
+                with self.subTest(backend=backend, codec=codec):
+                    # The first new picture reuses the previous decode. The
+                    # next inter picture needs its old decoder references.
+                    clip = fixture(codec, "640x360", count=1 if codec == JPEG else 2)
+                    req = [message(codec, clip[0]), message(TICK), configure(10, 640, 360),
+                           message(TICK), message(codec, clip[-1]), message(TICK)]
+                    out = self.exchange(req, backend, device)
+                    self.assertEqual(len(grayscale("h264", out[1])), 320 * 180)
+                    self.assertEqual(len(grayscale("h264", out[3] + out[5])), 2 * 640 * 360)
 
     def test_matching_software_frames(self):
         # Matching dimensions can still require letterboxing. Alternate with

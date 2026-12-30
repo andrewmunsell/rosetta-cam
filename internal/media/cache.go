@@ -194,7 +194,7 @@ func (e *cardEncoder) encodePhase(art *image.RGBA, snapshot []byte) (statusPhase
 		}
 		snapshot = snap.Bytes()
 	}
-	phase := statusPhase{loop: make([]h264.AnnexB, e.fps), jpeg: snapshot}
+	phase := statusPhase{loop: make([]h264.AnnexB, e.cfg.FPS), jpeg: snapshot}
 	for i := range phase.loop {
 		au, err := e.encodeTick(i == 0)
 		if err != nil {

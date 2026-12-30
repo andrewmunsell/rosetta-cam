@@ -52,13 +52,15 @@ func multiConfig() Config {
 	return cfg
 }
 
-func TestSetFrameRate(t *testing.T) {
+func TestSetVideoFormat(t *testing.T) {
 	cfg := multiConfig()
 	h := New(cfg)
-	h.SetFrameRate("high", 24)
-	h.SetFrameRate("unknown", 29)
-	h.SetFrameRate("high", 0)
-	if cfg.Profiles[1].FPS != 15 {
+	h.SetVideoFormat("high", 3840, 2160, 24)
+	h.SetVideoFormat("unknown", 1280, 720, 29)
+	h.SetVideoFormat("high", 0, 720, 29)
+	h.SetVideoFormat("high", 1280, -1, 29)
+	h.SetVideoFormat("high", 1280, 720, 0)
+	if p := cfg.Profiles[1]; p.Width != 1920 || p.Height != 1080 || p.FPS != 15 {
 		t.Fatal("changed caller's profile")
 	}
 	for _, service := range []string{"media", "media2"} {
@@ -66,9 +68,10 @@ func TestSetFrameRate(t *testing.T) {
 		run := func(body string) string { return call(t, h, path, body, 200) }
 		for _, op := range []string{"<GetProfiles/>", "<GetVideoEncoderConfigurations/>"} {
 			got := run(op)
-			for _, fps := range []int{8, 24, 5} {
-				if strings.Count(got, fmt.Sprintf("<tt:FrameRateLimit>%d<", fps)) != 1 {
-					t.Fatalf("%s %s: wrong profile rates: %s", service, op, got)
+			for _, format := range []struct{ w, h, fps int }{{640, 360, 8}, {3840, 2160, 24}, {320, 180, 5}} {
+				if strings.Count(got, resolution(format.w, format.h)) != 1 ||
+					strings.Count(got, fmt.Sprintf("<tt:FrameRateLimit>%d<", format.fps)) != 1 {
+					t.Fatalf("%s %s: wrong profile formats: %s", service, op, got)
 				}
 			}
 		}
@@ -77,23 +80,30 @@ func TestSetFrameRate(t *testing.T) {
 		if service == "media2" {
 			want = `GovLengthRange="24 24" FrameRatesSupported="24"`
 		}
-		if !strings.Contains(opt, want) || !strings.Contains(run("<GetVideoSources/>"), "<tt:Framerate>24<") {
-			t.Fatalf("%s: stale source rate or encoder options: %s", service, opt)
+		if !strings.Contains(opt, want) || !strings.Contains(opt, resolution(3840, 2160)) {
+			t.Fatalf("%s: stale encoder options: %s", service, opt)
+		}
+		source := run("<GetVideoSources/>")
+		if !strings.Contains(source, "<tt:Framerate>24<") || !strings.Contains(source, resolution(3840, 2160)) ||
+			!strings.Contains(run("<GetVideoSourceConfigurations/>"), `width="3840" height="2160"`) {
+			t.Fatalf("%s: stale source format: %s", service, source)
 		}
 	}
-	h.SetFrameRate("high", 6)
-	if !strings.Contains(call(t, h, "/onvif/media_service", "<GetVideoSources/>", 200), "<tt:Framerate>8<") {
-		t.Fatal("source did not use the maximum of the updated rates")
+	h.SetVideoFormat("high", 512, 288, 6)
+	source := call(t, h, "/onvif/media_service", "<GetVideoSources/>", 200)
+	if !strings.Contains(source, "<tt:Framerate>8<") || !strings.Contains(source, resolution(640, 360)) {
+		t.Fatal("source did not use the maximum dimensions and rate of the remaining profiles")
 	}
 }
 
-func TestConcurrentFrameRates(t *testing.T) {
+func TestConcurrentVideoFormats(t *testing.T) {
 	h := New(multiConfig())
 	var group sync.WaitGroup
 	for _, name := range []string{"main", "high", "low"} {
 		group.Go(func() {
-			for i := range 100 {
-				h.SetFrameRate(name, 20+i%2)
+			for range 50 {
+				h.SetVideoFormat(name, 1280, 720, 20)
+				h.SetVideoFormat(name, 1920, 1080, 30)
 			}
 		})
 	}
@@ -110,7 +120,7 @@ func TestConcurrentFrameRates(t *testing.T) {
 	}
 	group.Wait()
 	got := call(t, h, "/onvif/media2_service", "<GetProfiles/>", 200)
-	if strings.Count(got, "<tt:FrameRateLimit>21<") != 3 {
+	if strings.Count(got, "<tt:FrameRateLimit>30<") != 3 || strings.Count(got, resolution(1920, 1080)) != 3 {
 		t.Fatal("lost a concurrent profile update")
 	}
 }
@@ -197,6 +207,7 @@ func TestMultipleProfiles(t *testing.T) {
 
 func TestProfileSnapshots(t *testing.T) {
 	h := New(multiConfig())
+	h.SetVideoFormat("high", 3840, 2160, 24)
 	for _, tc := range []struct {
 		query string
 		code  int

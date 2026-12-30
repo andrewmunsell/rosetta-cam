@@ -82,12 +82,18 @@ func RenderSleeping(background image.Image, w, h int) *image.RGBA {
 // RenderSleepingSince adds the caller's formatted time below the sleeping
 // label. Leave subtitle empty to retain the uncaptioned card.
 func RenderSleepingSince(background image.Image, w, h int, subtitle string) *image.RGBA {
-	return statusBase(image.NewRGBA(image.Rect(0, 0, w, h)), background).status("Camera sleeping", subtitle)
+	return statusBase(image.NewRGBA(image.Rect(0, 0, w, h)), NewBackdrop(background, w, h)).status("Camera sleeping", subtitle)
 }
 
 // RenderStatusPair fits and blurs the last view once. Each overlay has its
 // own pixels so the two cards can be encoded independently.
 func RenderStatusPair(background image.Image, w, h int, subtitle string) (sleeping, waking *image.RGBA) {
+	return NewBackdrop(background, w, h).RenderStatusPair(w, h, subtitle)
+}
+
+// RenderStatusPair draws both overlays at the requested resolution. A nil
+// backdrop selects the same blue background as on first startup.
+func (background *Backdrop) RenderStatusPair(w, h int, subtitle string) (sleeping, waking *image.RGBA) {
 	base := statusBase(image.NewRGBA(image.Rect(0, 0, w, h)), background)
 	wake := canvas{image.NewRGBA(base.Rect)}
 	copy(wake.Pix, base.Pix)
@@ -142,10 +148,10 @@ func DrawHeartbeat(art *image.RGBA, right bool) {
 	c.box(x+side+gap, y, side, side, rightInk)
 }
 
-func statusBase(art *image.RGBA, background image.Image) canvas {
+func statusBase(art *image.RGBA, background *Backdrop) canvas {
 	c := canvas{art}
 	c.box(0, 0, art.Rect.Dx(), art.Rect.Dy(), statusBlue)
-	if background != nil && !background.Bounds().Empty() {
+	if background != nil {
 		c.backdrop(background)
 	}
 	return c

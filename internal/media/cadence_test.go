@@ -35,20 +35,22 @@ func TestFixedCalibration(t *testing.T) {
 	p := NewPipeline(small, Acceleration{}, nil)
 	frame := rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("yard", 1)}}
 	p.Submit(frame)
-	measured, changed := 0, 0
+	target := small
+	target.FPS = 15
+	measured, changed := false, 0
 	stop := errors.New("end")
 	var last int64
 	steady := 0
 	err := p.RunAdaptive(ctx, Timing{
-		SourceFPS: func() int {
+		Calibration: func() (Config, bool) {
 			if changed != 0 {
 				t.Fatal("repeated calibration")
 			}
-			return measured
+			return target, measured
 		},
-		OnCalibration: func(fps int) error {
-			if fps != 15 || changed != 0 {
-				t.Fatalf("unexpected calibration to %d", fps)
+		OnCalibration: func(c Config) error {
+			if c != target || changed != 0 {
+				t.Fatalf("unexpected calibration to %+v", c)
 			}
 			changed++
 			return nil
@@ -56,7 +58,7 @@ func TestFixedCalibration(t *testing.T) {
 	}, func(au [][]byte, pts int64) error {
 		if changed == 0 {
 			if p.Stats().LiveFrames > 0 {
-				measured = 15
+				measured = true
 			}
 			return nil
 		}
@@ -90,6 +92,82 @@ func TestFixedCalibration(t *testing.T) {
 	if err != stop || p.Stats().Starts != 1 || changed != 1 {
 		t.Fatalf("fixed calibration stats %+v error %v", p.Stats(), err)
 	}
+}
+
+func TestLiveProfileCalibration(t *testing.T) {
+	requireWorker(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+	defer cancel()
+	target := Config{640, 360, 15, small.BitrateKbps}
+	clip, err := encoded.Generate(ctx, rc.CodecH265, target.Width, target.Height, target.FPS, 190)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewPipeline(small, Acceleration{}, nil)
+	submit := func(i int) {
+		v := clip[i]
+		v.Sequence = uint64(i + 1)
+		p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &v}})
+	}
+	submit(0)
+	ready, changed := false, false
+	var received int
+	stop := errors.New("end")
+	err = p.RunAdaptive(ctx, Timing{
+		Dynamic: func() bool { return true },
+		Calibration: func() (Config, bool) {
+			if ready {
+				t.Fatal("continued polling after calibration")
+			}
+			ready = p.Stats().LiveFrames != 0
+			return target, ready
+		},
+		OnCalibration: func(c Config) error {
+			if changed || c != target {
+				t.Fatalf("unexpected calibration to %+v", c)
+			}
+			changed = true
+			return nil
+		},
+	}, func(au [][]byte, _ int64) error {
+		if !changed {
+			return nil
+		}
+		if received == 0 {
+			// The new IDR must reuse the latest decoded frame, without
+			// waiting for a new keyframe or a second camera session.
+			checkProfileIDR(t, au, target)
+		}
+		received++
+		if received == 4 {
+			return stop
+		}
+		submit(received)
+		return nil
+	})
+	if err != stop || p.Stats().Starts != 1 || p.Stats().Failures != 0 || p.Stats().LiveFrames < 5 {
+		t.Fatalf("live calibration: %v, stats %+v", err, p.Stats())
+	}
+}
+
+func checkProfileIDR(t *testing.T, au [][]byte, want Config) {
+	t.Helper()
+	if !h264.IsRandomAccess(au) {
+		t.Fatal("profile changed without an IDR")
+	}
+	for _, n := range au {
+		if n[0]&31 == 7 {
+			var s h264.SPS
+			if err := s.Unmarshal(n); err != nil {
+				t.Fatal(err)
+			}
+			if s.Width() != want.Width || s.Height() != want.Height || s.FPS() != float64(want.FPS) {
+				t.Fatalf("got %dx%d at %v fps, want %+v", s.Width(), s.Height(), s.FPS(), want)
+			}
+			return
+		}
+	}
+	t.Fatal("missing SPS")
 }
 
 func TestSourceClock(t *testing.T) {

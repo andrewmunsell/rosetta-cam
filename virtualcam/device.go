@@ -75,11 +75,11 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	paths := make([]string, len(d.profiles))
 	profiles := make([]onvif.Profile, len(d.profiles))
 	pipelines := make([]*media.Pipeline, len(d.profiles))
-	// All profiles of an input share its first stable rate, including a
-	// rate learned while its only visible picture was the sleeping card.
+	// Measurements belong to an input, overrides to an output. Publish
+	// the complete sample together, including from private video pulls.
 	type input struct {
-		fps     atomic.Int32
-		outputs []*media.Pipeline
+		observed atomic.Pointer[Video]
+		outputs  []*media.Pipeline
 	}
 	byQuality := make(map[string]*input)
 	for i, p := range d.profiles {
@@ -110,10 +110,18 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 		if source == nil {
 			return
 		}
-		if u.SourceFPS > 0 && source.fps.Load() == 0 {
-			effective := min(media.MaxFPS, u.SourceFPS)
-			source.fps.Store(int32(effective))
-			log.Printf("camera=%s sourceQuality=%s measuredFPS=%d autoFPS=%d", d.camera, quality, u.SourceFPS, effective)
+		if u.SourceFPS > 0 || u.SourceWidth > 0 {
+			old := source.observed.Load()
+			if old == nil || old.FPS != u.SourceFPS || old.Width != u.SourceWidth || old.Height != u.SourceHeight {
+				sample := &Video{Width: u.SourceWidth, Height: u.SourceHeight, FPS: u.SourceFPS}
+				if sample.Width != 0 && (old == nil || old.Width == 0) {
+					log.Printf("camera=%s sourceQuality=%s measuredResolution=%dx%d", d.camera, quality, sample.Width, sample.Height)
+				}
+				if sample.FPS != 0 && (old == nil || old.FPS == 0) {
+					log.Printf("camera=%s sourceQuality=%s measuredFPS=%d autoFPS=%d", d.camera, quality, sample.FPS, min(media.MaxFPS, sample.FPS))
+				}
+				source.observed.Store(sample)
+			}
 		}
 		for _, pipeline := range source.outputs {
 			pipeline.Submit(u)
@@ -165,12 +173,14 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 				dynamic = nil
 			}
 			timing := media.Timing{Dynamic: dynamic}
-			if profile := d.profiles[i]; profile.measureFPS {
+			if profile := d.profiles[i]; profile.measureFPS || profile.measureSize {
 				source := byQuality[profile.SourceQuality]
-				timing.SourceFPS = func() int { return int(source.fps.Load()) }
-				timing.OnCalibration = func(fps int) error {
-					log.Printf("camera=%s profile=%s restarting RTSP at %d fps", d.camera, profile.token, fps)
-					handler.SetFrameRate(profile.token, fps)
+				timing.Calibration = func() (Video, bool) {
+					return profile.calibrated(source.observed.Load())
+				}
+				timing.OnCalibration = func(v Video) error {
+					log.Printf("camera=%s profile=%s restarting RTSP at %dx%d %d fps", d.camera, profile.token, v.Width, v.Height, v.FPS)
+					handler.SetVideoFormat(profile.token, v.Width, v.Height, v.FPS)
 					return server.RestartPath(paths[i])
 				}
 			}

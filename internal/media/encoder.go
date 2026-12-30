@@ -6,8 +6,28 @@ import (
 	"strings"
 )
 
-// MaxFPS is the native worker's highest supported frame rate.
-const MaxFPS = 60
+// Limits shared by explicit and measured output formats.
+const (
+	MaxFPS    = 60
+	longEdge  = 3840
+	shortEdge = 2160
+)
+
+// FitSize keeps the measured aspect ratio within encoder limits. The
+// scaler handles any padding for 4:2:0 alignment or very small sources.
+func FitSize(w, h int) (int, int) {
+	maxW, maxH := longEdge, shortEdge
+	if w < h {
+		maxW, maxH = maxH, maxW
+	}
+	if w > maxW {
+		h, w = h*maxW/w, maxW
+	}
+	if h > maxH {
+		w, h = w*maxH/h, maxH
+	}
+	return max(16, w&^1), max(16, h&^1)
+}
 
 // Config describes the fixed output shared by all camera states.
 type Config struct {
@@ -34,7 +54,7 @@ func (c Config) Normalize() (Config, error) {
 	switch {
 	case min(c.Width, c.Height) < 16 || c.Width%2 != 0 || c.Height%2 != 0:
 		return Config{}, errors.New("width and height must be even and at least 16")
-	case max(c.Width, c.Height) > 3840 || min(c.Width, c.Height) > 2160:
+	case max(c.Width, c.Height) > longEdge || min(c.Width, c.Height) > shortEdge:
 		return Config{}, errors.New("video must fit within 3840×2160 or 2160×3840")
 	case c.FPS < 1 || c.FPS > MaxFPS:
 		return Config{}, errors.New("fps must be between 1 and 60")

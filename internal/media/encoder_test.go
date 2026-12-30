@@ -138,3 +138,15 @@ func TestDefaultStartupAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFitSize(t *testing.T) {
+	for _, tc := range [][4]int{
+		{3840, 2160, 3840, 2160}, {4096, 2304, 3840, 2160}, {2160, 3840, 2160, 3840},
+		{2304, 4096, 2160, 3840}, {4096, 2048, 3840, 1920}, {2500, 2500, 2160, 2160},
+		{321, 241, 320, 240}, {12, 12, 16, 16},
+	} {
+		if w, h := FitSize(tc[0], tc[1]); w != tc[2] || h != tc[3] {
+			t.Errorf("size %dx%d became %dx%d, want %dx%d", tc[0], tc[1], w, h, tc[2], tc[3])
+		}
+	}
+}

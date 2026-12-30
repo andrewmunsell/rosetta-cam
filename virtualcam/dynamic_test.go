@@ -12,6 +12,8 @@ import (
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
 
 	rc "rosettacam"
@@ -46,7 +48,7 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 		cfg.Video = Video{}
 		cfg.MainStream = "detail"
 		cfg.Streams = map[string]Stream{
-			"detail":  {Video: Video{Width: 320, Height: 180}},
+			"detail":  {},
 			"preview": {Video: Video{Width: 160, Height: 90, FPS: 5}},
 		}
 		var err error
@@ -82,7 +84,7 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 		t.Fatal("device not ready")
 	}
 
-	play := func(query string) (*gortsplib.Client, <-chan uint32) {
+	play := func(query string, width, height, fps int) (*gortsplib.Client, <-chan uint32) {
 		t.Helper()
 		u, err := base.ParseURL(device.StreamURL() + query)
 		if err != nil {
@@ -104,16 +106,42 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 		if m == nil {
 			t.Fatal("missing H.264")
 		}
+		// Check both the SDP seen by a new viewer and the parameter sets
+		// sent to existing readers through subsequent input changes.
+		checkSPS := func(data []byte) {
+			var sps h264.SPS
+			if err := sps.Unmarshal(data); err != nil {
+				t.Errorf("invalid H.264 SPS: %v", err)
+			} else if sps.Width() != width || sps.Height() != height || sps.FPS() != float64(fps) {
+				t.Errorf("H.264 SPS is %dx%d at %g fps, want %dx%d at %d fps", sps.Width(), sps.Height(), sps.FPS(), width, height, fps)
+			}
+		}
+		checkSPS(f.SPS)
+		decoder, err := f.CreateDecoder()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := c.Setup(desc.BaseURL, m, 0, 0); err != nil {
 			t.Fatal(err)
 		}
 		timestamps := make(chan uint32, 512)
 		c.OnPacketRTP(m, f, func(p *rtp.Packet) {
-			if p.Marker { // one sample per access unit, including fragmented IDRs
-				select {
-				case timestamps <- p.Timestamp:
-				case <-ctx.Done():
+			au, ts, err := decoder.Decode2(p)
+			if err == rtph264.ErrMorePacketsNeeded || err == rtph264.ErrNonStartingPacketAndNoPrevious {
+				return
+			}
+			if err != nil {
+				t.Errorf("invalid H.264 RTP packet: %v", err)
+				return
+			}
+			for _, nal := range au {
+				if h264.NALUType(nal[0]&31) == h264.NALUTypeSPS {
+					checkSPS(nal)
 				}
+			}
+			select {
+			case timestamps <- ts:
+			case <-ctx.Done():
 			}
 		})
 		if _, err := c.Play(nil); err != nil {
@@ -155,8 +183,8 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 	const query = "?videozfpsmode=dynamic&videozminfps=1"
 	step := uint32(90000 / device.cfg.Video.FPS)
 	if calibrate {
-		plain, before := play("")
-		_, low := play("/preview")
+		plain, before := play("", 1280, 720, 10)
+		_, low := play("/preview", 160, 90, 5)
 		if policy == TimingNever {
 			expect("initial fixed", before, 9000, 3)
 		} else {
@@ -172,17 +200,36 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("automatic profile did not restart")
 		}
-		_, main := play("")
+		_, main := play("", 320, 180, sourceFPS)
 		expect("auto-measured main", main, uint32(90000/sourceFPS), 7)
+		// Changing the upstream size after calibration must scale the next
+		// clip into the locked format without interrupting either reader.
+		small, err := encoded.Generate(ctx, rc.CodecH264, 160, 90, sourceFPS, 96)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := camera.Play(small); err != nil {
+			t.Fatal(err)
+		}
+		for range len(low) {
+			<-low
+		}
 		expect("fixed preview ceiling", low, 18000, 5)
+		checkEncodedSnapshot(t, ctx, device, secret, 96)
 		if err := camera.Sleep(); err != nil {
 			t.Fatal(err)
+		}
+		for range len(main) {
+			<-main
 		}
 		if policy == TimingNever {
 			expect("calibrated fixed sleep", main, uint32(90000/sourceFPS), 22)
 			expect("calibrated preview sleep", low, 18000, 6)
 		} else {
 			expect("auto-measured return to sleep", main, 90000, 1)
+		}
+		if b := digestSnapshot(t, ctx, device, secret, "/snapshot.jpg").Bounds(); b.Dx() != 320 || b.Dy() != 180 {
+			t.Fatalf("sleeping snapshot did not retain the measured resolution: %v", b)
 		}
 		if n := device.video.accepts.Load(); n != 3 {
 			t.Fatalf("unexpected connection count %d", n)
@@ -191,13 +238,13 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 	}
 	switch policy {
 	case TimingNever:
-		_, requested := play(query)
+		_, requested := play(query, 320, 180, 20)
 		expect("forced fixed despite request", requested, step, 4)
 		return
 	}
-	_, dynamic := play(query)
+	_, dynamic := play(query, 320, 180, 20)
 	expect("sleep", dynamic, 90000, 2)
-	plain, fixed := play("")
+	plain, fixed := play("", 320, 180, 20)
 	expect("mixed dynamic reader", dynamic, step, 4)
 	expect("mixed plain reader", fixed, step, 4)
 	plain.Close()

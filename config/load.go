@@ -117,7 +117,7 @@ func Load(path string) (*Plan, error) {
 	return plan, nil
 }
 
-// The Go API uses zero for automatic frame rate. Normalize the YAML spelling
+// The Go API uses zero for automatic frame rate and dimensions. Normalize the YAML spelling
 // on the original mapping tree, keeping duplicate keys and source locations
 // intact for the strict decoder. Never expand aliases while walking the tree.
 func decodeDocument(data []byte, doc *document) error {
@@ -126,17 +126,17 @@ func decodeDocument(data []byte, doc *document) error {
 		return err
 	}
 	for _, root := range tree.Content {
-		if err := normalizeFPS(root, "recorders", "*", "onvif", "video"); err != nil {
+		if err := normalizeVideo(root, "recorders", "*", "onvif", "video"); err != nil {
 			return err
 		}
-		if err := normalizeFPS(root, "recorders", "*", "onvif", "streams", "*"); err != nil {
+		if err := normalizeVideo(root, "recorders", "*", "onvif", "streams", "*"); err != nil {
 			return err
 		}
 	}
 	return tree.Load(doc, yaml.WithKnownFields(), yaml.WithUniqueKeys())
 }
 
-func normalizeFPS(n *yaml.Node, path ...string) error {
+func normalizeVideo(n *yaml.Node, path ...string) error {
 	if n.Kind != yaml.MappingNode {
 		return nil
 	}
@@ -144,13 +144,13 @@ func normalizeFPS(n *yaml.Node, path ...string) error {
 		key, value := n.Content[i-1].Value, n.Content[i]
 		if len(path) > 0 {
 			if path[0] == "*" || path[0] == key {
-				if err := normalizeFPS(value, path[1:]...); err != nil {
+				if err := normalizeVideo(value, path[1:]...); err != nil {
 					return err
 				}
 			}
 			continue
 		}
-		if key != "fps" {
+		if key != "fps" && key != "width" && key != "height" {
 			continue
 		}
 		if value.Kind == yaml.AliasNode {
@@ -163,9 +163,9 @@ func normalizeFPS(n *yaml.Node, path ...string) error {
 			n.Content[i] = &v
 			continue
 		}
-		var fps int
-		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&fps) != nil || fps <= 0 {
-			return fmt.Errorf("line %d: fps must be auto or a positive integer", value.Line)
+		var number int
+		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&number) != nil || number <= 0 {
+			return fmt.Errorf("line %d: %s must be auto or a positive integer", value.Line, key)
 		}
 	}
 	return nil
@@ -237,19 +237,7 @@ func (d document) build(base string) (*Plan, error) {
 			opts.DynamicTiming = c.DynamicTiming
 			opts.DisableActivityIndicator = c.ActivityIndicator != nil && !*c.ActivityIndicator
 			opts.HideCameraName = c.ShowCameraName != nil && !*c.ShowCameraName
-			if inputs := defaults[r.Cameras[0]]; inputs != nil {
-				for id, stream := range opts.Streams {
-					if tier, ok := inputs[stream.SourceQuality]; ok {
-						if stream.Width == 0 && stream.Height == 0 {
-							stream.Width, stream.Height = tier.Width, tier.Height
-						}
-						if stream.BitrateKbps == 0 {
-							stream.BitrateKbps = tier.BitrateKbps
-						}
-						opts.Streams[id] = stream
-					}
-				}
-			}
+			opts.InputDefaults = defaults[r.Cameras[0]]
 			if strings.TrimSpace(opts.PasswordFile) != "" && !filepath.IsAbs(opts.PasswordFile) {
 				opts.PasswordFile = filepath.Join(base, opts.PasswordFile)
 			}
