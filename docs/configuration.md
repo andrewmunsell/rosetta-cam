@@ -59,7 +59,7 @@ A [Eufy camera](eufy.md) requires a reference in `eufy.account` from `adapters.e
 
 Every configured Eufy camera supports [motion video](eufy.md#motion-video) and authorized library demand. ONVIF clients remain passive. Simulator events cannot target a Eufy source.
 
-For T8160 cameras on a T8030, [`followLiveView: true`](eufy.md#follow-eufy-live-view) also follows external live viewers using a parallel stream. It defaults to false.
+Set [`followLiveView: true`](eufy.md#follow-eufy-live-view) to follow an external live view when the hub reports camera viewer counts. This is off by default.
 
 `recorders` is an optional map. Each entry requires a type and a nonempty `cameras` list of distinct configured camera IDs.
 

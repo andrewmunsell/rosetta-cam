@@ -50,7 +50,7 @@ The tested T8160 reports live quality choices including Auto, 4K, Low, Medium an
 
 ## Follow Eufy live view
 
-For an eufyCam 3 (T8160) on a HomeBase 3 (T8030), set `followLiveView: true` in the camera’s `eufy` section. `followLiveView` defaults to false.
+Set `followLiveView: true` in the camera’s `eufy` section to follow a live view opened in the Eufy app. This is off by default. [We tested this feature](compatibility-tests.md#following-live-view-in-the-camera-app) with eufyCam 3 (T8160) paired with HomeBase 3 (T8030). Other camera and hub combinations are unverified.
 
 ```yaml
 cameras:
@@ -65,7 +65,7 @@ cameras:
 
 Rosetta Cam keeps one control connection per selected HomeBase. It checks the station and channel on [HomeBase viewer-count messages](https://github.com/abz2much/anker-eufy-security/blob/main/docs/protocol/media.md). The count identifies an external stream, not a person or app. **Any external viewer can cause live pictures to reach the NVR**, where they may be recorded. The worker never forwards app credentials or takes control of another viewer's session.
 
-An external viewer starts a separate video pull or shares Rosetta Cam's existing pull. The worker subtracts its own viewer from the count. Closing the last external view releases this demand. An overlapping motion hold or authorized viewer can keep the stream open. The follow feature raises no ONVIF motion alarm and is independent of `motionHold`. The `maxLive` battery limit still applies. A lost control connection clears external demand. If a notification is missed, the view can be missed or continue until the hard limit. Open the app after the proxy is online when testing. Other camera and HomeBase models are unsupported.
+An external viewer starts a separate video pull or shares Rosetta Cam's existing pull. The worker subtracts its own viewer from the count. Closing the last external view releases this demand. An overlapping motion hold or authorized viewer can keep the stream open. The follow feature raises no ONVIF motion alarm and is independent of `motionHold`. The `maxLive` battery limit still applies. A lost control connection clears external demand. If a notification is missed, the view can be missed or continue until the hard limit. Open the app after the proxy is online when testing.
 
 ## Pair in Docker
 

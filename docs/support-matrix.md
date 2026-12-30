@@ -45,8 +45,8 @@ Other camera brands are unsupported. Other recorders are unverified.
 [^timing]: [Variable frame rates](compatibility-tests.md#variable-frame-rate) depend on the recorder. The default setting requires a request from every viewer of the stream.
 [^addresses]: [Multiple cameras on one IP](protect.md#more-cameras-in-the-same-container) work in local tests. Neither listed recorder has been verified with that setup.
 [^sim]: Simulated cameras configured to wake themselves can report motion but can’t be woken for video or scheduled snapshots.
-[^app]: [Following live view](eufy.md#follow-eufy-live-view) is off by default and requires the eufyCam 3 and HomeBase 3.
+[^app]: [Following live view](eufy.md#follow-eufy-live-view) is off by default. We tested it with eufyCam 3 and HomeBase 3. Other combinations are unverified.
 [^quality]: Only the H.264 and H.265 simulators offer multiple input qualities. Rosetta Cam can still create several output resolutions from one input on either platform.
 [^snapshots]: Eufy uses a brief private video session to refresh the blurred background. The [adapter test](../adapters/camera/eufy/integration_test.go) uses simulated hardware.
-[^hardware]: [Tests with Protect 7.4.119](compatibility-tests.md#camera-and-recorder-tests) confirmed adoption, two streams, app live view and a motion alert with eufyCam 3 and HomeBase 3. Standalone cameras and alarm clearing remain unverified.
+[^hardware]: [The tested setup](compatibility-tests.md#camera-and-recorder-tests) confirmed adoption, two streams, app live view and a motion alert in Protect. Standalone cameras and alarm clearing remain unverified.
 [^replay]: Protect replayed a simulated event with variable frame rates forced on. Recording through an outage and motion-only recording remain unverified.

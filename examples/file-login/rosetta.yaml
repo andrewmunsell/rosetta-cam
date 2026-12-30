@@ -18,7 +18,7 @@ cameras:
       account: home
       device: yard
       deviceId: "REPLACE_WITH_CAMERA_SERIAL" # Or omit and set devicesFile on the account.
-      followLiveView: false # T8160 on T8030 only.
+      followLiveView: false # Follow live views reported by the hub.
 recorders:
   monitor: {type: sim, cameras: [yard]}
   yard-device:

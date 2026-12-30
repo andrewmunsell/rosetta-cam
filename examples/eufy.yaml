@@ -17,7 +17,7 @@ cameras:
     eufy:
       account: home
       device: yard
-      followLiveView: false # T8160 on T8030 only.
+      followLiveView: false # Follow live views reported by the hub.
 recorders:
   monitor: {type: sim, cameras: [yard]}
   yard-device:
