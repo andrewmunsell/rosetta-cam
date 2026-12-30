@@ -15,15 +15,15 @@ import unittest
 
 WORKER = Path(__file__).with_name("rosetta-media").resolve()
 DEVICE = os.environ.get("ROSETTA_INTEL_TEST")
-JPEG, H264, HEVC, TICK, SNAPSHOT, PNG = range(1, 7)
+JPEG, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND = range(1, 8)
 
 
 def message(op, data=b""):
     return pack(">BI", op, len(data)) + data
 
 
-def launch(backend, device, data):
-    return run([WORKER, "320", "180", "10", "750", backend, device],
+def launch(backend, device, data, profile=(320, 180)):
+    return run([WORKER, *map(str, profile), "10", "750", backend, device],
                input=data, stdout=PIPE, stderr=PIPE, timeout=20)
 
 
@@ -62,7 +62,8 @@ class Protocol(unittest.TestCase):
     def test_rejects_bad_input(self):
         for data in [b"\x01", message(0), message(TICK, b"bad"), message(H264),
                      pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"), message(PNG, b"bad"),
-                     message(HEVC, b"oops"), message(H264, b"malformed")]:
+                     message(HEVC, b"oops"), message(H264, b"malformed"),
+                     message(BACKGROUND, b"bad"), message(BACKGROUND + 1)]:
             result = launch("software", "-", data)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
@@ -73,8 +74,8 @@ class Protocol(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"VA-API device", result.stderr)
 
-    def exchange(self, requests, backend, device):
-        result = launch(backend, device, b"".join(requests))
+    def exchange(self, requests, backend, device, profile=(320, 180)):
+        result = launch(backend, device, b"".join(requests), profile)
         self.assertEqual(result.returncode, 0, result.stderr)
         replies = []
         offset = 0
@@ -87,6 +88,33 @@ class Protocol(unittest.TestCase):
             offset += n
         self.assertEqual(len(result.stdout), offset)
         return replies
+
+    def test_background(self):
+        # Exercise both the scaled video surface and a new picture delivered
+        # after the last tick. Neither JPEG operation may advance the video.
+        for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+            for profile, size in [((320, 180), (320, 180)), ((1280, 720), (640, 360)),
+                                  ((720, 1280), (360, 640)), ((960, 640), (640, 426))]:
+                with self.subTest(backend=backend, profile=profile):
+                    requests = [
+                        message(BACKGROUND), message(H264, fixture(H264, "640x360", "red")[0]),
+                        message(TICK), message(SNAPSHOT), message(BACKGROUND), message(SNAPSHOT),
+                        message(H264, fixture(H264, "640x360", "blue")[0]), message(BACKGROUND),
+                        message(TICK),
+                    ]
+                    replies = self.exchange(requests, backend, device, profile)
+                    self.assertEqual(replies[0], b"")
+                    for i, (width, height) in [(3, (480, 270)), (4, size), (5, (480, 270)), (7, size)]:
+                        jpg = replies[i]
+                        # FFmpeg MJPEG uses the baseline JPEG SOF0 header.
+                        self.assertEqual(unpack_from(">HH", jpg, jpg.index(b"\xff\xc0") + 5),
+                                         (height, width))
+                        rgb = ffmpeg("-f", "mjpeg", "-i", "pipe:0", "-pix_fmt", "rgb24",
+                                     "-f", "rawvideo", data=jpg)
+                        pos = 3 * (width * (height // 2) + width // 2)
+                        self.assertGreater(rgb[pos + (2 if i == 7 else 0)], 200)
+                    raw = grayscale("h264", replies[2] + replies[8])
+                    self.assertEqual(len(raw), 2 * profile[0] * profile[1])
 
     def test_transcode(self):
         for op in (JPEG, PNG, H264, HEVC):

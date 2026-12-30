@@ -66,19 +66,26 @@ static int software_scale(Scaler *s, AVFrame *in, AVFrame *out, int width, int h
 
 static int scale_vaapi(Scaler *s, AVFrame *in, AVFrame *out, int width, int height);
 
-int scale_snapshot(Scaler *s, AVFrame *input, AVFrame *output)
+int scale_snapshot(Scaler *s, AVFrame *input, AVFrame *output, int width, int height)
 {
     if (!input->hw_frames_ctx)
-        return software_scale(s, input, output, 480, 270, AV_PIX_FMT_YUVJ420P);
-    // Only a small NV12 preview crosses back to system memory. Keep the
-    // full-size decoded surface and the video encoder's input on the GPU.
-    AVFrame *preview = av_frame_alloc();
+        return software_scale(s, input, output, width, height, AV_PIX_FMT_YUVJ420P);
+    // Do any downscaling on the GPU before downloading the preview.
+    AVFrame *preview = NULL;
     AVFrame *download = av_frame_alloc();
-    int ret = (preview && download) ? scale_vaapi(s, input, preview, 480, 270) : AVERROR(ENOMEM);
+    if (!download)
+        return AVERROR(ENOMEM);
+    int ret = 0;
+    if (input->width != width || input->height != height ||
+        (input->sample_aspect_ratio.num > 0 &&
+         input->sample_aspect_ratio.num != input->sample_aspect_ratio.den)) {
+        preview = av_frame_alloc();
+        ret = preview ? scale_vaapi(s, input, preview, width, height) : AVERROR(ENOMEM);
+    }
     if (ret >= 0)
-        ret = av_hwframe_transfer_data(download, preview, 0);
+        ret = av_hwframe_transfer_data(download, preview ? preview : input, 0);
     if (ret >= 0)
-        ret = software_scale(s, download, output, 480, 270, AV_PIX_FMT_YUVJ420P);
+        ret = software_scale(s, download, output, width, height, AV_PIX_FMT_YUVJ420P);
     av_frame_free(&preview);
     av_frame_free(&download);
     return ret;
@@ -193,6 +200,8 @@ static int configure_graph(Scaler *s, const AVFrame *input, int width, int heigh
     s->height = input->height;
     s->fit_width = w;
     s->fit_height = h;
+    s->output_width = width;
+    s->output_height = height;
     return avfilter_graph_config(s->graph, NULL);
 }
 
@@ -201,7 +210,8 @@ static int scale_vaapi(Scaler *s, AVFrame *in, AVFrame *out, int width, int heig
     int w, h;
     fit(in, width, height, &w, &h);
     if (!s->graph || s->pool != in->hw_frames_ctx->data || in->width != s->width ||
-        in->height != s->height || s->fit_width != w || s->fit_height != h) {
+        in->height != s->height || s->fit_width != w || s->fit_height != h ||
+        s->output_width != width || s->output_height != height) {
         int ret = configure_graph(s, in, width, height, w, h);
         if (ret < 0)
             return ret;

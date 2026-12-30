@@ -12,8 +12,8 @@
 #include <libavutil/opt.h>
 #include "scale.h"
 
-enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG };
-enum { MAX_PACKET = 8 << 20 };
+enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND };
+enum { MAX_PACKET = 8 << 20, BACKGROUND_EDGE = 640 };
 
 typedef struct {
     int width, height, fps, kbps;
@@ -145,15 +145,31 @@ static int init_encoder(Worker *w, AVFrame *f, int snapshot)
     return avcodec_open2(ctx, codec, NULL);
 }
 
-static int encode(Worker *w, int snapshot)
+static int encode(Worker *w, unsigned op)
 {
     if (!w->latest->buf[0])
         return 0;
+    int snapshot = op != TICK;
     AVFrame *f = snapshot ? w->thumbnail : w->surface;
     int ret = 0;
     if (snapshot) {
+        int width = 480, height = 270;
+        AVFrame *source = w->latest;
+        if (op == BACKGROUND) {
+            // Match the output shape, rounding to even dimensions for 4:2:0.
+            int limit = FFMAX(BACKGROUND_EDGE, FFMAX(w->width, w->height));
+            width = 2 * av_rescale(w->width, BACKGROUND_EDGE / 2, limit);
+            height = 2 * av_rescale(w->height, BACKGROUND_EDGE / 2, limit);
+            // decode() invalidates the scaled surface on every new picture.
+            // A final frame can arrive after the last tick, so fall back to
+            // scaling it directly without touching the video encoder.
+            if (w->surface->buf[0])
+                source = w->surface;
+        }
         av_frame_unref(f);
-        ret = scale_snapshot(&w->snapshot, w->latest, f);
+        ret = scale_snapshot(&w->snapshot, source, f, width, height);
+        if (w->mjpeg && (w->mjpeg->width != width || w->mjpeg->height != height))
+            avcodec_free_context(&w->mjpeg);
     } else if (!f->buf[0]) {
         ret = scale_video(&w->video, w->latest, f, w->device, w->width, w->height);
     }
@@ -179,7 +195,7 @@ static int encode(Worker *w, int snapshot)
 
 static int run(Worker *w)
 {
-    static const enum AVCodecID codecs[PNG + 1] = {
+    static const enum AVCodecID codecs[BACKGROUND + 1] = {
         [JPEG] = AV_CODEC_ID_MJPEG, [H264] = AV_CODEC_ID_H264,
         [HEVC] = AV_CODEC_ID_HEVC, [PNG] = AV_CODEC_ID_PNG
     };
@@ -191,7 +207,7 @@ static int run(Worker *w)
         if (count != sizeof(header))
             return AVERROR_INVALIDDATA;
         unsigned op = header[0], size = AV_RB32(header + 1);
-        if (op < JPEG || op > PNG || size > MAX_PACKET ||
+        if (op < JPEG || op > BACKGROUND || size > MAX_PACKET ||
             ((codecs[op] != AV_CODEC_ID_NONE) != (size > 0)))
             return AVERROR_INVALIDDATA;
         int ret;
@@ -204,10 +220,10 @@ static int run(Worker *w)
             ret = decode(w, codecs[op]);
             av_packet_unref(w->packet);
         } else {
-            ret = encode(w, op == SNAPSHOT);
+            ret = encode(w, op);
             // Snapshot support is optional. A failed readback must not tear
             // down a working live encoder or invalidate its reference frames.
-            if (ret < 0 && op == SNAPSHOT) {
+            if (ret < 0 && op != TICK) {
                 av_packet_unref(w->packet);
                 av_frame_unref(w->thumbnail);
                 avcodec_free_context(&w->mjpeg);
