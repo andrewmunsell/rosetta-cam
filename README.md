@@ -4,7 +4,9 @@
 
 Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A recorder sees a static sleeping image, a waking image, then live frames. Motion alarms can arrive before video. A recorder can stay connected through a camera outage and recovery.
 
-The Go proxy exposes authenticated ONVIF devices with continuous H.264 over RTSP/TCP, JPEG snapshots and PullPoint motion events. All cameras, recorders and media workers run in **one container**. The [native libav worker](docs/media.md) accepts JPEG, H.264 and H.265. Sleeping cameras share cached status video and keep no encoder running. Software transcoding is the default. The Intel VA-API image is available for hardware testing.
+The Go proxy exposes authenticated ONVIF devices with continuous H.264 over RTSP/TCP, JPEG snapshots and PullPoint motion events. All cameras, recorders and media workers run in **one container**. The [native libav worker](docs/media.md) accepts JPEG, H.264 and H.265. Software transcoding is the default. The Intel VA-API image is available for hardware testing.
+
+Each [sleeping view](docs/media.md#what-runs-while-the-camera-sleeps) shows a blurred, dimmed image from that profile’s last live session behind the moon and label. The first view after startup is blue. Rosetta keeps the personalized card in memory and replays it with no running encoder. **The scene can still be recognizable and the NVR can record it.**
 
 The [Eufy adapter](docs/eufy.md) forwards motion notifications by default. Set [`liveVideo: true`](docs/eufy.md#enable-motion-video) per camera to open a bounded live stream on motion. On a T8160 with HomeBase 3, [`followLiveView: true`](docs/eufy.md#follow-eufy-live-view) can also mirror an external Eufy live view. **Opening an NVR app does not wake the camera.** The optional Eufy worker starts only for configured cameras. See the [support matrix](docs/support-matrix.md) and [multiple cameras per IP](docs/protect.md#more-cameras-in-the-same-container).
 

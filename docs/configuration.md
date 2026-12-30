@@ -116,6 +116,8 @@ For a camera named `yard`, ONVIF Media and Media2 return these profiles in order
 
 Any stream can be main, including a lower resolution. Changing `mainStream` switches what the original URL serves. The other profiles follow in alphabetical order. An NVR may choose its own profile or cache previous URLs. A single entry becomes main automatically. Use one or more distinct IDs of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. The name `main` is reserved for the primary stream.
 
+Every profile automatically uses its own [blurred last frame](media.md#what-runs-while-the-camera-sleeps) for the sleeping background. No YAML change is required. After a restart the background stays blue until a live picture becomes available.
+
 **Selecting camera inputs.** Set `sourceQuality` on a stream to request a quality the adapter can deliver concurrently. Omit it or use `default` for the ordinary input. Reusing an input across outputs requires only one copy from the camera. Unsupported quality IDs fail validation before starting the camera. The output fields use the same units and ranges as `video`.
 
 ```yaml
