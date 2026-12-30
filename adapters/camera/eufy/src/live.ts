@@ -1,0 +1,121 @@
+import {
+  EufyMega, MemorySessionStore, type LiveStreamConsumer, type LiveVideoFrame, type PersistedSession,
+} from '@mega-yfue/eufy-sdk'
+import type { Account, Vault } from './state.ts'
+import type { Stream } from './media.ts'
+
+const prefix = Buffer.from([0, 0, 1])
+const startCode = Buffer.from([0, 0, 0, 1])
+
+// A station may send parameter sets only on the first random access point.
+// Keep a bounded copy per kind in this pull only. Derive IDR from the NALs,
+// since the station's keyframe flag is not authoritative.
+export function videoPackets(emit: Parameters<Stream>[2]) {
+  let current: string | undefined
+  const sets = new Map<number, Buffer[]>()
+  const origin = performance.now()
+  return ({ data, codec }: Pick<LiveVideoFrame, 'data' | 'codec'>) => {
+    if (codec !== 'h264' && codec !== 'h265') throw new Error('Unsupported camera codec')
+    if (codec !== current) {
+      sets.clear()
+      current = codec
+    }
+    if (data.length > 8 << 20) throw new Error('Oversized camera frame')
+    const hevc = codec === 'h265'
+    const required = hevc ? [32, 33, 34] : [7, 8]
+    const present = new Set<number>()
+    let random = false
+    let bytes = 0
+    let count = 0
+    for (let i = data.indexOf(prefix); i >= 0;) {
+      const start = i + prefix.length
+      i = data.indexOf(prefix, start)
+      if (++count > 256 || start >= data.length) throw new Error('Invalid camera frame')
+      const type = hevc ? (data[start] >> 1) & 63 : data[start] & 31
+      if (hevc ? type >= 16 && type <= 21 : type === 5) random = true
+      if (!required.includes(type)) continue
+      const end = i < 0 ? data.length : data[i - 1] === 0 ? i - 1 : i
+      bytes += end - start
+      if (bytes > 65536 || end <= start) throw new Error('Invalid camera parameters')
+      if (!present.has(type)) sets.set(type, [])
+      present.add(type)
+      sets.get(type)!.push(Buffer.from(data.subarray(start, end)))
+    }
+    if (random && present.size !== required.length && required.every(t => sets.has(t))) {
+      const headers = required.flatMap(t => sets.get(t)!.flatMap(nal => [startCode, nal]))
+      data = Buffer.concat([...headers, data])
+    }
+    emit({ codec, data, ptsMs: performance.now() - origin })
+  }
+}
+
+// SDK 0.8.0's public cold getDevice() refreshes every root's parameters over
+// P2P, including unrelated battery cameras. Prime its registry explicitly
+// with the same cloud-only call as its poller. Never proceed on a cache miss.
+export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal) {
+  const registry = Reflect.get(client, 'registry') as {
+    getDevices(readParams: boolean): Promise<{ sn: string }[]>
+  } | undefined
+  if (!client.loggedIn || !registry?.getDevices) throw new Error('Camera session unavailable')
+  const devices = await registry.getDevices(false)
+  signal.throwIfAborted()
+  if (!devices.some(d => d.sn === serial)) throw new Error('Paired camera unavailable')
+  const device = await client.getDevice(serial)
+  signal.throwIfAborted()
+  const camera = device.camera?.()
+  if (!camera?.live) throw new Error('Live video unavailable')
+  return camera.live({ signal, powered: 'battery', lingerMs: 0, preBufferSeconds: 0 })
+}
+
+type Pull = {
+  open: (serial: string, signal: AbortSignal) => Promise<Pick<LiveStreamConsumer, 'on' | 'stop'>>
+  close: () => Promise<void>
+}
+
+function createPull(account: Account, vault: Vault): Pull {
+  const session = vault.state.session as { cloud?: PersistedSession } | undefined
+  if (!session?.cloud) throw new Error('Camera session unavailable')
+  const store = new MemorySessionStore()
+  store.save(structuredClone(session.cloud))
+  const client = new EufyMega({
+    email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid,
+    autoRealtime: false, pollMs: 0, storedSnapshotCache: false, noBroadcast: true,
+    // Each pull owns one client, so do not open a second station session.
+    sessionPerCamera: false,
+  })
+  return { open: (serial, signal) => resolveCamera(client, serial, signal), close: () => client.disconnect() }
+}
+
+// Instantiate the SDK only for a granted wake. Its private in-memory session
+// cannot overwrite the push worker's saved credentials. A stop must release
+// the consumer AND close its station even when cancellation races startup.
+export function liveStream(account: Account, vault: Vault, create = createPull): Stream {
+  return async (serial, signal, emit) => {
+    if (signal.aborted) return
+    const pull = create(account, vault)
+    const done = Promise.withResolvers<void>()
+    let handle: Awaited<ReturnType<Pull['open']>> | undefined
+    const stop = () => done.resolve()
+    signal.addEventListener('abort', stop, { once: true })
+    const packet = videoPackets(emit)
+    try {
+      void pull.open(serial, signal).then(consumer => {
+        if (signal.aborted) {
+          consumer.stop()
+          return
+        }
+        handle = consumer
+        consumer.on('error', done.reject)
+        consumer.on('stop', stop)
+        consumer.on('video', frame => {
+          if (signal.aborted) return
+          try { packet(frame) } catch (err) { done.reject(err) }
+        })
+      }).catch(done.reject)
+      await done.promise
+    } finally {
+      signal.removeEventListener('abort', stop)
+      try { handle?.stop() } finally { await pull.close() }
+    }
+  }
+}
