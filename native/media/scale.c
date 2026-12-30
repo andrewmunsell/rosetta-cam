@@ -34,6 +34,19 @@ static int software_scale(Scaler *s, AVFrame *in, AVFrame *out, int width, int h
 {
     int w, h;
     fit(in, width, height, &w, &h);
+    // A matching software video frame needs only a new header for the
+    // encoder's timestamps and flags. Keep decoder metadata out of the feed.
+    if (format == AV_PIX_FMT_YUV420P && in->format == format &&
+        (in->color_range == AVCOL_RANGE_MPEG || in->color_range == AVCOL_RANGE_UNSPECIFIED) &&
+        in->width == width && in->height == height && w == width && h == height) {
+        int ret = av_frame_ref(out, in);
+        if (ret < 0)
+            return ret;
+        av_frame_side_data_free(&out->side_data, &out->nb_side_data);
+        av_dict_free(&out->metadata);
+        out->color_range = AVCOL_RANGE_MPEG;
+        return 0;
+    }
     int x = ((width - w) / 2) & ~1;
     int y = ((height - h) / 2) & ~1;
     out->width = width;

@@ -115,6 +115,26 @@ class Protocol(unittest.TestCase):
                 self.assertTrue({5, 7, 8}.issubset(types))
                 self.assertEqual(len(grayscale("h264", replies[4] + replies[6])), 320 * 180 * 2)
 
+    def test_matching_software_frames(self):
+        # Matching dimensions can still require letterboxing. Alternate with
+        # square-pixel frames and repeat each surface across two video ticks.
+        for op in (H264, HEVC):
+            with self.subTest(op=op):
+                req = []
+                for filters in ("", ",setsar=2", ""):
+                    frame = fixture(op, "320x180", filters=filters)[0]
+                    req += [message(op, frame), message(TICK), message(TICK)]
+                raw = grayscale("h264", b"".join(self.exchange(req, "software", "-")))
+                self.assertEqual(len(raw), 6 * 320 * 180)
+                for i in range(6):
+                    start = i * 320 * 180
+                    self.assertGreater(raw[start + 90 * 320 + 160], 220)
+                    top = raw[start + 10 * 320 + 160]
+                    if i in (2, 3):
+                        self.assertLess(top, 30)
+                    else:
+                        self.assertGreater(top, 220)
+
     def test_request_keyframe(self):
         for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
             with self.subTest(backend=backend):
