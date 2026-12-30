@@ -102,6 +102,7 @@ func TestRecoveryAndSlotRelease(t *testing.T) {
 	}
 	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: []byte("invalid")}})
 	sleep := picture.Slate("Camera sleeping")
+	ended := false
 	err := p.Run(ctx, func(_ [][]byte, _ int64) error {
 		s := p.Stats()
 		switch {
@@ -113,14 +114,15 @@ func TestRecoveryAndSlotRelease(t *testing.T) {
 		case s.Failures == 1 && s.LiveFrames == 0:
 			p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("demo", 1)}})
 		case s.LiveFrames > 0:
-			if bytes.Equal(p.Snapshot(), picture.SlateAt("Camera sleeping", small.Width, small.Height)) {
+			if !ended {
+				p.Submit(rc.Update{State: rc.Sleeping, Frame: rc.Frame{JPEG: sleep}})
+				ended = true
+			} else if !bytes.Equal(p.Snapshot(), picture.SlateAt("Camera sleeping", small.Width, small.Height)) {
 				if !limit.acquire() {
 					t.Fatal("live worker retained on sleep")
 				}
 				limit.release()
 				cancel()
-			} else {
-				p.Submit(rc.Update{State: rc.Sleeping, Frame: rc.Frame{JPEG: sleep}})
 			}
 		}
 		return nil

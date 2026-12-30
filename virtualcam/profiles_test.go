@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"image/color"
 	"io"
 	"net/url"
 	"slices"
@@ -106,6 +107,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 
 	media := soapCall(t, ctx, d.DeviceURL(), secret, "<d:GetCapabilities/>").Media
 	readers := make([]io.Reader, len(d.profiles))
+	snapshots := make([]string, len(d.profiles))
 	for i, profile := range d.profiles {
 		q := fmt.Sprintf("<m:GetStreamUri><m:ProfileToken>%s</m:ProfileToken></m:GetStreamUri>", profile.token)
 		uri := soapCall(t, ctx, media, secret, q).URI
@@ -118,38 +120,71 @@ func TestSimultaneousProfiles(t *testing.T) {
 		}
 		u.User = url.UserPassword("recorder", secret)
 		readers[i] = startDecoder(t, ctx, u.String(), secret)
+		q = fmt.Sprintf("<m:GetSnapshotUri><m:ProfileToken>%s</m:ProfileToken></m:GetSnapshotUri>", profile.token)
+		snapshot := soapCall(t, ctx, media, secret, q).SnapshotURI
+		u, err = url.Parse(snapshot)
+		if err != nil || u.Scheme != "http" || u.Host != d.control.Addr().String() || u.User != nil {
+			t.Fatalf("invalid snapshot URL for %s", profile.token)
+		}
+		snapshots[i] = u.RequestURI()
 	}
-	expect := func(live bool) {
+	// Sample inside the test patch, to the left of the status icon. A
+	// generic sleeping card can appear briefly while the new loop is built.
+	expect := func(low, high int, sleeping bool) {
 		t.Helper()
+		timer := time.AfterFunc(7*time.Second, cancel)
+		defer timer.Stop()
 		for i, reader := range readers {
 			profile := d.profiles[i]
 			pixels := make([]byte, profile.Width*profile.Height)
-			target := map[string]int{"detail": 216, "tile": 104, "main": 104}[profile.token]
+			target := low
+			if profile.token == "detail" {
+				target = high
+			}
+			x, y := profile.Width/3, profile.Height/2
+			var value int
 			for consecutive := 0; consecutive < 3; {
 				if _, err := io.ReadFull(reader, pixels); err != nil {
-					t.Fatalf("profile %s, live %t: %v", profile.token, live, err)
+					t.Fatalf("RTSP %s expected marker %d, last %d: %v", profile.token, target, value, err)
 				}
-				v := int(pixels[(profile.Height/2)*profile.Width+profile.Width/2])
-				if live && v >= target-10 && v <= target+10 || !live && v < 70 {
+				value = int(pixels[y*profile.Width+x])
+				if value >= target-12 && value <= target+12 {
 					consecutive++
 				} else {
 					consecutive = 0
 				}
 			}
+			if !sleeping {
+				continue
+			}
+			for deadline := time.Now().Add(2 * time.Second); ; {
+				img := digestSnapshot(t, ctx, d, secret, snapshots[i])
+				if b := img.Bounds(); b.Dx() != profile.Width || b.Dy() != profile.Height {
+					t.Fatalf("JPEG %s expected %dx%d, got %v", profile.token, profile.Width, profile.Height, b)
+				}
+				v := int(color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y)
+				if v >= target-12 && v <= target+12 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("JPEG %s expected marker %d, got %d", profile.token, target, v)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
 		}
 	}
-	expect(false)
+	expect(27, 27, true) // Cold start has no previous scene to display.
 	if c.Stats().Starts != 0 {
 		t.Fatal("passive profile access woke camera")
 	}
 	if err := p.Wake("yard", 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	expect(true)
+	expect(104, 216, false)
 	if err := p.Release("yard"); err != nil {
 		t.Fatal(err)
 	}
-	expect(false)
+	expect(104*65/100, 216*65/100, true)
 	if s := c.Stats(); s.Starts != 1 || s.Stops != 1 || s.Wakes != 1 || d.video.accepts.Load() != 3 {
 		t.Fatalf("unexpected pulls or reconnects: %+v connections=%d", s, d.video.accepts.Load())
 	}

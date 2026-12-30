@@ -85,8 +85,9 @@ type soapResult struct {
 		Token    string `xml:"token,attr"`
 		Encoding string `xml:"VideoEncoderConfiguration>Encoding"`
 	} `xml:"Body>GetProfilesResponse>Profiles"`
-	URI        string `xml:"Body>GetStreamUriResponse>MediaUri>Uri"`
-	Properties struct {
+	URI         string `xml:"Body>GetStreamUriResponse>MediaUri>Uri"`
+	SnapshotURI string `xml:"Body>GetSnapshotUriResponse>MediaUri>Uri"`
+	Properties  struct {
 		FilterDialect string `xml:"http://www.onvif.org/ver10/events/wsdl MessageContentFilterDialect"`
 	} `xml:"Body>GetEventPropertiesResponse"`
 	PullPoint string `xml:"Body>CreatePullPointSubscriptionResponse>SubscriptionReference>Address"`
@@ -326,9 +327,9 @@ func startDecoder(t *testing.T, ctx context.Context, uri, secret string) io.Read
 	return frames
 }
 
-// The harbor fills most of a live frame with bright sky and water. Cards
-// have dark backgrounds. Require three consecutive decoded pictures from
-// each reader. The caller checks the exact status card via the proxy.
+// The bright harbor sky covers over a sixth of a live frame. The same sky
+// darkens on the sleeping card. Require three consecutive decoded pictures
+// from each reader. The caller checks the exact state via the proxy.
 func waitForVideo(frames io.Reader, video Video, state rc.State) error {
 	frame := make([]byte, video.Width*video.Height)
 	for consecutive := 0; consecutive < 3; {
@@ -337,11 +338,11 @@ func waitForVideo(frames io.Reader, video Video, state rc.State) error {
 		}
 		bright := 0
 		for _, v := range frame {
-			if v > 100 {
+			if v > 160 {
 				bright++
 			}
 		}
-		if (bright > len(frame)/3) == (state == rc.Live) {
+		if (bright > len(frame)/6) == (state == rc.Live) {
 			consecutive++
 		} else {
 			consecutive = 0

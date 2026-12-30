@@ -62,6 +62,9 @@ type Pipeline struct {
 	bytes       int
 	stats       Stats
 	cardJPEG    func() []byte
+	views       chan lastView
+	viewEpoch   uint64
+	sleeping    *sleepCard
 	preview     []byte
 	previewTime time.Time
 	wantPreview chan struct{}
@@ -96,6 +99,9 @@ const (
 func (p *Pipeline) Submit(u rc.Update) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.state == rc.Live && u.State != rc.Live {
+		p.finishView()
+	}
 	v, old := u.Frame.Video, p.last.Video
 	switch {
 	case p.state != u.State || (v == nil) != (old == nil):
@@ -128,10 +134,15 @@ func (p *Pipeline) Submit(u rc.Update) {
 	p.bytes += len(v.Data)
 }
 
-// Only an authenticated snapshot request asks the worker to download a
-// picture. Coalesce concurrent requests and cap readbacks to one per second.
+// Live preview requests share one readback per second. A sleeping
+// snapshot uses the same composed card as the continuous H.264 output.
 func (p *Pipeline) Snapshot() []byte {
 	p.mu.Lock()
+	if p.state == rc.Sleeping && p.sleeping != nil {
+		data := p.sleeping.jpeg
+		p.mu.Unlock()
+		return data
+	}
 	if label, ok := statusLabels[p.state]; ok {
 		// Render a JPEG only if a client asks. Share the result until the
 		// state changes and keep the potentially large draw outside the lock.
@@ -186,6 +197,7 @@ type session struct {
 	done         chan struct{}
 	inflight     bool
 	deadline     time.Time
+	final        *lastView
 }
 
 func (s *session) stop() {
@@ -205,6 +217,16 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 	p.active = s
 	go func() {
 		defer close(s.done)
+		defer p.limit.release()
+		defer func() {
+			p.mu.Lock()
+			if s.final != nil {
+				s.final.tail = nil
+				p.offerView(*s.final)
+				s.final.image = nil
+			}
+			p.mu.Unlock()
+		}()
 		n, err := startNative(ctx, k.Config, k.backend, k.device)
 		if err != nil {
 			s.results <- result{err: err}
@@ -229,7 +251,11 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 					p.wantPreview = nil
 				}
 				p.mu.Unlock()
-			case j := <-s.jobs:
+			case j, ok := <-s.jobs:
+				if !ok {
+					s.final.capture(n)
+					return
+				}
 				r := n.process(j)
 				s.results <- r // at most one outstanding job
 				if r.err != nil {
@@ -271,7 +297,7 @@ func (p *Pipeline) admit(ctx context.Context, k profile) *session {
 	return p.startSession(ctx, k)
 }
 
-// A device can encode the JPEG slates yet reject a particular camera codec.
+// A device can encode the status cards yet reject a particular camera codec.
 // Keep only bounded compressed references until the first successful output.
 func (s *session) canReplay(p *Pipeline) bool {
 	return !s.replayClosed && len(s.initial)+len(p.pending) <= maxQueued && s.initialBytes+p.bytes <= maxBytes
@@ -364,13 +390,25 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 	defer release()
 	p.mu.Lock()
 	p.stats.Backend = k.backend
+	views := make(chan lastView, 1)
+	p.views = views
 	p.mu.Unlock()
+	renderCtx, cancelRender := context.WithCancel(ctx)
+	var renderer sync.WaitGroup
+	renderProfile := k
+	renderer.Go(func() { p.renderViews(renderCtx, views, renderProfile, a.Fallback == "software") })
+	defer func() {
+		cancelRender()
+		renderer.Wait()
+		p.mu.Lock()
+		p.views, p.sleeping = nil, nil
+		p.mu.Unlock()
+	}()
 	log.Printf("media backend=%s output=%dx%d fps=%d", k.backend, cfg.Width, cfg.Height, cfg.FPS)
 	var child *session
 	stop := func() {
 		if child != nil {
 			child.stop()
-			p.limit.release()
 			child = nil
 		}
 	}
@@ -381,6 +419,7 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 		stop()
 	}()
 	var previous rc.State
+	var previousCard *sleepCard
 	var index int
 	var retry time.Time
 	ticker := time.NewTicker(time.Second / time.Duration(cfg.FPS))
@@ -396,9 +435,20 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 		now := time.Now()
 		p.mu.Lock()
 		if child != nil && child.epoch != p.epoch {
-			p.mu.Unlock()
-			stop()
-			p.mu.Lock()
+			// A closing decoder may finish its bounded readback while
+			// the RTSP clock keeps serving cached cards. Never hold up
+			// a new live session or wait indefinitely on a stuck worker.
+			draining := child.final != nil && p.state != rc.Live && now.Before(child.deadline)
+			select {
+			case <-child.done:
+				draining = false
+			default:
+			}
+			if !draining {
+				p.mu.Unlock()
+				stop()
+				p.mu.Lock()
+			}
 		}
 		state := p.state
 		var r result
@@ -434,10 +484,15 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 			}
 		}
 		if state != rc.Live {
-			if state != previous {
-				index = 0
+			loop := cards[state]
+			if state == rc.Sleeping && p.sleeping != nil {
+				loop = p.sleeping.loop
 			}
-			r.au = cards[state][index]
+			if state != previous || state == rc.Sleeping && previousCard != p.sleeping {
+				index = 0 // each swap must start with the new loop's IDR
+			}
+			previousCard = p.sleeping
+			r.au = loop[index]
 			index = (index + 1) % cfg.FPS
 			p.stats.CachedFrames++
 		} else {

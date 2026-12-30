@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"image/png"
 	"sync"
 
@@ -83,30 +84,38 @@ var statusLabels = map[rc.State]string{
 func prepare(ctx context.Context, k profile) (clips, error) {
 	result := make(clips)
 	for state, label := range statusLabels {
-		// Only the startup cache builder sends lossless artwork to libav.
-		// No JPEG preview is on the video path for these states.
-		var art bytes.Buffer
-		encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-		if err := encoder.Encode(&art, picture.RenderSlate(label, k.Width, k.Height)); err != nil {
-			return nil, err
-		}
-		n, err := startNative(ctx, k.Config, k.backend, k.device)
+		loop, err := encodeCard(ctx, k, picture.RenderSlate(label, k.Width, k.Height))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("prepare %s %s stream: %w", k.backend, state, err)
 		}
-		_, err = n.exchange(feedPNG, art.Bytes())
-		for i := 0; i < k.FPS && err == nil; i++ {
-			var au h264.AnnexB
-			au, err = n.encode()
-			if err == nil && len(au) == 0 {
-				err = rc.ErrUnavailable
-			}
-			result[state] = append(result[state], au)
-		}
-		diagnostic := n.close()
-		if err != nil {
-			return nil, fmt.Errorf("prepare %s %s stream: %w %s", k.backend, state, err, diagnostic)
-		}
+		result[state] = loop
 	}
 	return result, nil
+}
+
+// Encode one independently decodable second using the output's backend.
+// Only generic artwork may enter the global cache.
+func encodeCard(ctx context.Context, k profile, img image.Image) ([]h264.AnnexB, error) {
+	var art bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(&art, img); err != nil {
+		return nil, err
+	}
+	n, err := startNative(ctx, k.Config, k.backend, k.device)
+	if err != nil {
+		return nil, err
+	}
+	_, err = n.exchange(feedPNG, art.Bytes())
+	loop := make([]h264.AnnexB, k.FPS)
+	for i := 0; i < k.FPS && err == nil; i++ {
+		loop[i], err = n.encode()
+		if err == nil && len(loop[i]) == 0 {
+			err = rc.ErrUnavailable
+		}
+	}
+	diagnostic := n.close()
+	if err != nil {
+		return nil, fmt.Errorf("encode card: %w %s", err, diagnostic)
+	}
+	return loop, nil
 }
