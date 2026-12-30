@@ -17,7 +17,7 @@ export type Stream = (serial: string, signal: AbortSignal, emit: (frame: Frame) 
 
 // Keep all 64 bits of the host's session ID, including in STOP comparisons.
 type Request = { device: string; session: string; op: number; version: number; size: number }
-type Pull = { session: string; controller: AbortController; done: Promise<void> }
+type Pull = { session: string; controller: AbortController; done: Promise<void>; next?: Request }
 
 function write(socket: Socket, request: Request, frame?: Frame, completed?: boolean): boolean {
   if (socket.destroyed || !socket.writable) return false
@@ -67,13 +67,19 @@ export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, st
     const active = pulls.get(device)
     if (op === Op.STOP) {
       if (active?.session === session) active.controller.abort()
+      else if (active?.next?.session === session) active.next = undefined
       return
     }
-    if (active?.session === session) return
+    if (active?.session === session || active?.next?.session === session) return
     const serial = aliases.get(device)
-    // Eufy has no passive attach operation. Also refuse overlapping requests
-    // while the previous SDK handle for this alias is still closing.
-    if (!serial || op !== Op.WAKE || active) return end(request)
+    if (!serial || op !== Op.WAKE) return end(request)
+    if (active) {
+      // STOP returns to the host before the SDK finishes closing. Reserve
+      // one cancelable successor without delaying commands for other cameras.
+      if (!active.controller.signal.aborted || active.next) return end(request)
+      active.next = request
+      return
+    }
 
     const controller = new AbortController()
     let completed = false
@@ -92,11 +98,13 @@ export async function serveMedia(socket: Socket, aliases: ReadonlyMap<string, st
         completed = true
       } catch { /* Report SDK failure as END for this session only. */ }
     }).finally(() => {
+      const next = pulls.get(device)?.next
       pulls.delete(device)
       if (!controller.signal.aborted) {
         controller.abort()
         end(request, completed)
       }
+      if (next && !signal.aborted && !socket.destroyed && !socket.readableEnded) command(next)
     })
     pulls.set(device, { session, controller, done })
   }

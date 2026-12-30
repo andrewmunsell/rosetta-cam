@@ -132,6 +132,63 @@ test('STOP cancels pending startup, ignores late frames and permits a fresh wake
   assert.equal(starts, 2)
 })
 
+test('one wake waits for teardown while commands for other cameras continue', { timeout }, async t => {
+  const release = Promise.withResolvers<void>()
+  const order: string[] = []
+  const { host, receive } = fixture(t, async (serial, signal, emit) => {
+    const first = order.length === 0
+    order.push('open ' + serial)
+    emit({ codec: 'h264', data: Buffer.from([1]) })
+    await once(signal, 'abort')
+    if (first) await release.promise
+    order.push('close ' + serial)
+  })
+  try {
+    host.write(command('yard', '1', Op.WAKE))
+    assert.equal((await receive()).session, '1')
+    host.write(Buffer.concat([
+      command('yard', '1', Op.STOP), command('yard', '2', Op.WAKE), command('yard', '2', Op.WAKE),
+      command('yard', '3', Op.WAKE), command('gate', '4', Op.WAKE),
+    ]))
+    const refused = await receive()
+    assert.equal(refused.session, '3')
+    assert.equal(refused.op, Op.END)
+    assert.equal((await receive()).session, '4')
+    assert.deepEqual(order, ['open serial-a', 'open serial-b'])
+  } finally { release.resolve() }
+  const replacement = await receive()
+  assert.equal(replacement.session, '2')
+  assert.equal(replacement.op, Op.H264)
+  assert.deepEqual(order, ['open serial-a', 'open serial-b', 'close serial-a', 'open serial-a'])
+})
+
+for (const cancel of ['STOP', 'shutdown'] as const) {
+  test(cancel + ' cancels a queued wake before SDK teardown finishes', { timeout }, async t => {
+    const release = Promise.withResolvers<void>()
+    let starts = 0
+    const { host, receive, parent, done } = fixture(t, async (_serial, signal, emit) => {
+      starts++
+      emit({ codec: 'h264', data: Buffer.from([1]) })
+      await once(signal, 'abort')
+      await release.promise
+    })
+    try {
+      host.write(command('yard', '1', Op.WAKE))
+      await receive()
+      host.write(Buffer.concat([
+        command('yard', '1', Op.STOP), command('yard', '2', Op.WAKE), command('other', '3', Op.WAKE),
+      ]))
+      assert.equal((await receive()).session, '3')
+      if (cancel === 'STOP') host.write(command('yard', '2', Op.STOP))
+      else parent.abort()
+      await setImmediate()
+    } finally { release.resolve() }
+    if (cancel === 'shutdown') await done
+    else await setImmediate()
+    assert.equal(starts, 1)
+  })
+}
+
 test('oversized or empty frames stop just the bad session', { timeout }, async t => {
   const { host, receive } = fixture(t, async (serial, signal, emit) => {
     emit({ codec: 'h264', data: Buffer.alloc(serial === 'serial-a' ? 0 : (8 << 20) + 1) })

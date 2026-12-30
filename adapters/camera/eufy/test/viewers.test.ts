@@ -70,6 +70,22 @@ test('motion-only pulls cannot create external demand, even after errors', async
   assert.deepEqual(edges, [true, false])
 })
 
+test('a short snapshot pull and its late viewer count never create external demand', async () => {
+  const edges: boolean[] = []
+  const v = new Viewers([yard], (_, active) => edges.push(active))
+  v.health(yard, true)
+  const ctrl = new AbortController()
+  await v.track(async () => {
+    v.count(yard, 1)
+    ctrl.abort()
+  })(yard, ctrl.signal, () => {})
+  v.count(yard, 1)
+  v.count(yard, 0)
+  assert.deepEqual(edges, [])
+  v.count(yard, 1)
+  assert.deepEqual(edges, [true])
+})
+
 test('one control session per paired HomeBase, scoped by channel and withdrawn on loss', async () => {
   const ctrl = new AbortController()
   const events = new EventEmitter()
