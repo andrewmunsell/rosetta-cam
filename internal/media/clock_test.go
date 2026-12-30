@@ -8,6 +8,7 @@ import (
 func TestSleepClock(t *testing.T) {
 	t.Setenv("TZ", "America/Los_Angeles")
 	t.Setenv(layoutEnv, "")
+	t.Setenv("RCAM_DATETIME_FORMAT", "")
 	clock, err := clockFromEnv()
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +43,25 @@ func TestSleepClock(t *testing.T) {
 	}
 	if got := clock.subtitle(winter); got != "SINCE 2026-12-30 08:48 +0545" {
 		t.Fatal(got)
+	}
+}
+
+func TestEmulatedClockFormat(t *testing.T) {
+	t.Setenv("TZ", "UTC")
+	t.Setenv("RCAM_DATETIME_FORMAT", "%m/%d/%Y %r %Z")
+	at := time.Date(2026, 12, 30, 3, 3, 2, 0, time.UTC)
+	for key, want := range map[string]string{
+		"":   "SINCE 12/30/2026 03:03:02 AM UTC",
+		"%T": "SINCE 03:03:02",
+	} {
+		t.Setenv(layoutEnv, key)
+		clock, err := clockFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := clock.subtitle(at); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
 	}
 }
 
