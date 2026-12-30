@@ -31,6 +31,7 @@ type Stream struct {
 
 type profile struct {
 	Stream
+	measureFPS          bool
 	token, name, suffix string
 }
 
@@ -101,7 +102,7 @@ func (cfg Config) profiles() ([]profile, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []profile{{Stream: Stream{SourceQuality: rc.DefaultQuality, Video: video}, token: "main", name: cfg.Name}}, nil
+		return []profile{{Stream: Stream{SourceQuality: rc.DefaultQuality, Video: video}, measureFPS: cfg.Video.FPS == 0, token: "main", name: cfg.Name}}, nil
 	}
 	if len(cfg.Streams) == 0 || cfg.Video != (Video{}) {
 		return nil, fmt.Errorf("streams must be nonempty and cannot be combined with video")
@@ -127,6 +128,7 @@ func (cfg Config) profiles() ([]profile, error) {
 		if !rc.ValidID(s.SourceQuality) {
 			return nil, fmt.Errorf("streams.%s.sourceQuality must be a valid ID", id)
 		}
+		measure := s.FPS == 0
 		video, err := s.Video.Normalize()
 		if err != nil {
 			return nil, fmt.Errorf("streams.%s: %w", id, err)
@@ -134,9 +136,9 @@ func (cfg Config) profiles() ([]profile, error) {
 		s.Video = video
 		name := cfg.Name + " (" + id + ")"
 		if id == cfg.MainStream {
-			out[0] = profile{Stream: s, token: "main", name: name}
+			out[0] = profile{Stream: s, measureFPS: measure, token: "main", name: name}
 		} else {
-			out = append(out, profile{Stream: s, token: id, name: name, suffix: "/" + id})
+			out = append(out, profile{Stream: s, measureFPS: measure, token: id, name: name, suffix: "/" + id})
 		}
 	}
 	return out, nil

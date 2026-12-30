@@ -7,6 +7,27 @@ import (
 	rc "rosettacam"
 )
 
+// Count clock ticks within each constant-rate span to keep the fractional
+// remainder at e.g. 29 fps. A change never resets the running RTP timeline.
+type timeline90k struct {
+	started     bool
+	rate        int
+	base, ticks int64
+}
+
+func (c *timeline90k) next(rate int) int64 {
+	if !c.started {
+		c.started, c.rate = true, rate
+		return 0
+	}
+	if rate != c.rate {
+		c.base += c.ticks * 90000 / int64(c.rate)
+		c.rate, c.ticks = rate, 0
+	}
+	c.ticks++
+	return c.base + c.ticks*90000/int64(rate)
+}
+
 // Keep ticking at the profile ceiling so an event never waits for the next
 // one-second heartbeat. Sparse playback uses only the independent IDR at
 // the start of the cached second. Every change starts a fresh sequence.

@@ -3,10 +3,12 @@ package virtualcam
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rc "rosettacam"
@@ -51,15 +53,31 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	paths := make([]string, len(d.profiles))
 	profiles := make([]onvif.Profile, len(d.profiles))
 	pipelines := make([]*media.Pipeline, len(d.profiles))
-	byQuality := make(map[string][]*media.Pipeline)
+	// One serial observation per input, even when several profile encoders
+	// share the same compressed pictures. Only the estimate crosses goroutines.
+	type input struct {
+		meter   rateMeter
+		fps     atomic.Int32
+		outputs []*media.Pipeline
+	}
+	byQuality := make(map[string]*input)
 	for i, p := range d.profiles {
 		pipeline := media.NewPipeline(p.Video, cfg.Acceleration, cfg.Limiter)
 		paths[i] = "/" + d.camera + p.suffix
 		pipelines[i] = pipeline
-		byQuality[p.SourceQuality] = append(byQuality[p.SourceQuality], pipeline)
+		source := byQuality[p.SourceQuality]
+		if source == nil {
+			source = &input{}
+			byQuality[p.SourceQuality] = source
+		}
+		source.outputs = append(source.outputs, pipeline)
+		limit := p.FPS
+		if p.measureFPS && cfg.DynamicTiming != TimingNever {
+			limit = media.MaxFPS
+		}
 		profiles[i] = onvif.Profile{
 			Token: p.token, Name: p.name, StreamURL: d.StreamURL() + p.suffix,
-			Width: p.Width, Height: p.Height, FPS: p.FPS, BitrateKbps: p.BitrateKbps,
+			Width: p.Width, Height: p.Height, FPS: limit, BitrateKbps: p.BitrateKbps,
 			Snapshot: pipeline.Snapshot,
 		}
 	}
@@ -70,7 +88,15 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 		}
 		// All consumers share the immutable input. Each encoder owns its own
 		// output clock, keyframe state, cached slates and live preview.
-		for _, pipeline := range byQuality[quality] {
+		source := byQuality[quality]
+		if source == nil {
+			return
+		}
+		if fps := source.meter.observe(u); fps > 0 && int(source.fps.Load()) != fps {
+			source.fps.Store(int32(fps))
+			log.Printf("camera=%s sourceQuality=%s measuredFPS=%d", d.camera, quality, fps)
+		}
+		for _, pipeline := range source.outputs {
 			pipeline.Submit(u)
 		}
 	}
@@ -119,7 +145,12 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			case TimingNever:
 				dynamic = nil
 			}
-			return pipeline.RunAdaptive(ctx, dynamic, func(au [][]byte, pts int64) error {
+			timing := media.Timing{Dynamic: dynamic}
+			if profile := d.profiles[i]; profile.measureFPS && dynamic != nil {
+				source := byQuality[profile.SourceQuality]
+				timing.SourceFPS = func() int { return int(source.fps.Load()) }
+			}
+			return pipeline.RunAdaptive(ctx, timing, func(au [][]byte, pts int64) error {
 				return server.PublishPath(paths[i], au, pts)
 			})
 		})

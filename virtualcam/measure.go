@@ -5,6 +5,7 @@ import (
 	"time"
 
 	rc "rosettacam"
+	"rosettacam/internal/media"
 )
 
 // One meter per source quality, called serially before profile fan-out.
@@ -66,7 +67,7 @@ func (m *rateMeter) observe(u rc.Update) int {
 	m.span += d
 	if m.count == intervals {
 		rate := func(span time.Duration) int {
-			return min(30, max(1, int((intervals*time.Second+span/2)/span)))
+			return min(media.MaxFPS, max(1, int((intervals*time.Second+span/2)/span)))
 		}
 		short, long := min(m.previous, m.span), max(m.previous, m.span)
 		if long-short <= short/5 && (rate(short) < m.fps || rate(long) > m.fps) {

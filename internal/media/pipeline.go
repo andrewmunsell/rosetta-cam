@@ -205,6 +205,7 @@ type result struct {
 type job struct {
 	frames  []rc.Frame
 	refresh bool
+	fps     int
 }
 
 type session struct {
@@ -312,7 +313,9 @@ func (n *native) process(j job) result {
 			r.timed = false
 		}
 	}
-	r.au, r.err = n.encodeTick(j.refresh)
+	if r.err = n.changeRate(j.fps); r.err == nil {
+		r.au, r.err = n.encodeTick(j.refresh)
+	}
 	return r
 }
 
@@ -388,7 +391,7 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay, dynamic bool) re
 			p.bytes = len(batch[last].Video.Data)
 			batch = batch[:last:last]
 		}
-		s.jobs <- job{frames: batch, refresh: s.cadence.refresh()}
+		s.jobs <- job{frames: batch, refresh: s.cadence.refresh(), fps: s.cadence.fps}
 		s.inflight = true
 	}
 	return r
@@ -397,12 +400,31 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay, dynamic bool) re
 // Run keeps a single monotonically increasing 90 kHz timeline. Idle playback
 // loops an immutable closed GOP. Every new source begins with an IDR.
 func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error) error {
-	return p.RunAdaptive(ctx, nil, publish)
+	return p.RunAdaptive(ctx, Timing{}, publish)
+}
+
+// Timing separates downstream permission from upstream measurement.
+// A nil SourceFPS means the profile has an explicit numeric rate.
+type Timing struct {
+	Dynamic   func() bool
+	SourceFPS func() int
+}
+
+func (t Timing) liveFPS(fallback int) int {
+	if t.SourceFPS == nil {
+		return fallback
+	}
+	if measured := t.SourceFPS(); measured >= 1 && measured <= MaxFPS {
+		return measured
+	}
+	// Keep the first pictures while learning. Only received pictures
+	// result in live output on the dynamic timeline.
+	return MaxFPS
 }
 
 // RunAdaptive checks the authenticated downstream capability independently
 // for this profile. A nil callback preserves fixed-rate operation.
-func (p *Pipeline) RunAdaptive(ctx context.Context, dynamicFPS func() bool, publish func([][]byte, int64) error) error {
+func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func([][]byte, int64) error) error {
 	cfg, err := p.cfg.Normalize()
 	if err != nil {
 		return err
@@ -482,10 +504,12 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, dynamicFPS func() bool, publ
 	var previousCard *sleepCard
 	var status statusCadence
 	var retry time.Time
-	ticker := time.NewTicker(time.Second / time.Duration(cfg.FPS))
+	rate := cfg.FPS
+	ticker := time.NewTicker(time.Second / time.Duration(rate))
 	defer ticker.Stop()
-	for i := int64(0); ; i++ {
-		if i != 0 {
+	var timeline timeline90k
+	for {
+		if timeline.started {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -493,8 +517,8 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, dynamicFPS func() bool, publ
 			}
 		}
 		now := time.Now()
-		dynamic := cfg.FPS > 1 && dynamicFPS != nil && dynamicFPS()
-		pts := i * 90000 / int64(cfg.FPS)
+		dynamic := cfg.FPS > 1 && timing.Dynamic != nil && timing.Dynamic()
+		pts := timeline.next(rate)
 		p.mu.Lock()
 		if child != nil && child.epoch != p.epoch {
 			// A closing decoder may finish its bounded readback while
@@ -513,10 +537,27 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, dynamicFPS func() bool, publ
 			}
 		}
 		state := p.state
+		nextRate := cfg.FPS
+		if state == rc.Live && previous == rc.Live && dynamic && child != nil && child.cadence.variable {
+			nextRate = timing.liveFPS(cfg.FPS)
+		}
+		if rate != nextRate {
+			rate = nextRate
+			ticker.Reset(time.Second / time.Duration(rate))
+		}
+		if child != nil && child.cadence.fps != rate && (previous == rc.Live || !dynamic) {
+			child.cadence.fps = rate
+			child.cadence.gopTicks = rate
+			child.cadence.timed = false
+		}
 		var r result
 		if state == rc.Live {
 			if child == nil && !now.Before(retry) {
-				child = p.admit(ctx, k)
+				live := k
+				if dynamic {
+					live.FPS = timing.liveFPS(cfg.FPS)
+				}
+				child = p.admit(ctx, live)
 			}
 			if child != nil {
 				r = child.step(p, now, k.backend == "intel" && a.Fallback == "software", dynamic)

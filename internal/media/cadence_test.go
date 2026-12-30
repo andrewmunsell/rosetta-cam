@@ -10,8 +10,72 @@ import (
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	rc "rosettacam"
+	"rosettacam/internal/picture"
 	"rosettacam/testkit/encoded"
 )
+
+func TestTimelineAcrossRates(t *testing.T) {
+	var c timeline90k
+	if c.next(10) != 0 {
+		t.Fatal("nonzero start")
+	}
+	for i, fps := range []int{10, 29, 30, 15, 5, 7, 10} {
+		for n := 1; n <= fps; n++ {
+			if got, want := c.next(fps), int64(i*90000+n*90000/fps); got != want {
+				t.Fatalf("%d fps got %d want %d", fps, got, want)
+			}
+		}
+	}
+}
+
+func TestMeasuredEncoderChanges(t *testing.T) {
+	requireWorker(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	p := NewPipeline(small, Acceleration{}, nil)
+	frame := rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("yard", 1)}}
+	measurement := 0
+	dynamic := true
+	stop := errors.New("end")
+	var last int64
+	want := []int{30, 15, 6, 10}
+	err := p.RunAdaptive(ctx, Timing{
+		Dynamic:   func() bool { p.Submit(frame); return dynamic },
+		SourceFPS: func() int { return measurement },
+	}, func(au [][]byte, pts int64) error {
+		if p.Stats().LiveFrames == 0 {
+			return nil
+		}
+		if pts <= last {
+			t.Fatal("RTP clock reset")
+		}
+		last = pts
+		for _, n := range au {
+			if n[0]&31 != 7 {
+				continue
+			}
+			var s h264.SPS
+			if err := s.Unmarshal(n); err != nil {
+				t.Fatal(err)
+			}
+			if int(s.FPS()) != want[0] {
+				continue
+			}
+			want = want[1:]
+			if len(want) == 0 {
+				return stop
+			}
+			measurement = want[0]
+			if measurement == 10 {
+				dynamic = false
+			}
+		}
+		return nil
+	})
+	if err != stop || p.Stats().Starts != 1 || len(want) != 0 {
+		t.Fatalf("unseen rates %v stats %+v error %v", want, p.Stats(), err)
+	}
+}
 
 func TestSourceClock(t *testing.T) {
 	c := liveCadence{fps: 10, variable: true}
@@ -118,7 +182,7 @@ func TestAdaptiveTimeline(t *testing.T) {
 	tick := -1
 	next := 12
 	sent := 0
-	err = p.RunAdaptive(ctx, func() bool {
+	err = p.RunAdaptive(ctx, Timing{Dynamic: func() bool {
 		tick++
 		if tick == 11 {
 			p.Submit(rc.Update{State: rc.Waking})
@@ -133,7 +197,7 @@ func TestAdaptiveTimeline(t *testing.T) {
 			next += 2
 		}
 		return true
-	}, func(au [][]byte, pts int64) error {
+	}}, func(au [][]byte, pts int64) error {
 		if frames > 0 && pts <= prev {
 			t.Fatal("timestamps went backwards")
 		}

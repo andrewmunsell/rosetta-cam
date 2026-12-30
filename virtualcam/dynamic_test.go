@@ -36,7 +36,22 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming) {
 	device := newLoopbackDevice(t, "yard", secret)
 	device.cfg.DynamicTiming = policy
 	camera := encoded.NewCamera("yard")
-	const sourceFPS = 10
+	sourceFPS := 10
+	if policy == TimingAlways {
+		cfg := device.cfg
+		cfg.Video = Video{}
+		cfg.MainStream = "detail"
+		cfg.Streams = map[string]Stream{
+			"detail":  {Video: Video{Width: 320, Height: 180}},
+			"preview": {Video: Video{Width: 160, Height: 90, FPS: 5}},
+		}
+		var err error
+		device.Device, err = New("yard", cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sourceFPS = 15
+	}
 	clip, err := encoded.Generate(ctx, rc.CodecH264, 320, 180, sourceFPS, 192)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +150,17 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming) {
 	switch policy {
 	case TimingAlways:
 		_, plain := play("")
+		_, low := play("/preview")
 		expect("forced dynamic for plain reader", plain, 90000, 2)
+		if err := camera.Play(clip); err != nil {
+			t.Fatal(err)
+		}
+		expect("auto-measured main", plain, uint32(90000/sourceFPS), 15)
+		expect("fixed preview ceiling", low, 18000, 5)
+		if err := camera.Sleep(); err != nil {
+			t.Fatal(err)
+		}
+		expect("auto-measured return to sleep", plain, 90000, 1)
 		return
 	case TimingNever:
 		_, requested := play(query)
@@ -153,7 +178,7 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming) {
 	if err := camera.Play(clip); err != nil {
 		t.Fatal(err)
 	}
-	expect("live camera", dynamic, 90000/sourceFPS, 4)
+	expect("live camera", dynamic, uint32(90000/sourceFPS), 4)
 	if err := camera.Sleep(); err != nil {
 		t.Fatal(err)
 	}
