@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"slices"
 	"sync"
@@ -22,6 +23,10 @@ const Version = 1
 
 // Account starts on the first Watch and shuts down after the last one returns.
 type Account struct {
+	// TraceOutput optionally supplies a fresh adapter-owned diagnostic
+	// filter for each child. Set it before Watch. Never forward raw output.
+	TraceOutput func() io.Writer
+
 	program string
 	args    []string
 	init    *wire.Init

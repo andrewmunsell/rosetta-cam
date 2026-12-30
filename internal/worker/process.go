@@ -62,6 +62,10 @@ func (a *Account) run(ctx context.Context) error {
 	}
 	cmd := exec.Command(a.program, a.args...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if a.TraceOutput != nil {
+		cmd.Stdout = a.TraceOutput()
+		cmd.WaitDelay = 2 * time.Second
+	}
 	cmd.ExtraFiles = []*os.File{child}
 	var link *mediaLink
 	if len(a.capabilities) > 0 {

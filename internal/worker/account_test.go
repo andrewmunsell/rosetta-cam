@@ -47,6 +47,10 @@ func TestWorkerProcess(t *testing.T) {
 	first := errors.Is(err, os.ErrNotExist)
 	trace("start ")
 	action := os.Args[len(os.Args)-1]
+	if action == "retry" {
+		os.Stdout.WriteString("timing\n")
+		os.Stderr.WriteString("private\n")
+	}
 	if action == "denied" {
 		send("", wire.Kind_DENIED, "")
 	} else {
@@ -173,6 +177,31 @@ func TestRecoverFromWorkerFailure(t *testing.T) {
 				t.Fatalf("recovery: %v %q", err, trace())
 			}
 		})
+	}
+}
+
+func TestTraceOutputIsPrivateToEachChild(t *testing.T) {
+	a, _ := fake(t, "retry")
+	var outputs []*bytes.Buffer
+	a.TraceOutput = func() io.Writer {
+		b := new(bytes.Buffer)
+		outputs = append(outputs, b)
+		return b
+	}
+	w := start(t, a.Camera("yard"))
+	w.next(t, rc.Offline, true)
+	w.next(t, rc.Offline, false)
+	w.next(t, rc.Offline, true)
+	w.next(t, rc.Offline, false)
+	w.cancel()
+	<-w.done
+	if len(outputs) != 2 {
+		t.Fatalf("got %d child filters", len(outputs))
+	}
+	for _, b := range outputs {
+		if strings.Count(b.String(), "timing") != 1 || strings.Contains(b.String(), "private") {
+			t.Fatal("mixed child output streams")
+		}
 	}
 }
 
