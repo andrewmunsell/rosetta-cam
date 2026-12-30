@@ -2,7 +2,9 @@ package picture
 
 import (
 	"bytes"
+	"image"
 	"image/jpeg"
+	"math"
 	"testing"
 )
 
@@ -48,4 +50,47 @@ func TestLiveAnimation(t *testing.T) {
 		}
 	}
 	t.Fatal("scene does not move")
+}
+
+func TestNativeSlates(t *testing.T) {
+	for _, size := range [][2]int{{16, 16}, {320, 180}, {640, 360}, {1280, 720}, {540, 960}, {768, 768}} {
+		w, h := size[0], size[1]
+		for _, label := range []string{"Camera sleeping", "Waking camera", "Unavailable"} {
+			data := SlateAt(label, w, h)
+			im, err := jpeg.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b := im.Bounds(); b.Dx() != w || b.Dy() != h {
+				t.Fatalf("%s: got %v, want %dx%d", label, b, w, h)
+			}
+			// Even a thumbnail must show a recognizable colored mark.
+			y := im.(*image.YCbCr)
+			peak := byte(0)
+			for _, v := range y.Y {
+				peak = max(peak, v)
+			}
+			if peak < 90 {
+				t.Fatalf("%dx%d %s missing icon", w, h, label)
+			}
+			if w < 320 {
+				continue
+			}
+			// Corners should be drawn on the outer edges of the actual
+			// canvas, even for square and portrait video.
+			inset := int(math.Round(22 * min(float64(w)/480, float64(h)/270)))
+			for _, x := range []int{inset, w - inset - 1} {
+				if v := y.YCbCrAt(x, inset+2).Y; v < 50 {
+					t.Fatalf("%dx%d %s missing corner at %d", w, h, label, x)
+				}
+			}
+			// The 5x7 glyphs are centered on the native pixel grid.
+			cell := int(math.Round(3 * min(float64(w)/480, float64(h)/270)))
+			left := (w - (len(label)*6-1)*cell) / 2
+			mid := h/2 + int(math.Round(16*min(float64(w)/480, float64(h)/270))) + 3*cell
+			if y.YCbCrAt(left, mid).Y < 180 || y.YCbCrAt(left-1, mid).Y > 65 {
+				t.Fatalf("%dx%d %s missing sharp leading edge", w, h, label)
+			}
+		}
+	}
 }

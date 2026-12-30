@@ -33,43 +33,70 @@ func (c canvas) disc(x, y, r int, ink uint32) {
 
 func (c canvas) jpeg() []byte {
 	var b bytes.Buffer
-	// The dimensions are fixed, and bytes.Buffer writes never fail.
+	// The canvas has validated dimensions and bytes.Buffer writes never fail.
 	if err := jpeg.Encode(&b, c.RGBA, &jpeg.Options{Quality: 88}); err != nil {
 		panic(err)
 	}
 	return b.Bytes()
 }
 
-// Slate renders a status card for a sleeping, waking, or unavailable camera.
+// Slate is the fixed-size JPEG used by the core and its preview consumers.
 func Slate(label string) []byte {
+	return SlateAt(label, width, height)
+}
+
+// SlateAt draws directly into the output pixel grid. Use the shorter fit
+// for the icon and lettering so an unusual aspect ratio never stretches them.
+func SlateAt(label string, w, h int) []byte {
 	const bg = 0x101c2c
-	c := blank()
-	c.box(0, 0, width, height, bg)
-	for _, x := range []int{22, width - 24} {
-		for _, y := range []int{22, height - 24} {
-			c.box(x, min(y, height-42), 2, 20, 0x364c65)
-			c.box(min(x, width-42), y, 20, 2, 0x364c65)
+	c := canvas{image.NewRGBA(image.Rect(0, 0, w, h))}
+	c.box(0, 0, w, h, bg)
+	scale := min(float64(w)/width, float64(h)/height)
+	px := func(n int) int { return int(math.Round(float64(n) * scale)) }
+	cx, cy := w/2, h/2
+	// Pixel-font cells land on whole pixels. On thumbnails too small for
+	// even a one-pixel font, center just the symbol.
+	cell := max(1, px(3))
+	textWidth := (6*len(label) - 1) * cell
+	if textWidth+2*max(2, px(22)) <= w && h >= 32 {
+		c.textAt(label, (w-textWidth)/2, cy+px(16), cell)
+	} else {
+		scale = float64(min(w, h)) / 100
+		cy += px(31)
+	}
+	if min(w, h) >= 48 {
+		inset, length, stroke := px(22), max(2, px(20)), max(1, px(2))
+		for _, x := range []int{inset, w - inset - stroke} {
+			for _, y := range []int{inset, h - inset - stroke} {
+				c.box(x, min(y, h-inset-length), stroke, length, 0x364c65)
+				c.box(min(x, w-inset-length), y, length, stroke, 0x364c65)
+			}
 		}
+	}
+	disc := func(x, y, radius int, ink uint32) {
+		c.disc(cx+px(x), cy+px(y), max(1, px(radius)), ink)
+	}
+	box := func(x, y, dx, dy int, ink uint32) {
+		c.box(cx+px(x), cy+px(y), max(1, px(dx)), max(1, px(dy)), ink)
 	}
 	switch label {
 	case "Waking camera":
-		c.disc(240, 106, 24, 0xffce7a)
-		c.box(210, 113, 60, 20, bg)
-		c.box(207, 118, 66, 3, 0xffce7a)
-		c.box(220, 126, 40, 3, 0xffce7a)
+		disc(0, -29, 24, 0xffce7a)
+		box(-30, -22, 60, 20, bg)
+		box(-33, -17, 66, 3, 0xffce7a)
+		box(-20, -9, 40, 3, 0xffce7a)
 	case "Unavailable":
-		c.disc(240, 104, 26, 0xff8668)
-		c.disc(240, 104, 22, bg)
-		c.box(237, 89, 6, 17, 0xff8668)
-		c.disc(240, 115, 3, 0xff8668)
+		disc(0, -31, 26, 0xff8668)
+		disc(0, -31, 22, bg)
+		box(-3, -46, 6, 17, 0xff8668)
+		disc(0, -20, 3, 0xff8668)
 	default:
-		c.disc(237, 103, 28, 0xa1d4ff)
-		c.disc(249, 93, 24, bg)
-		c.box(252, 81, 3, 17, 0xa1d4ff)
-		c.box(245, 88, 17, 3, 0xa1d4ff)
-		c.box(266, 101, 4, 4, 0xa1d4ff)
+		disc(-3, -32, 28, 0xa1d4ff)
+		disc(9, -42, 24, bg)
+		box(12, -54, 3, 17, 0xa1d4ff)
+		box(5, -47, 17, 3, 0xa1d4ff)
+		box(26, -34, 4, 4, 0xa1d4ff)
 	}
-	c.text(label, 151, 3)
 	return c.jpeg()
 }
 

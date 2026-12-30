@@ -83,7 +83,7 @@ func prepare(ctx context.Context, k profile) (clips, error) {
 		if err != nil {
 			return nil, err
 		}
-		err = n.feed(rc.Frame{JPEG: picture.Slate(label)})
+		err = n.feed(rc.Frame{JPEG: picture.SlateAt(label, k.Width, k.Height)})
 		for i := 0; i < k.FPS && err == nil; i++ {
 			var au h264.AnnexB
 			au, err = n.encode()
