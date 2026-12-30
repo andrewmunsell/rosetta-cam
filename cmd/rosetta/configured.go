@@ -17,11 +17,11 @@ import (
 	"rosettacam/virtualcam"
 )
 
-// Stop the scenario on startup or runtime failure, including while waiting
-// for the first keyframe. Close returns the error with the recorder's ID.
+// Report runtime failures immediately. The core detaches the failed
+// recorder and returns its error with the recorder's ID on Close.
 type service struct {
 	rc.RecorderAdapter
-	stop context.CancelFunc
+	failed func(ready bool)
 }
 
 func (r service) Ready() <-chan struct{} {
@@ -45,8 +45,13 @@ func (r service) StatusChangesOnly() bool {
 
 func (r service) Run(ctx context.Context, port rc.RecorderPort) error {
 	err := r.RecorderAdapter.Run(ctx, port)
-	if err != nil {
-		r.stop()
+	if err != nil && ctx.Err() == nil {
+		select {
+		case <-r.Ready():
+			r.failed(true)
+		default:
+			r.failed(false)
+		}
 	}
 	return err
 }
@@ -85,6 +90,7 @@ func runPlan(ctx context.Context, out io.Writer, plan *config.Plan, dir string) 
 	start := time.Now()
 	var workers sync.WaitGroup
 	var output sync.Mutex
+	remaining := 0 // non-simulator outputs, protected by output once the proxy starts
 	for id, binding := range cfg.Recorders {
 		rec, ok := binding.Adapter.(*sim.Recorder)
 		if !ok {
@@ -93,7 +99,17 @@ func runPlan(ctx context.Context, out io.Writer, plan *config.Plan, dir string) 
 				fmt.Fprintf(out, "%s configured for %s and %s (dynamicTiming=%s)\n", id, device.DeviceURL(), device.StreamURL(), device.DynamicTiming())
 				output.Unlock()
 			}
-			wrapped := service{binding.Adapter, cancel}
+			remaining++
+			wrapped := service{binding.Adapter, func(ready bool) {
+				output.Lock()
+				defer output.Unlock()
+				remaining--
+				if !ready || plan.Simulation.Duration > 0 || remaining == 0 {
+					cancel()
+					return
+				}
+				fmt.Fprintf(out, "recorder=%s unavailable, %d other output(s) still running\n", id, remaining)
+			}}
 			// Preserve the private artwork input only for capable recorders.
 			if renderer, ok := binding.Adapter.(rc.BackgroundRenderer); ok {
 				binding.Adapter = struct {

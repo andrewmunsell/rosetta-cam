@@ -168,6 +168,8 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 
 Validation checks the settings and rejects duplicate identities and overlapping endpoints. Startup reads each secret, binds the ports and prepares the cached H.264 status images with `rosetta-media`. Rotate credentials by replacing the mounted file and restarting. The first video keyframe must be ready on every device before the scheduled events begin. If startup fails, the configured run exits with a recorder error.
 
+During continuous operation, a recorder that fails after startup goes offline. Rosetta Cam logs its ID and keeps the other devices running. Restart to restore the failed device. If the last output fails, Rosetta Cam exits so the container manager can restart it. Timed simulations still stop on the first recorder error.
+
 HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a dedicated password per camera. A snapshot, a profile lookup and an RTSP reader all leave the simulated camera asleep until the scenario triggers it.
 
 ### Frame rate per stream

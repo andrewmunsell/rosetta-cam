@@ -208,3 +208,78 @@ recorders:
 		t.Fatal("invalid secret was accepted or exposed")
 	}
 }
+
+type failingRecorder struct {
+	ready chan struct{}
+	fail  chan struct{}
+}
+
+func (r failingRecorder) Ready() <-chan struct{} { return r.ready }
+func (r failingRecorder) Run(ctx context.Context, port rc.RecorderPort) error {
+	close(r.ready)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.fail:
+		return rc.ErrUnavailable
+	}
+}
+
+func TestConfiguredRecorderFailureIsolation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broken := failingRecorder{make(chan struct{}), make(chan struct{})}
+		input := sim.NewRecorder(64)
+		// Wrap the observer so it goes through the same service as a real device.
+		healthy := struct{ *sim.Recorder }{input}
+		camera := sim.NewCamera("gate", sim.CameraConfig{})
+		plan := &config.Plan{Config: rc.Config{
+			Cameras: map[string]rc.Camera{
+				"yard": {Adapter: sim.NewCamera("yard", sim.CameraConfig{})},
+				"gate": {Adapter: camera},
+			},
+			Recorders: map[string]rc.Recorder{
+				"first":  {Adapter: broken, Cameras: []string{"yard"}},
+				"second": {Adapter: healthy, Cameras: []string{"gate"}},
+			},
+		}}
+		var out bytes.Buffer
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- runPlan(ctx, &out, plan, "") }()
+		synctest.Wait()
+		close(broken.fail)
+		synctest.Wait()
+		if !strings.Contains(out.String(), "recorder=first unavailable") {
+			t.Fatalf("no failure report: %s", &out)
+		}
+		if err := camera.Motion(true); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if u, ok := input.Latest("gate"); !ok || !u.Motion || u.State != rc.Live {
+			t.Fatalf("surviving recorder: state=%s motion=%t", u.State, u.Motion)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, rc.ErrUnavailable) || !strings.Contains(err.Error(), "first") {
+			t.Fatalf("lost original recorder failure: %v", err)
+		}
+	})
+}
+
+func TestConfiguredLastOutputFailureExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := failingRecorder{make(chan struct{}), make(chan struct{})}
+		plan := &config.Plan{Config: rc.Config{
+			Cameras:   map[string]rc.Camera{"yard": {Adapter: sim.NewCamera("yard", sim.CameraConfig{})}},
+			Recorders: map[string]rc.Recorder{"device": {Adapter: r, Cameras: []string{"yard"}}},
+		}}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		time.AfterFunc(time.Second, func() { close(r.fail) })
+		if err := runPlan(ctx, io.Discard, plan, ""); !errors.Is(err, rc.ErrUnavailable) || ctx.Err() != nil {
+			t.Fatalf("expected immediate exit on last output failure: %v", err)
+		}
+	})
+}
