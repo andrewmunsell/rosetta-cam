@@ -38,9 +38,13 @@ type mediaLink struct {
 	streams map[uint64]*pull // guarded by Account.mu
 }
 
-func (l *mediaLink) command(alias string, id uint64, op wire.Media_Op) error {
+func (l *mediaLink) command(ctx context.Context, alias string, id uint64, op wire.Media_Op) error {
 	l.write.Lock()
 	defer l.write.Unlock()
+	// A wake can expire while another camera owns the shared writer.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := l.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 		return err
 	}
@@ -174,11 +178,15 @@ func (c camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Frame
 		a.mu.Lock()
 		delete(l.streams, id)
 		a.mu.Unlock()
-		l.command(c.alias, id, wire.Media_STOP)
 	}()
-	if err := l.command(c.alias, id, op); err != nil {
+	if err := l.command(ctx, c.alias, id, op); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return rc.ErrUnavailable
 	}
+	// Only a sent command needs a stop, even when the owner cancels.
+	defer l.command(context.Background(), c.alias, id, wire.Media_STOP)
 	for {
 		select {
 		case <-ctx.Done():

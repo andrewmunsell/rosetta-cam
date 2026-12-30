@@ -274,6 +274,14 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 			if ctx.Err() != nil {
 				return
 			}
+			// Compressed packets can arrive between policy ticks. Enforce
+			// expiry before updating lastFrame or exposing the new picture.
+			now := time.Now()
+			c.expire(now, p.policy)
+			if ctx.Err() != nil {
+				p.reconcile(now, false)
+				return
+			}
 			first := c.lastFrame.IsZero()
 			if frame.Video != nil {
 				if discontinuity && c.videoSequence != 0 {
@@ -283,7 +291,7 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 				c.videoSequence++
 				frame.Video.Sequence = c.videoSequence
 			}
-			c.frame, c.lastFrame = frame, time.Now()
+			c.frame, c.lastFrame = frame, now
 			if first {
 				p.reconcile(c.lastFrame, false)
 			} else if frame.Video != nil || c.latest.Frame.Video != nil {

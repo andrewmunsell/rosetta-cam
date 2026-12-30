@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -95,5 +96,51 @@ func TestBadMediaHeader(t *testing.T) {
 		if err := new(Account).receivePacket(l, &data); err == nil {
 			t.Fatalf("accepted %+v", h)
 		}
+	}
+}
+
+type commandRecorder struct {
+	net.Conn
+	writes int
+}
+
+func (c *commandRecorder) Write(b []byte) (int, error) {
+	c.writes++
+	return len(b), nil
+}
+
+func TestCanceledQueuedWake(t *testing.T) {
+	host, peer := net.Pipe()
+	defer host.Close()
+	defer peer.Close()
+	conn := &commandRecorder{Conn: host}
+	link := &mediaLink{Conn: conn, streams: make(map[uint64]*pull)}
+	a := NewStreaming("", nil, &wire.Init{Devices: []string{"yard"}}, map[string]rc.Capabilities{"yard": {RemoteWake: true}})
+	a.media = link
+	a.devices["yard"] = &device{online: true, sub: &subscription{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Keep the media writer busy until the request expires after admission.
+	link.write.Lock()
+	result := make(chan error, 1)
+	go func() { result <- a.Camera("yard").Stream(ctx, rc.AllowWake, nil) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		a.mu.Lock()
+		registered := len(link.streams) > 0
+		a.mu.Unlock()
+		if registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			link.write.Unlock()
+			t.Fatal("pull was never registered")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	link.write.Unlock()
+	if err := <-result; !errors.Is(err, context.Canceled) || conn.writes != 0 || len(link.streams) != 0 {
+		t.Fatalf("canceled wake: err=%v writes=%d active=%d", err, conn.writes, len(link.streams))
 	}
 }

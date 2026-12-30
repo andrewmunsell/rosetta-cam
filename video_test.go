@@ -211,3 +211,41 @@ func TestSlowVideoSubscriberKeepsAlarmAndResumesAtKeyframe(t *testing.T) {
 		}
 	})
 }
+
+// Compressed input bypasses the JPEG sample clock. A late packet must not
+// extend a request or reset a timeout that has already elapsed between ticks.
+func TestVideoBetweenClockTicksHonorsDeadlines(t *testing.T) {
+	const deadline = 50 * time.Millisecond
+	for _, tc := range []struct {
+		name       string
+		ttl, stall time.Duration
+		want       rc.State
+	}{
+		{"expired lease", deadline, sec, rc.Sleeping},
+		{"stalled source", sec, deadline, rc.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				camera := &packetSource{sim.NewCamera("x", sim.CameraConfig{}), make(chan rc.Frame)}
+				rec := sim.NewRecorder(10)
+				p := open(t, rc.Config{
+					Cameras:   map[string]rc.Camera{"x": {Adapter: camera}},
+					Recorders: map[string]rc.Recorder{"rec": {Adapter: rec, Cameras: []string{"x"}}},
+					Policy:    rc.Policy{Interval: sec, StallTimeout: tc.stall},
+				})
+				defer p.Close()
+				must(t, p.Wake("x", tc.ttl))
+				camera.input <- packet(rc.CodecH264, avcHeader+avcIDR)
+				check(t, p, "x", rc.Live, false)
+				time.Sleep(2 * deadline)
+				camera.input <- packet(rc.CodecH264, avcP)
+				check(t, p, "x", tc.want, false)
+				for _, u := range rec.History("x") {
+					if v := u.Frame.Video; v != nil && v.Sequence > 1 {
+						t.Fatal("recorder received expired video")
+					}
+				}
+			})
+		})
+	}
+}
