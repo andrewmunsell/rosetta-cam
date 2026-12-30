@@ -47,6 +47,7 @@ type CameraAdapter interface {
 // picture for private artwork. The adapter chooses how to capture it.
 // Honor cancellation promptly and never substitute a cached thumbnail.
 // A native still ignores rates. A private video pull can use SnapshotFromStream.
+// Finish all calls to rates.Observe before CaptureSnapshot returns.
 type SnapshotCameraAdapter interface {
 	CameraAdapter
 	CaptureSnapshot(ctx context.Context, rates FrameRateSamples) (Frame, error)

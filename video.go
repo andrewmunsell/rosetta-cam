@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-// SnapshotFromStream is a helper for adapters without a native still
-// command. After the first usable picture only an unmeasured automatic
+// SnapshotFromStream captures DefaultQuality using CameraAdapter.Stream.
+// For named inputs call rates.Observe with the actual quality instead.
+// After the first usable picture only an unmeasured automatic
 // input needs additional frames. Keep the picture even if timing stalls.
 func SnapshotFromStream(ctx context.Context, camera CameraAdapter, rates FrameRateSamples) (Frame, error) {
 	pull, stop := context.WithCancel(ctx)

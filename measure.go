@@ -52,9 +52,9 @@ func (r FrameRateSamples) apply(tracks map[string]*track) {
 type rateMeter struct {
 	fps int
 
-	at    time.Time
-	codec Codec
-	pts   time.Duration
+	at       time.Time
+	codec    Codec
+	pts, dts time.Duration
 
 	timed    bool
 	count    int
@@ -75,17 +75,23 @@ func (m *rateMeter) observe(frame Frame, at time.Time) int {
 		return m.fps
 	}
 	var codec Codec
-	var pts time.Duration
+	var pts, dts time.Duration
 	if v := frame.Video; v != nil {
-		codec, pts = v.Codec, v.PTS
+		codec, pts, dts = v.Codec, v.PTS, v.DTS
 	}
 	d := at.Sub(m.at)
 	gap := m.at.IsZero() || d < 0 || d > 2*time.Second || codec != m.codec
-	timed := m.pts >= 0 && pts > m.pts && pts-m.pts <= time.Second
-	if timed {
-		d = pts - m.pts
+	// Adapters emit in decode order. With B-frames the presentation
+	// timestamp can move backwards even when decode times are steady.
+	step := pts - m.pts
+	if dts != 0 || m.dts != 0 {
+		step = dts - m.dts
 	}
-	m.at, m.codec, m.pts = at, codec, pts
+	timed := step > 0 && step <= time.Second
+	if timed {
+		d = step
+	}
+	m.at, m.codec, m.pts, m.dts = at, codec, pts, dts
 	if gap || d <= 0 || m.timed != timed {
 		m.count, m.span, m.previous = 0, 0, 0
 	}

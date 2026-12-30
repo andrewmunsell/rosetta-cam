@@ -34,6 +34,19 @@ func TestRateMeterSourceClock(t *testing.T) {
 	}
 }
 
+func TestRateMeterReorderedVideo(t *testing.T) {
+	var m rateMeter
+	for i, pts := range []int{0, 3, 1, 2, 6, 4, 5, 9, 7, 8, 12, 10, 11} {
+		// Camera output is 25 fps. Transport delivers bursts and the two
+		// B-frames following each reference have earlier display times.
+		frame, at := rateSample(time.Duration(pts)*40*time.Millisecond, time.Duration(i/3)*300*time.Millisecond)
+		frame.Video.DTS = time.Duration(i-1) * 40 * time.Millisecond
+		if got := m.observe(frame, at); i < 12 && got != 0 || i == 12 && got != 25 {
+			t.Fatalf("decode position %d: got %d fps", i, got)
+		}
+	}
+}
+
 func TestRateMeterArrivalAndLimits(t *testing.T) {
 	for _, tc := range []struct {
 		step time.Duration
