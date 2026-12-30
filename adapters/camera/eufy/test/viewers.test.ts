@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import type { EufyMega } from '@mega-yfue/eufy-sdk'
+import { SessionExpiredError, type EufyMega } from '@mega-yfue/eufy-sdk'
 import { viewerCount, Viewers } from '../src/viewers.ts'
 import type { Vault } from '../src/state.ts'
 
 const yard = 'T8160yard'
 const other = 'T8160other'
 const base = 'T8030home'
+const account = { name: 'test', country: 'US', stateDir: '', encryptionKeyFile: '' }
 const frame = (num: unknown) => ({
   stationSn: base, channel: 1, commandId: 1351, dataType: 2, json: { cmd: 6246, payload: { num } },
 })
@@ -120,8 +121,7 @@ test('one control session per paired HomeBase, scoped by channel and withdrawn o
   const edges: [string, boolean][] = []
   const v = new Viewers(selected, (sn, active) => edges.push([sn, active]))
   for (const sn of selected) v.health(sn, true)
-  const watching = v.watch({ name: 'test', country: 'US', stateDir: '', encryptionKeyFile: '' },
-    {} as Vault, ctrl.signal, create)
+  const watching = v.watch(account, {} as Vault, ctrl.signal, create)
   try {
     await setImmediate()
     assert.deepEqual(sessions, [base])
@@ -138,4 +138,43 @@ test('one control session per paired HomeBase, scoped by channel and withdrawn o
     await watching
   }
   assert.equal(closed, true)
+})
+
+test('viewer inventory, station connection and SDK events forward confirmed session expiry', async () => {
+  for (const source of ['inventory', 'station', 'event']) {
+    const ctrl = new AbortController()
+    const events = new EventEmitter()
+    const expiry = new SessionExpiredError('expired')
+    const create = () => Object.assign(events, {
+      loggedIn: true,
+      rtcRouteFor: () => undefined,
+      registry: {
+        lastRefreshPartial: false,
+        async getDevices() {
+          if (source === 'inventory') throw expiry
+          return [
+            { sn: yard, stationSn: base, channel: 1, deviceClass: 'camera' },
+            { sn: base, deviceClass: 'homebase', p2pDid: 'fixture' },
+          ]
+        },
+        serialForFrame: () => yard,
+      },
+      getP2pSessions: () => new Map(),
+      async connectStation() {
+        if (source === 'station') throw expiry
+        events.emit('sessionExpired', expiry)
+      },
+      async disconnect() {},
+    }) as unknown as EufyMega
+    const errors: Error[] = []
+    const watching = new Viewers([yard], () => {}).watch(account, {} as Vault, ctrl.signal, create, error => {
+      errors.push(error)
+      ctrl.abort()
+    })
+    await setImmediate()
+    ctrl.abort()
+    await watching
+    events.emit('sessionExpired', expiry)
+    assert.deepEqual(errors, [expiry], source)
+  }
 })

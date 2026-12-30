@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import type { P2PFrame } from '@mega-yfue/eufy-sdk'
+import { SessionExpiredError, type P2PFrame } from '@mega-yfue/eufy-sdk'
 import { cloudInventory, stationClient, usesP2P } from './live.ts'
 import type { Stream } from './media.ts'
 import type { Account, Vault } from './state.ts'
@@ -66,10 +66,16 @@ export class Viewers {
 
   // One control session per selected wired station, shared across its cameras.
   // Keep monitoring errors isolated from FCM and already authorized media.
-  async watch(account: Account, vault: Vault, signal: AbortSignal, create = stationClient) {
+  async watch(account: Account, vault: Vault, signal: AbortSignal, create = stationClient,
+              expired?: (error: SessionExpiredError) => void) {
+    // Station key lookups can report expiry through an event even when
+    // the SDK keeps connecting. The account owner alone handles renewal.
+    const onError = (error: unknown) => {
+      if (!signal.aborted && error instanceof SessionExpiredError) expired?.(error)
+    }
     while (!signal.aborted) {
       const client = create(account, vault)
-      client.on('error', () => {}) // the supervisor below retries failed connections
+      client.on('error', onError).on('sessionExpired', onError)
       try {
         const { devices, registry } = await cloudInventory(client, signal)
         if (registry.lastRefreshPartial !== false) throw new Error('Incomplete camera inventory')
@@ -103,12 +109,12 @@ export class Viewers {
           await Promise.allSettled([...stations.keys()].map(async station => {
             if (!client.getP2pSessions().get(station)?.isConnected) {
               const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
-              await client.connectStation(station, deadline)
+              await client.connectStation(station, deadline).catch(onError)
             }
           }))
           await delay(30_000, undefined, { signal })
         }
-      } catch { /* Cloud inventory failure. Back off before refreshing. */ }
+      } catch (error) { onError(error) }
       finally {
         await client.disconnect().catch(() => {})
         for (const serial of this.external) this.update(serial, false)
