@@ -15,7 +15,6 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	rc "rosettacam"
-	"rosettacam/adapters/camera/eufy"
 	"rosettacam/testkit/capture"
 	"rosettacam/testkit/encoded"
 	"rosettacam/testkit/sim"
@@ -24,10 +23,15 @@ import (
 
 const Version = "rosettacam/v1"
 
+// Pairer provisions a configured account through its adapter's local flow.
+type Pairer interface {
+	Pair(ctx context.Context, out io.Writer) error
+}
+
 // Plan holds validated adapter bindings and an optional event schedule.
 // Load a fresh plan for each run.
 type Plan struct {
-	Eufy       map[string]eufy.Account
+	Pairers    map[string]map[string]Pairer // adapter type, then account name
 	Config     rc.Config
 	Simulation Simulation
 }
@@ -187,26 +191,19 @@ func (d document) build(base string) (*Plan, error) {
 		return nil, err
 	}
 	paths := &accountPaths{base: base}
-	accounts, err := d.eufyAccounts(paths)
-	if err != nil {
+	plan := &Plan{Config: cfg, Simulation: d.Simulation, Pairers: make(map[string]map[string]Pairer)}
+	if err := d.bindEufy(paths, plan); err != nil {
 		return nil, err
-	}
-	bound := make(map[string]map[string]rc.CameraAdapter)
-	for name, a := range accounts {
-		if len(a.Devices) > 0 {
-			bound[name] = a.Bind()
-		}
 	}
 	for id, c := range d.Cameras {
 		if err := c.DynamicTiming.Validate(); err != nil {
 			return nil, fmt.Errorf("cameras.%s: %w", id, err)
 		}
-		if c.Type == "eufy" {
-			cfg.Cameras[id] = rc.Camera{Group: c.Group, Adapter: bound[c.Account][c.Device]}
+		if _, bound := cfg.Cameras[id]; bound {
 			continue
 		}
 		if c.Type != "sim" {
-			return nil, fmt.Errorf("cameras.%s.type: expected sim or eufy, got %q", id, c.Type)
+			return nil, fmt.Errorf("cameras.%s.type: unsupported adapter %q", id, c.Type)
 		}
 		if c.Latency < 0 || c.Interval < 0 {
 			return nil, fmt.Errorf("cameras.%s: latency and interval must be nonnegative", id)
@@ -320,7 +317,7 @@ func (d document) build(base string) (*Plan, error) {
 	if err := d.Simulation.validate(cfg); err != nil {
 		return nil, err
 	}
-	return &Plan{Config: cfg, Simulation: d.Simulation, Eufy: accounts}, nil
+	return plan, nil
 }
 
 // CaptureDir is a passive recorder that delays opening its absolute output

@@ -91,7 +91,7 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 
 func (a Account) Bind() map[string]rc.CameraAdapter {
 	init, caps := a.workerInit()
-	w := worker.NewStreaming("node", []string{script("watch.ts")}, init, caps)
+	w := worker.NewStreaming("node", []string{script("watch.ts")}, init, caps, a.FollowDevices...)
 	out := make(map[string]rc.CameraAdapter, len(a.Devices))
 	for _, alias := range a.Devices {
 		out[alias] = w.Camera(alias)

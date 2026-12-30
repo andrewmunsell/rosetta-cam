@@ -30,7 +30,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	const usage = `usage: rosetta simulate [-config FILE] [-out NEW_DIRECTORY]
        rosetta run [-config FILE] [-out NEW_DIRECTORY]
        rosetta validate [-config FILE]
-       rosetta pair eufy ACCOUNT
+       rosetta pair ADAPTER ACCOUNT
 
 Set ROSETTA_CAM_CONFIG to the path of a YAML file for run, validate or pair.
 For run, simulate and validate, -config overrides ROSETTA_CAM_CONFIG.
@@ -48,7 +48,7 @@ simulate uses this file when set, otherwise it runs the built-in demo.`
 		fmt.Fprintln(out, usage)
 		return nil
 	case "pair":
-		if len(args) != 3 || args[1] != "eufy" {
+		if len(args) != 3 {
 			return errors.New(usage)
 		}
 		if path == "" {
@@ -58,9 +58,9 @@ simulate uses this file when set, otherwise it runs the built-in demo.`
 		if err != nil {
 			return fmt.Errorf("%s: %w", configEnv, err)
 		}
-		account, ok := plan.Eufy[args[2]]
+		account, ok := plan.Pairers[args[1]][args[2]]
 		if !ok {
-			return errors.New("unknown Eufy account")
+			return errors.New("unknown adapter or account")
 		}
 		return account.Pair(ctx, out)
 	case "simulate", "run", "validate":

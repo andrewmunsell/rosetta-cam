@@ -226,18 +226,17 @@ func TestProtocolBoundsAndDispatch(t *testing.T) {
 
 func TestExternalViewPermissions(t *testing.T) {
 	for _, tc := range []struct {
-		allowlist string
+		allowlist []string
 		remote    bool
 		online    bool
 	}{
-		{"", true, true},
-		{`["yard",`, true, true},
-		{`["other"]`, true, true},
-		{`["yard"]`, false, true},
-		{`["yard"]`, true, false},
+		{nil, true, true},
+		{[]string{"other"}, true, true},
+		{[]string{"yard"}, false, true},
+		{[]string{"yard"}, true, false},
 	} {
-		init := &wire.Init{Devices: []string{"yard"}, Settings: map[string]string{"followDevices": tc.allowlist}}
-		a := NewStreaming("", nil, init, map[string]rc.Capabilities{"yard": {RemoteWake: tc.remote}})
+		init := &wire.Init{Devices: []string{"yard"}, Settings: map[string]string{"followDevices": `["yard"]`}}
+		a := NewStreaming("", nil, init, map[string]rc.Capabilities{"yard": {RemoteWake: tc.remote}}, tc.allowlist...)
 		a.devices["yard"].online = tc.online
 		for _, k := range []wire.Kind{wire.Kind_VIEW_START, wire.Kind_VIEW_END} {
 			if err := a.dispatch(&wire.Event{Version: Version, Device: "yard", Kind: k}); !errors.Is(err, rc.ErrInvalid) {
@@ -248,8 +247,8 @@ func TestExternalViewPermissions(t *testing.T) {
 }
 
 func TestExternalViewLevels(t *testing.T) {
-	init := &wire.Init{Devices: []string{"yard"}, Settings: map[string]string{"followDevices": `["yard"]`}}
-	a := NewStreaming("", nil, init, map[string]rc.Capabilities{"yard": {RemoteWake: true}})
+	init := &wire.Init{Devices: []string{"yard"}}
+	a := NewStreaming("", nil, init, map[string]rc.Capabilities{"yard": {RemoteWake: true}}, "yard")
 	send := func(k wire.Kind) {
 		t.Helper()
 		if err := a.dispatch(&wire.Event{Version: Version, Device: "yard", Kind: k}); err != nil {

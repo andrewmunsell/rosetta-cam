@@ -202,7 +202,7 @@ func deniedAccess(code string) error {
 	case "credentials_challenge":
 		return denial{"interactive verification required, pair the account"}
 	case "credentials_rejected":
-		return denial{"account login failed, check credentials and account region"}
+		return denial{"account login failed, check credentials and account settings"}
 	default:
 		return rc.ErrDenied
 	}

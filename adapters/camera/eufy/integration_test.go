@@ -91,6 +91,7 @@ func runCamera(t *testing.T, mode string) {
 	}
 	args := []string{fixture, stateDir, keyFile, mode}
 	policy := rc.Policy{AlarmTimeout: 300 * time.Millisecond, MotionHold: 2 * time.Second}
+	var externalView []string
 	switch mode {
 	case "bootstrap":
 		path := filepath.Join(root, "account.credentials.json")
@@ -105,11 +106,12 @@ func runCamera(t *testing.T, mode string) {
 		policy.MotionHold = 30 * time.Second
 		policy.RetryDelay = 100 * time.Millisecond
 	case "viewer":
+		externalView = []string{"yard"}
 		init.Settings["followDevices"] = `["yard"]`
 		// The external viewer should outlast this without firing a motion alarm.
 		policy.MotionHold = 300 * time.Millisecond
 	}
-	account := worker.NewStreaming("node", args, init, capabilities)
+	account := worker.NewStreaming("node", args, init, capabilities, externalView...)
 	camera := account.Camera("yard")
 	if camera.Capabilities().RemoteWake != live {
 		t.Fatal("incorrect worker wake capability")

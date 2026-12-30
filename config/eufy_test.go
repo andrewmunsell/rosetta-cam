@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	rc "rosettacam"
+	"rosettacam/adapters/camera/eufy"
 	"rosettacam/config"
 )
 
@@ -31,7 +32,7 @@ func TestPassiveEufyConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := p.Eufy["home"]
+	a := p.Pairers["eufy"]["home"].(eufy.Account)
 	if a.Country != "US" || len(a.Devices) != 2 || a.StateDir != filepath.Join(filepath.Dir(path), "data", "home") ||
 		a.EncryptionKeyFile != filepath.Join(filepath.Dir(path), "secrets", "key") {
 		t.Fatal("incorrect account configuration")
@@ -66,10 +67,10 @@ func TestEufyLiveVideoOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if live := p.Eufy["home"].LiveDevices; len(live) != 1 || live[0] != "yard" {
+	if live := p.Pairers["eufy"]["home"].(eufy.Account).LiveDevices; len(live) != 1 || live[0] != "yard" {
 		t.Fatalf("unexpected streaming aliases: %v", live)
 	}
-	if len(p.Eufy["home"].FollowDevices) != 0 {
+	if len(p.Pairers["eufy"]["home"].(eufy.Account).FollowDevices) != 0 {
 		t.Fatal("live video alone enabled external viewer detection")
 	}
 	// Neither validation nor pre-watch capability checks can start Node.
@@ -99,7 +100,7 @@ func TestEufyFollowLiveViewOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := p.Eufy["home"]
+	a := p.Pairers["eufy"]["home"].(eufy.Account)
 	if len(a.LiveDevices) != 2 || len(a.FollowDevices) != 1 || a.FollowDevices[0] != "yard" {
 		t.Fatalf("unexpected live and follow aliases: %v %v", a.LiveDevices, a.FollowDevices)
 	}
@@ -147,8 +148,8 @@ func TestAccountCredentialsPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Eufy["home"].DevicesFile != filepath.Join(filepath.Dir(path), "mappings/home.json") ||
-		plan.Eufy["home"].CredentialsFile != filepath.Join(filepath.Dir(path), "secrets/home.credentials.json") {
+	if plan.Pairers["eufy"]["home"].(eufy.Account).DevicesFile != filepath.Join(filepath.Dir(path), "mappings/home.json") ||
+		plan.Pairers["eufy"]["home"].(eufy.Account).CredentialsFile != filepath.Join(filepath.Dir(path), "secrets/home.credentials.json") {
 		t.Fatal("credentialsFile did not resolve relative to the YAML")
 	}
 	for _, invalid := range []string{
@@ -168,7 +169,7 @@ func TestCameraMappingsIndependentFromCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := example.Eufy["home"]; a.DeviceIDs["yard"] == "" || a.CredentialsFile == "" {
+	if a := example.Pairers["eufy"]["home"].(eufy.Account); a.DeviceIDs["yard"] == "" || a.CredentialsFile == "" {
 		t.Fatal("file login example must supply camera configuration and a separate login file")
 	}
 	account := strings.Replace(withEufy, "country: US", "country: US, credentialsFile: secrets/home.json", 1)
@@ -179,7 +180,7 @@ func TestCameraMappingsIndependentFromCredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a := plan.Eufy["home"]
+		a := plan.Pairers["eufy"]["home"].(eufy.Account)
 		if a.DeviceIDs["yard"] != "CAMERA_ONE" || a.DeviceIDs["gate"] != "CAMERA_TWO" || a.DevicesFile != "" {
 			t.Fatal("missing camera mapping")
 		}

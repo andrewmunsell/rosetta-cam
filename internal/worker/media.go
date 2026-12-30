@@ -3,7 +3,6 @@ package worker
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"io"
 	"maps"
 	"net"
@@ -16,7 +15,7 @@ import (
 
 // NewStreaming opts specific assigned aliases into media transport. Event-only
 // workers never inherit this socket or receive wake commands.
-func NewStreaming(program string, args []string, init *wire.Init, capabilities map[string]rc.Capabilities) *Account {
+func NewStreaming(program string, args []string, init *wire.Init, capabilities map[string]rc.Capabilities, externalView ...string) *Account {
 	a := New(program, args, init)
 	a.capabilities = maps.Clone(capabilities)
 	for alias := range a.capabilities {
@@ -24,12 +23,11 @@ func NewStreaming(program string, args []string, init *wire.Init, capabilities m
 			delete(a.capabilities, alias)
 		}
 	}
-	// Verify external-view permissions independently of the child process.
-	// An absent or malformed allowlist grants no permission.
-	var aliases []string
-	if json.Unmarshal([]byte(a.init.Settings["followDevices"]), &aliases) == nil {
-		a.follow = make(map[string]bool, len(aliases))
-		for _, alias := range aliases {
+	// Only the host binding can grant external-view permission. Settings
+	// belong to the worker and are opaque to the supervisor.
+	a.follow = make(map[string]bool, len(externalView))
+	for _, alias := range externalView {
+		if a.capabilities[alias].RemoteWake {
 			a.follow[alias] = true
 		}
 	}
