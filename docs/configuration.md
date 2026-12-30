@@ -42,7 +42,7 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 `cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `activityIndicator` and `dynamicTiming`. Place adapter-specific settings in the section matching `type`. The same convention applies to recorders. For example, a camera with `type: sim` can set `sim: {latency: 200ms}`. A camera with `type: eufy` uses an `eufy` section, as shown below.
 
-**Existing v1 files** can still use the original flat options. Rosetta translates them before validation. Use one style per entry. Mixing flat and nested adapter fields, or supplying another adapter’s settings, fails validation. A YAML `null` section is treated as omitted. An empty mapping (`{}`) is a supplied section and must match the type. In the Go configuration API, look up pairing through `plan.Pairers[adapter][account]` in place of the former `plan.Eufy[account]`.
+Adapter options must be nested under the matching type. Rosetta rejects flat adapter fields and mismatched sections. A YAML `null` section is treated as omitted. An empty mapping (`{}`) is a supplied section and must match the type.
 
 | Camera field | Default | Meaning |
 | --- | --- | --- |

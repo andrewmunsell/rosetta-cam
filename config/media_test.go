@@ -55,7 +55,7 @@ func TestActivityIndicatorPerCamera(t *testing.T) {
 	t.Setenv("PATH", "")
 	for _, values := range [][2]string{{"", ""}, {"false", "true"}, {"true", "false"}} {
 		doc := twoCameraDevices
-		for i, key := range []string{"device: yard", "side: {type: sim"} {
+		for i, key := range []string{"garden: {type: eufy", "side: {type: sim"} {
 			if values[i] != "" {
 				doc = strings.Replace(doc, key, key+", activityIndicator: "+values[i], 1)
 			}
@@ -84,7 +84,7 @@ func TestDynamicTimingPerCamera(t *testing.T) {
 	doc := twoCameraDevices
 	for _, modes := range [][2]string{{"", ""}, {"auto", "always"}, {"always", "never"}, {"never", "auto"}} {
 		input := doc
-		for i, key := range []string{"device: yard", "side: {type: sim"} {
+		for i, key := range []string{"garden: {type: eufy", "side: {type: sim"} {
 			if modes[i] != "" {
 				input = strings.Replace(input, key, key+", dynamicTiming: "+modes[i], 1)
 			}
@@ -105,7 +105,7 @@ func TestDynamicTimingPerCamera(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"sometimes", "true", "1"} {
-		input := strings.Replace(doc, "device: gate", "device: gate, dynamicTiming: "+bad, 1)
+		input := strings.Replace(doc, "front: {type: eufy", "front: {type: eufy, dynamicTiming: "+bad, 1)
 		if _, err := config.Load(writeConfig(t, input)); err == nil || !strings.Contains(err.Error(), "dynamicTiming") {
 			t.Errorf("expected rejection even for unmapped ONVIF camera, got %v", err)
 		}

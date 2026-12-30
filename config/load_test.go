@@ -35,8 +35,8 @@ policy:
   retryDelay: 250ms
   eventMaxAge: 1m30s
 cameras:
-  front: {type: sim, group: hub-1, latency: 100ms, interval: 250ms}
-  side: {type: sim, group: hub-1, selfWakeOnly: true}
+  front: {type: sim, group: hub-1, sim: {latency: 100ms, interval: 250ms}}
+  side: {type: sim, group: hub-1, sim: {selfWakeOnly: true}}
 recorders:
   monitor: {type: sim, cameras: [side]}
   console: {type: sim, cameras: [front], allowDemand: true}
@@ -78,16 +78,16 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		"duplicate key":           good + "recorders: {r: {type: sim, cameras: [yard], allowDemand: true, allowDemand: false}}",
 		"unsupported source":      version + "cameras: {yard: {type: eufy}}",
 		"unsupported recorder":    good + "recorders: {r: {type: unknown, cameras: [yard]}}",
-		"negative latency":        version + "cameras: {yard: {type: sim, latency: -1s}}",
+		"negative latency":        version + "cameras: {yard: {type: sim, sim: {latency: -1s}}}",
 		"unmapped camera":         good + "recorders: {r: {type: sim, cameras: [missing]}}",
 		"repeated mapping":        good + "recorders: {r: {type: sim, cameras: [yard, yard]}}",
 		"unknown event field":     good + "simulation: {events: [{action: motion, camera: yard, active: true, extra: 1}]}",
-		"negative history":        good + "recorders: {r: {type: sim, cameras: [yard], history: -1}}",
-		"sim directory":           good + "recorders: {r: {type: sim, cameras: [yard], directory: output}}",
-		"unbounded capture":       good + "recorders: {r: {type: capture, cameras: [yard], directory: output}}",
-		"capture demand":          good + "simulation: {duration: 1s}\nrecorders: {r: {type: capture, cameras: [yard], directory: output, allowDemand: true}}",
+		"negative history":        good + "recorders: {r: {type: sim, cameras: [yard], sim: {history: -1}}}",
+		"sim directory":           good + "recorders: {r: {type: sim, cameras: [yard], capture: {directory: output}}}",
+		"unbounded capture":       good + "recorders: {r: {type: capture, cameras: [yard], capture: {directory: output}}}",
+		"capture demand":          good + "simulation: {duration: 1s}\nrecorders: {r: {type: capture, cameras: [yard], capture: {directory: output}, allowDemand: true}}",
 		"missing directory":       good + "simulation: {duration: 1s}\nrecorders: {r: {type: capture, cameras: [yard]}}",
-		"same directory":          good + "simulation: {duration: 1s}\nrecorders:\n  a: {type: capture, cameras: [yard], directory: same}\n  b: {type: capture, cameras: [yard], directory: ./same}",
+		"same directory":          good + "simulation: {duration: 1s}\nrecorders:\n  a: {type: capture, cameras: [yard], capture: {directory: same}}\n  b: {type: capture, cameras: [yard], capture: {directory: ./same}}",
 		"unauthorized viewer":     good + "recorders: {r: {type: sim, cameras: [yard]}}\nsimulation: {events: [{action: start, camera: yard, recorder: r, session: id, ttl: 1s}]}",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -111,7 +111,7 @@ func TestONVIFBindings(t *testing.T) {
 	}
 
 	const valid = `apiVersion: rosettacam/v1
-cameras: {yard: {type: sim}, gate: {type: sim, selfWakeOnly: true}}
+cameras: {yard: {type: sim}, gate: {type: sim, sim: {selfWakeOnly: true}}}
 recorders:
   one:
     type: onvif

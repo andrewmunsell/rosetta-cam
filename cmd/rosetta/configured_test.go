@@ -63,13 +63,13 @@ func TestExampleConfig(t *testing.T) {
 func TestValidatedFileAndCapture(t *testing.T) {
 	dir := useConfig(t, `apiVersion: rosettacam/v1
 cameras:
-  patio: {type: sim, latency: 100ms}
+  patio: {type: sim, sim: {latency: 100ms}}
   entry: {type: sim}
 recorders:
   archive:
     type: capture
     cameras: [patio]
-    directory: clips
+    capture: {directory: clips}
 simulation:
   duration: 1s
   events:
@@ -82,7 +82,7 @@ simulation:
 	if _, err := os.Stat(filepath.Join(dir, "clips")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("validation wrote files")
 	}
-	if err := run(t.Context(), []string{"run", "-out", filepath.Join(dir, "clips")}, io.Discard); err == nil || !strings.Contains(err.Error(), "archive.directory") {
+	if err := run(t.Context(), []string{"run", "-out", filepath.Join(dir, "clips")}, io.Discard); err == nil || !strings.Contains(err.Error(), "archive.capture.directory") {
 		t.Fatalf("duplicate capture directory: %v", err)
 	}
 	extra := filepath.Join(dir, "extra")

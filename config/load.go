@@ -44,8 +44,8 @@ type document struct {
 	Adapters   adapters            `yaml:"adapters"`
 	APIVersion string              `yaml:"apiVersion"`
 	Policy     rc.Policy           `yaml:"policy"`
-	Cameras    map[string]camera   `yaml:"-"`
-	Recorders  map[string]recorder `yaml:"-"`
+	Cameras    map[string]camera   `yaml:"cameras"`
+	Recorders  map[string]recorder `yaml:"recorders"`
 	Simulation Simulation          `yaml:"simulation"`
 }
 
@@ -131,7 +131,7 @@ func decodeDocument(data []byte, doc *document) error {
 			return err
 		}
 	}
-	return decodeV1(&tree, doc)
+	return tree.Load(doc, yaml.WithKnownFields(), yaml.WithUniqueKeys())
 }
 
 func normalizeFPS(n *yaml.Node, path ...string) error {

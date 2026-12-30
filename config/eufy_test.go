@@ -18,8 +18,8 @@ adapters:
     accounts:
       home: {country: US, stateDir: data/home, encryptionKeyFile: secrets/key}
 cameras:
-  garden: {type: eufy, account: home, device: yard, group: hub}
-  front: {type: eufy, account: home, device: gate}
+  garden: {type: eufy, group: hub, eufy: {account: home, device: yard}}
+  front: {type: eufy, eufy: {account: home, device: gate}}
   side: {type: sim}
 recorders:
   monitor: {type: sim, cameras: [garden, front, side]}

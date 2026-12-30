@@ -50,6 +50,10 @@ func TestAdapterSectionErrors(t *testing.T) {
 	for _, edit := range [][2]string{
 		{"group: hub", "group: hub\n    sim: {latency: 0s}"},
 		{"group: hub", "group: hub\n    liveVideo: false"},
+		{"eufy: {account: home, device: yard, liveVideo: true, followLiveView: true}", "account: home\n    device: yard"},
+		{"sim: {selfWakeOnly: true}", "selfWakeOnly: true"},
+		{"sim: {history: 8}", "history: 8"},
+		{"capture: {directory: recordings}", "directory: recordings"},
 		{"group: hub", "group: hub\n    selfWakeOnly: false"},
 		{"group: hub", "group: hub\n    eufy: {}"},
 		{"device: yard", "device: yard, typo: false"},
@@ -77,29 +81,6 @@ func TestOversizedAccountRejectedBeforeStartup(t *testing.T) {
 	_, err := config.Load(writeConfig(t, doc))
 	if !errors.Is(err, rc.ErrInvalid) || !strings.Contains(err.Error(), "64 KiB") || strings.Contains(err.Error(), serial) {
 		t.Fatal("oversized worker metadata must be rejected without logging the device ID")
-	}
-}
-
-func TestLegacyMergedAdapterSettings(t *testing.T) {
-	doc := `apiVersion: rosettacam/v1
-adapters:
-  eufy:
-    accounts:
-      home: {country: US, stateDir: data/home, encryptionKeyFile: secrets/key}
-cameras:
-  yard: &template {type: eufy, account: home, device: yard, liveVideo: true}
-  gate: {<<: *template, device: gate}
-  porch: {<<: *template, account: home, device: porch}
-  side: {<<: *template, device: side, liveVideo: false}
-`
-	plan, err := config.Load(writeConfig(t, doc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for id, camera := range plan.Config.Cameras {
-		if camera.Adapter.Capabilities().RemoteWake != (id != "side") {
-			t.Fatalf("lost merged settings for %q", id)
-		}
 	}
 }
 

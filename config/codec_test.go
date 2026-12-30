@@ -15,9 +15,9 @@ import (
 
 const simCodecs = `apiVersion: rosettacam/v1
 cameras:
-  yard: {type: sim, codec: h264, interval: 20ms}
-  gate: {type: sim, codec: h265, interval: 20ms}
-  jpeg: {type: sim, codec: jpeg}
+  yard: {type: sim, sim: {codec: h264, interval: 20ms}}
+  gate: {type: sim, sim: {codec: h265, interval: 20ms}}
+  jpeg: {type: sim, sim: {codec: jpeg}}
 simulation:
   events:
     - {camera: yard, action: motion, active: true}
@@ -29,7 +29,7 @@ func TestSimulatorCodecValidation(t *testing.T) {
 	if _, err := config.Load(writeConfig(t, simCodecs)); err != nil {
 		t.Fatalf("validation should not require FFmpeg: %v", err)
 	}
-	const bad = "apiVersion: rosettacam/v1\ncameras: {yard: {type: sim, codec: av1}}\n"
+	const bad = "apiVersion: rosettacam/v1\ncameras: {yard: {type: sim, sim: {codec: av1}}}\n"
 	if _, err := config.Load(writeConfig(t, bad)); !errors.Is(err, rc.ErrInvalid) {
 		t.Fatalf("unexpected validation result: %v", err)
 	}

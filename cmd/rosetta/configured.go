@@ -60,7 +60,7 @@ func runPlan(ctx context.Context, out io.Writer, plan *config.Plan, dir string) 
 		}
 		for id, r := range cfg.Recorders {
 			if dest, ok := r.Adapter.(config.CaptureDir); ok && string(dest) == abs {
-				return fmt.Errorf("-out is also used by recorders.%s.directory", id)
+				return fmt.Errorf("-out is also used by recorders.%s.capture.directory", id)
 			}
 		}
 		if err := addCapture(cfg, "cli-capture", dir, ids); err != nil {
