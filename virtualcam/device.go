@@ -146,7 +146,7 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			case TimingNever:
 				dynamic = nil
 			}
-			timing := media.Timing{Dynamic: dynamic}
+			timing := media.Timing{Dynamic: dynamic, DisableActivityIndicator: cfg.DisableActivityIndicator}
 			if profile := d.profiles[i]; profile.measureFPS {
 				source := byQuality[profile.SourceQuality]
 				timing.SourceFPS = func() int { return int(source.fps.Load()) }

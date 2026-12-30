@@ -413,11 +413,12 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 	return p.RunAdaptive(ctx, Timing{}, publish)
 }
 
-// Timing separates downstream permission from upstream measurement.
+// Timing controls the status indicator, downstream pacing and upstream measurement.
 // A nil SourceFPS means the profile has an explicit numeric rate.
 type Timing struct {
-	Dynamic   func() bool
-	SourceFPS func() int
+	DisableActivityIndicator bool
+	Dynamic                  func() bool
+	SourceFPS                func() int
 	// OnCalibration runs immediately before publishing the new rate's
 	// first independent picture. Unchanged and explicit rates never call it.
 	OnCalibration func(int) error
@@ -438,7 +439,10 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 	if err != nil {
 		return err
 	}
-	k := profile{cfg, a.preferred(), a.Device}
+	k := profile{
+		Config: cfg, backend: a.preferred(), device: a.Device,
+		hideIndicator: timing.DisableActivityIndicator,
+	}
 	if k.backend == "software" {
 		k.device = ""
 	}

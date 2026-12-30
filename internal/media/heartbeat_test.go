@@ -49,6 +49,49 @@ func TestStatusHeartbeatClock(t *testing.T) {
 	}
 }
 
+func TestDisabledActivityIndicator(t *testing.T) {
+	requireWorker(t)
+	k := profile{Config: small, backend: "software", hideIndicator: true}
+	cards, err := prepare(t.Context(), k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(card *statusCard) {
+		t.Helper()
+		if &card[0].jpeg[0] != &card[1].jpeg[0] || &card[0].loop[0] != &card[1].loop[0] {
+			t.Fatal("disabled indicator should reuse a single encoded image")
+		}
+		for _, dynamic := range []bool{false, true} {
+			var clock statusCadence
+			for tick := range 2 * card.fps() {
+				frame := clock.next(card, dynamic)
+				if (frame != nil) != (!dynamic || tick%card.fps() == 0) {
+					t.Fatalf("incorrect timing at tick %d, dynamic=%v", tick, dynamic)
+				}
+			}
+		}
+	}
+	for state, card := range cards {
+		check(card)
+		if !bytes.Equal(card[0].jpeg, picture.SlateAt(statusLabels[state], k.Width, k.Height)) {
+			t.Fatalf("%s still contains the indicator", state)
+		}
+	}
+	pair, err := buildViewCards(t.Context(), k, solidJPEG(t, 180), false, "SINCE 19:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(&pair.sleeping)
+	check(&pair.waking)
+	k.FPS = 15
+	retimed, err := pair.retime(t.Context(), k, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(&retimed.sleeping)
+	check(&retimed.waking)
+}
+
 // Decode the actual compressed pictures, including transitions between
 // generic and personalized cards. No playback worker or wall timer needed.
 func TestStatusHeartbeatPictures(t *testing.T) {
@@ -57,7 +100,7 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 		t.Skip("requires ffmpeg")
 	}
 	for _, fps := range []int{1, 5, 15, 29, 30} {
-		k := profile{small, "software", ""}
+		k := profile{Config: small, backend: "software"}
 		k.FPS = fps
 		if device := os.Getenv("ROSETTA_INTEL_TEST"); device != "" {
 			k.backend, k.device = "intel", device

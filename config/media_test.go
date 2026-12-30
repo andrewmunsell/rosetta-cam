@@ -41,9 +41,7 @@ recorders:
 	}
 }
 
-func TestDynamicTimingPerCamera(t *testing.T) {
-	t.Setenv("PATH", "")
-	doc := withEufy + `  main:
+const twoCameraDevices = withEufy + `  main:
     type: onvif
     cameras: [garden]
     onvif: {advertisedHost: 192.0.2.10, username: test, passwordFile: garden.password}
@@ -52,6 +50,38 @@ func TestDynamicTimingPerCamera(t *testing.T) {
     cameras: [side]
     onvif: {advertisedHost: 192.0.2.10, onvifPort: 8081, rtspPort: 8555, username: test, passwordFile: side.password}
 `
+
+func TestActivityIndicatorPerCamera(t *testing.T) {
+	t.Setenv("PATH", "")
+	for _, values := range [][2]string{{"", ""}, {"false", "true"}, {"true", "false"}} {
+		doc := twoCameraDevices
+		for i, key := range []string{"device: yard", "side: {type: sim"} {
+			if values[i] != "" {
+				doc = strings.Replace(doc, key, key+", activityIndicator: "+values[i], 1)
+			}
+		}
+		plan, err := config.Load(writeConfig(t, doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range []string{"main", "other"} {
+			device := plan.Config.Recorders[id].Adapter.(*virtualcam.Device)
+			if got, want := device.ActivityIndicator(), values[i] != "false"; got != want {
+				t.Errorf("%s activityIndicator %q: got %v, want %v", id, values[i], got, want)
+			}
+		}
+	}
+	for _, invalid := range []string{"side: {type: sim, activityIndicator: sometimes}", "side: {type: sim, activityIndicator: 1}"} {
+		doc := strings.Replace(twoCameraDevices, "side: {type: sim}", invalid, 1)
+		if _, err := config.Load(writeConfig(t, doc)); err == nil {
+			t.Errorf("accepted %s", invalid)
+		}
+	}
+}
+
+func TestDynamicTimingPerCamera(t *testing.T) {
+	t.Setenv("PATH", "")
+	doc := twoCameraDevices
 	for _, modes := range [][2]string{{"", ""}, {"auto", "always"}, {"always", "never"}, {"never", "auto"}} {
 		input := doc
 		for i, key := range []string{"device: yard", "side: {type: sim"} {

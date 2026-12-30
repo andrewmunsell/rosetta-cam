@@ -19,7 +19,7 @@ func TestSleepCardEncoder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	photo := picture.Live("yard", 17)
-	k := profile{small, "intel", "/dev/dri/renderD9999"}
+	k := profile{Config: small, backend: "intel", device: "/dev/dri/renderD9999"}
 	if _, err := buildViewCards(ctx, k, photo, false, ""); err == nil {
 		t.Fatal("strict Intel silently fell back")
 	}
@@ -64,7 +64,7 @@ func TestSleepCardIsolation(t *testing.T) {
 	at := time.Date(2026, 12, 30, 3, 3, 2, 0, time.UTC)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	k := profile{small, "software", ""}
+	k := profile{Config: small, backend: "software"}
 	cards, release, err := acquire(ctx, k)
 	if err != nil {
 		t.Fatal(err)

@@ -65,23 +65,24 @@ func NewLimiter(n int) (*Limiter, error) { return media.NewLimiter(n) }
 // Config contains no credentials other than a username and secret file path.
 // The advertised address is independent of the bind address for Docker NAT.
 type Config struct {
-	Limiter             *Limiter          `yaml:"-"`
-	Acceleration        Acceleration      `yaml:"-"`
-	DynamicTiming       DynamicTiming     `yaml:"-"`
-	Name                string            `yaml:"name"`
-	Identity            string            `yaml:"identity"`
-	ListenHost          string            `yaml:"listenHost"`
-	AdvertisedHost      string            `yaml:"advertisedHost"`
-	ONVIFPort           int               `yaml:"onvifPort"`
-	RTSPPort            int               `yaml:"rtspPort"`
-	AdvertisedONVIFPort int               `yaml:"advertisedOnvifPort"`
-	AdvertisedRTSPPort  int               `yaml:"advertisedRtspPort"`
-	DiscoveryInterface  string            `yaml:"discoveryInterface"`
-	Username            string            `yaml:"username"`
-	PasswordFile        string            `yaml:"passwordFile"`
-	Video               Video             `yaml:"video"`
-	Streams             map[string]Stream `yaml:"streams"`
-	MainStream          string            `yaml:"mainStream"`
+	Limiter                  *Limiter          `yaml:"-"`
+	Acceleration             Acceleration      `yaml:"-"`
+	DynamicTiming            DynamicTiming     `yaml:"-"`
+	DisableActivityIndicator bool              `yaml:"-"`
+	Name                     string            `yaml:"name"`
+	Identity                 string            `yaml:"identity"`
+	ListenHost               string            `yaml:"listenHost"`
+	AdvertisedHost           string            `yaml:"advertisedHost"`
+	ONVIFPort                int               `yaml:"onvifPort"`
+	RTSPPort                 int               `yaml:"rtspPort"`
+	AdvertisedONVIFPort      int               `yaml:"advertisedOnvifPort"`
+	AdvertisedRTSPPort       int               `yaml:"advertisedRtspPort"`
+	DiscoveryInterface       string            `yaml:"discoveryInterface"`
+	Username                 string            `yaml:"username"`
+	PasswordFile             string            `yaml:"passwordFile"`
+	Video                    Video             `yaml:"video"`
+	Streams                  map[string]Stream `yaml:"streams"`
+	MainStream               string            `yaml:"mainStream"`
 }
 
 // Device is a single-use RecorderAdapter. It never requests a wake.
@@ -247,6 +248,9 @@ func (d *Device) StreamURL() string {
 
 // DynamicTiming returns the configured policy, independent of current readers.
 func (d *Device) DynamicTiming() DynamicTiming { return d.cfg.DynamicTiming }
+
+// ActivityIndicator reports whether all status views show alternating blocks.
+func (d *Device) ActivityIndicator() bool { return !d.cfg.DisableActivityIndicator }
 
 // Ready closes after the first complete keyframe can be described to clients.
 func (d *Device) Ready() <-chan struct{} { return d.ready }

@@ -30,6 +30,7 @@ type clips map[rc.State]*statusCard
 type profile struct {
 	Config
 	backend, device string
+	hideIndicator   bool
 }
 
 type entry struct {
@@ -112,9 +113,16 @@ func encodeCard(ctx context.Context, k profile, art *image.RGBA) (statusCard, er
 	}
 	var card statusCard
 	for side := range card {
-		picture.DrawHeartbeat(art, side == 1)
+		if !k.hideIndicator {
+			picture.DrawHeartbeat(art, side == 1)
+		}
 		card[side], err = n.encodePhase(art)
 		if err != nil {
+			break
+		}
+		if k.hideIndicator {
+			// Both positions share the same immutable video and snapshot.
+			card[1] = card[0]
 			break
 		}
 	}

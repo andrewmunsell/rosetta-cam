@@ -48,17 +48,18 @@ type document struct {
 }
 
 type camera struct {
-	DynamicTiming  virtualcam.DynamicTiming `yaml:"dynamicTiming"`
-	Codec          rc.Codec                 `yaml:"codec"`
-	Account        string                   `yaml:"account"`
-	Device         string                   `yaml:"device"`
-	LiveVideo      *bool                    `yaml:"liveVideo"`
-	FollowLiveView *bool                    `yaml:"followLiveView"`
-	Type           string                   `yaml:"type"`
-	Group          string                   `yaml:"group"`
-	SelfWakeOnly   bool                     `yaml:"selfWakeOnly"`
-	Latency        time.Duration            `yaml:"latency"`
-	Interval       time.Duration            `yaml:"interval"`
+	ActivityIndicator *bool                    `yaml:"activityIndicator"`
+	DynamicTiming     virtualcam.DynamicTiming `yaml:"dynamicTiming"`
+	Codec             rc.Codec                 `yaml:"codec"`
+	Account           string                   `yaml:"account"`
+	Device            string                   `yaml:"device"`
+	LiveVideo         *bool                    `yaml:"liveVideo"`
+	FollowLiveView    *bool                    `yaml:"followLiveView"`
+	Type              string                   `yaml:"type"`
+	Group             string                   `yaml:"group"`
+	SelfWakeOnly      bool                     `yaml:"selfWakeOnly"`
+	Latency           time.Duration            `yaml:"latency"`
+	Interval          time.Duration            `yaml:"interval"`
 }
 
 type recorder struct {
@@ -250,6 +251,7 @@ func (d document) build(base string) (*Plan, error) {
 			opts.Acceleration, opts.Limiter = acceleration, limit
 			c := d.Cameras[r.Cameras[0]]
 			opts.DynamicTiming = c.DynamicTiming
+			opts.DisableActivityIndicator = c.ActivityIndicator != nil && !*c.ActivityIndicator
 			if c.Type == "sim" {
 				for id, stream := range opts.Streams {
 					if tier, ok := simQualities[stream.SourceQuality]; ok {

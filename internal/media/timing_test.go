@@ -68,7 +68,7 @@ func TestVariableTiming(t *testing.T) {
 
 func TestVariableTimingWorker(t *testing.T) {
 	requireWorker(t)
-	card, err := encodeCard(t.Context(), profile{small, "software", ""}, picture.RenderSlate("Camera sleeping", small.Width, small.Height))
+	card, err := encodeCard(t.Context(), profile{Config: small, backend: "software"}, picture.RenderSlate("Camera sleeping", small.Width, small.Height))
 	if err != nil {
 		t.Fatal(err)
 	}

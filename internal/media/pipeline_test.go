@@ -34,7 +34,7 @@ func TestSharedClips(t *testing.T) {
 	requireWorker(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	k := profile{small, "software", ""}
+	k := profile{Config: small, backend: "software"}
 	a, release, err := acquire(ctx, k)
 	if err != nil {
 		t.Fatal(err)
