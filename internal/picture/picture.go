@@ -78,6 +78,25 @@ func RenderStatusPair(background image.Image, w, h int, subtitle string) (sleepi
 	return base.status("Camera sleeping", subtitle), wake.status("Waking camera", "")
 }
 
+// DrawHeartbeat paints one of the two cached status frames just inside the
+// upper-right viewfinder corner. The opaque backing keeps both positions
+// readable on a bright scene and lets the encoder reuse the same canvas.
+func DrawHeartbeat(art *image.RGBA, right bool) {
+	c := canvas{art}
+	scale := min(float64(c.Rect.Dx())/width, float64(c.Rect.Dy())/height)
+	px := func(n int) int { return int(math.Round(float64(n) * scale)) }
+	side, gap := max(2, px(7)), max(1, px(2))
+	inset := max(1, px(30))
+	x, y := c.Rect.Max.X-inset-2*side-gap, c.Rect.Min.Y+inset
+	leftInk, rightInk := uint32(0xb4e6ff), uint32(0x45617c)
+	if right {
+		leftInk, rightInk = rightInk, leftInk
+	}
+	c.box(x-gap, y-gap, 2*side+3*gap, side+2*gap, statusBlue)
+	c.box(x, y, side, side, leftInk)
+	c.box(x+side+gap, y, side, side, rightInk)
+}
+
 func statusBase(background image.Image, w, h int) canvas {
 	c := canvas{image.NewRGBA(image.Rect(0, 0, w, h))}
 	c.box(0, 0, w, h, statusBlue)

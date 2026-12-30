@@ -32,6 +32,40 @@ func TestFrames(t *testing.T) {
 	}
 }
 
+func TestHeartbeat(t *testing.T) {
+	for _, size := range []image.Point{{16, 16}, {160, 90}, {640, 360}, {1280, 720}, {540, 960}, {768, 768}} {
+		w, h := size.X, size.Y
+		art := RenderSleepingSince(nil, w, h, "SINCE 20:10")
+		DrawHeartbeat(art, false)
+		left := bytes.Clone(art.Pix)
+		DrawHeartbeat(art, true)
+		var dimmed, lit image.Rectangle
+		for y := range h {
+			for x := range w {
+				i := art.PixOffset(x, y)
+				if left[i] == art.Pix[i] {
+					continue
+				}
+				pixel := image.Rect(x, y, x+1, y+1)
+				if left[i] > art.Pix[i] {
+					dimmed = dimmed.Union(pixel)
+				} else {
+					lit = lit.Union(pixel)
+				}
+			}
+		}
+		if dimmed.Dx() < 2 || dimmed.Dx() != dimmed.Dy() || dimmed.Size() != lit.Size() ||
+			dimmed.Min.Y != lit.Min.Y || dimmed.Max.X >= lit.Min.X ||
+			dimmed.Min.X < w/2 || lit.Max.Y > h/4 {
+			t.Fatalf("%v: unexpected blocks %v and %v", size, dimmed, lit)
+		}
+		DrawHeartbeat(art, false)
+		if !bytes.Equal(left, art.Pix) {
+			t.Fatalf("%v: second phase damaged the card", size)
+		}
+	}
+}
+
 func TestLiveAnimation(t *testing.T) {
 	a, err := jpeg.Decode(bytes.NewReader(Live("yard", 24)))
 	if err != nil {
