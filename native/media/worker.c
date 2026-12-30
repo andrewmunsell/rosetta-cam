@@ -13,7 +13,7 @@
 #include "scale.h"
 
 enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK, RATE, STILL };
-enum { MAX_PACKET = 8 << 20, BACKGROUND_EDGE = 640 };
+enum { MAX_PACKET = 8 << 20, BACKGROUND_EDGE = 640, MAX_FPS = 60 };
 
 typedef struct {
     int width, height, fps, kbps;
@@ -227,7 +227,7 @@ static int run(Worker *w)
             // The encoder is low delay, with one complete reply per tick.
             // Keep the decoder, its prediction chain, and any VAAPI surfaces.
             int fps;
-            if (size != 1 || (fps = fgetc(stdin)) < 1 || fps > 30)
+            if (size != 1 || (fps = fgetc(stdin)) < 1 || fps > MAX_FPS)
                 return AVERROR_INVALIDDATA;
             if (w->fps != fps) {
                 avcodec_free_context(&w->encoder);
@@ -291,7 +291,7 @@ int main(int argc, char **argv)
     Worker w = {0};
     if (argc != 7 || !(w.width = number(argv[1], 16, 3840)) || w.width % 2 ||
         !(w.height = number(argv[2], 16, 3840)) || w.height % 2 || FFMIN(w.width, w.height) > 2160 ||
-        !(w.fps = number(argv[3], 1, 30)) || !(w.kbps = number(argv[4], 64, 50000)) ||
+        !(w.fps = number(argv[3], 1, MAX_FPS)) || !(w.kbps = number(argv[4], 64, 50000)) ||
         (strcmp(argv[5], "software") && strcmp(argv[5], "intel"))) {
         fputs("invalid media configuration\n", stderr);
         return 2;

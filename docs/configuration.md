@@ -161,7 +161,7 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 | `identity` | Camera ID | Stable unique ID used for the serial number, UUID and virtual MAC address. Preserve across restarts. |
 | `discoveryInterface` | Disabled | Interface name visible to this process for IPv4 WS-Discovery probes on UDP 3702. Enable only where multicast reaches the NVR. |
 | `video.width`, `video.height` | 1280, 720 | Even dimensions of at least 16 pixels, up to 3840×2160 landscape or 2160×3840 portrait. The encoder preserves aspect ratio and pads the frame. |
-| `video.fps` | `auto` | [Measure once](#frame-rate-per-stream) or override with an integer from 1 to 30. Also applies to `streams.<id>.fps`. |
+| `video.fps` | `auto` | [Measure once](#frame-rate-per-stream) or override with an integer from 1 to 60. Also applies to `streams.<id>.fps`. |
 | `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
 | `streams` | One profile from `video` | Named profiles for this device. Use either `streams` or `video`. |
 | `mainStream` | Required for multiple profiles | Name of the stream to publish first and serve at the original camera URL. |
@@ -178,7 +178,9 @@ Omit `fps` or set `fps: auto` in `video` or in any named stream. Rosetta uses 10
 
 Each input quality gets one [stable measurement](media.md#measuring-the-first-live-input). Automatic profiles sharing that input keep the same rate in memory until Rosetta exits. If a session ends too soon to measure, Rosetta waits for enough video in a later session. To relearn a rate after changing camera settings, restart Rosetta.
 
-If the measured rate differs from 10 fps, Rosetta updates ONVIF and **restarts only the affected RTSP profiles once**. Readers must reconnect to the same URLs. This can cause a brief gap during live video or while the sleeping card is on screen. Set a numeric value such as `fps: 15` to skip calibration and avoid this reconnect. An explicit override on one profile leaves other profiles free to measure.
+Automatic output tops out at 60 fps. The log shows the measured input rate (`measuredFPS`) and the rate used for automatic profiles (`autoFPS`). Higher rates need more encoder capacity.
+
+If the automatic output rate differs from 10 fps, Rosetta updates ONVIF and **restarts only the affected RTSP profiles once**. Readers must reconnect to the same URLs. This can cause a brief gap during live video or while the sleeping card is on screen. Set a numeric value such as `fps: 15` to skip calibration and avoid this reconnect. An explicit override on one profile leaves other profiles free to measure.
 
 Measurement works with all [dynamic timing policies](#dynamic-timing-per-camera), including `never` and an NVR that never requests variable timing. With fixed timing, the selected rate applies to both live video and status cards. With dynamic timing, it is the live ceiling.
 

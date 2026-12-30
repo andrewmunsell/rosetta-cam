@@ -110,8 +110,9 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			return
 		}
 		if u.SourceFPS > 0 && source.fps.Load() == 0 {
-			source.fps.Store(int32(min(media.MaxFPS, u.SourceFPS)))
-			log.Printf("camera=%s sourceQuality=%s measuredFPS=%d", d.camera, quality, u.SourceFPS)
+			effective := min(media.MaxFPS, u.SourceFPS)
+			source.fps.Store(int32(effective))
+			log.Printf("camera=%s sourceQuality=%s measuredFPS=%d autoFPS=%d", d.camera, quality, u.SourceFPS, effective)
 		}
 		for _, pipeline := range source.outputs {
 			pipeline.Submit(u)

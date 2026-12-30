@@ -133,7 +133,7 @@ recorders:
 		{"type: onvif", "type: sim"}, {"[yard]", "[yard, gate]"}, {"[yard]", "[]"},
 		{"[yard]", "[yard]\n    allowDemand: true"}, {"[yard]", "[yard]\n    history: 1"},
 		{"yard.password", "''"}, {"passwordFile:", "password:"}, {"192.0.2.11", "192.0.2.10"},
-		{"8081", "8554"}, {"[gate]", "[yard]"}, {"yard.password", "yard.password, video: {fps: 45}"},
+		{"8081", "8554"}, {"[gate]", "[yard]"}, {"yard.password", "yard.password, video: {fps: 61}"},
 		{"onvif: {advertisedHost:", "#onvif: {advertisedHost:"},
 	} {
 		bad := strings.Replace(valid, change[0], change[1], 1)

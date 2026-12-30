@@ -19,7 +19,7 @@ func TestTimelineAcrossRates(t *testing.T) {
 	if c.next(10) != 0 {
 		t.Fatal("nonzero start")
 	}
-	for i, fps := range []int{10, 29, 30, 15, 5, 7, 10} {
+	for i, fps := range []int{10, 29, 30, 50, 60, 15, 5, 7, 10} {
 		for n := 1; n <= fps; n++ {
 			if got, want := c.next(fps), int64(i*90000+n*90000/fps); got != want {
 				t.Fatalf("%d fps got %d want %d", fps, got, want)
@@ -113,7 +113,7 @@ func TestSourceClock(t *testing.T) {
 }
 
 func TestLiveProfileCeiling(t *testing.T) {
-	for _, fps := range []int{5, 10, 15, 24, 29, 30} {
+	for _, fps := range []int{5, 10, 15, 24, 29, 30, 50, 60} {
 		c := liveCadence{fps: fps, variable: true}
 		var last int64
 		for i := range 120 {

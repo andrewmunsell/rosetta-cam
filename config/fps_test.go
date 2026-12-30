@@ -8,7 +8,7 @@ func TestYAMLFrameRate(t *testing.T) {
 		input string
 		want  int
 	}{
-		{"{}", 0}, {"{fps: auto}", 0}, {"{fps: 'auto'}", 0}, {"{fps: 15}", 15},
+		{"{}", 0}, {"{fps: auto}", 0}, {"{fps: 'auto'}", 0}, {"{fps: 15}", 15}, {"{fps: 50}", 50}, {"{fps: 60}", 60},
 	} {
 		var doc document
 		data := base + "video: " + test.input + "\n      streams: {fps: " + test.input + "}"

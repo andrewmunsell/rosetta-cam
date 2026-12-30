@@ -99,7 +99,7 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("requires ffmpeg")
 	}
-	for _, fps := range []int{1, 5, 15, 29, 30} {
+	for _, fps := range []int{1, 5, 15, 29, 30, 60} {
 		k := profile{Config: small, backend: "software"}
 		k.FPS = fps
 		if device := os.Getenv("ROSETTA_INTEL_TEST"); device != "" {

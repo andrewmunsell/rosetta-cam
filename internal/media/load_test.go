@@ -37,6 +37,17 @@ func TestMediaLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, fps := range []int{50, 60} {
+		t.Run(fmt.Sprintf("live-%dfps", fps), func(t *testing.T) {
+			fast := cfg
+			fast.FPS = fps
+			input, err := encoded.Generate(t.Context(), rc.CodecH265, fast.Width, fast.Height, fps, 150)
+			if err != nil {
+				t.Fatal(err)
+			}
+			measureLoad(t, fast, accel, rc.Live, 2, input)
+		})
+	}
 	for _, n := range []int{1, 4, 8, 16} {
 		for _, state := range []rc.State{rc.Sleeping, rc.Live} {
 			t.Run(fmt.Sprintf("%s-%d", state, n), func(t *testing.T) {
@@ -160,8 +171,8 @@ func measureLoad(t *testing.T, cfg Config, accel Acceleration, state rc.State, n
 	stop()
 	wall := time.Since(start)
 	end, kids := loadCPU(t)
-	t.Logf("%s 720p10 %s x%d: all ready %v, %.1f aggregate fps (min %.1f per camera), %.2f Mbps, %d drops, %.1f MiB Go heap, %.1f MiB/s allocated, %s, CPU over %v: parent %.1f%% children %.1f%%",
-		accel.Backend, state, n, warm.Sub(start).Round(time.Millisecond), float64(total)/window, float64(minimum)/window, mbps, drops,
+	t.Logf("%s 720p%d %s x%d: all ready %v, %.1f aggregate fps (min %.1f per camera), %.2f Mbps, %d drops, %.1f MiB Go heap, %.1f MiB/s allocated, %s, CPU over %v: parent %.1f%% children %.1f%%",
+		accel.Backend, cfg.FPS, state, n, warm.Sub(start).Round(time.Millisecond), float64(total)/window, float64(minimum)/window, mbps, drops,
 		float64(after.HeapAlloc)/(1<<20), float64(after.TotalAlloc-before.TotalAlloc)/(1<<20)/window, rss,
 		wall.Round(time.Millisecond), 100*float64(end-cpu)/float64(wall), 100*float64(kids-children)/float64(wall))
 }

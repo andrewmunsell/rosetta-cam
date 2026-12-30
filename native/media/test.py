@@ -64,7 +64,7 @@ class Protocol(unittest.TestCase):
                      pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"), message(PNG, b"bad"),
                      message(HEVC, b"oops"), message(H264, b"malformed"),
                      message(BACKGROUND, b"bad"), message(STILL, b"bad"), message(IDR_TICK, b"bad"), message(RATE),
-                     message(RATE, bytes([31])), message(RATE, bytes([0])), message(STILL + 1)]:
+                     message(RATE, bytes([61])), message(RATE, bytes([0])), message(STILL + 1)]:
             result = launch("software", "-", data)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
@@ -107,7 +107,7 @@ class Protocol(unittest.TestCase):
         for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
             with self.subTest(backend=backend):
                 clip = fixture(HEVC, "320x180", count=3)
-                req = [message(HEVC, clip[0]), message(TICK), message(RATE, bytes([15])),
+                req = [message(HEVC, clip[0]), message(TICK), message(RATE, bytes([60])),
                        message(HEVC, clip[1]), message(TICK), message(HEVC, clip[2]), message(TICK)]
                 replies = self.exchange(req, backend, device)
                 self.assertEqual(replies[2], b"")

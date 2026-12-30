@@ -23,7 +23,7 @@ func TestNormalize(t *testing.T) {
 			t.Errorf("rejected %+v: %v", c, err)
 		}
 	}
-	for _, c := range []Config{{Width: 641}, {Height: 271}, {Width: 2162, Height: 2162}, {Height: 3842}, {Width: 3842}, {Width: 8}, {FPS: 31}, {FPS: -1}, {BitrateKbps: 5}, {BitrateKbps: 50001}} {
+	for _, c := range []Config{{Width: 641}, {Height: 271}, {Width: 2162, Height: 2162}, {Height: 3842}, {Width: 3842}, {Width: 8}, {FPS: MaxFPS + 1}, {FPS: -1}, {BitrateKbps: 5}, {BitrateKbps: 50001}} {
 		if _, err := c.Normalize(); err == nil {
 			t.Errorf("accepted %+v", c)
 		}

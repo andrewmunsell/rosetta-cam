@@ -55,6 +55,9 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 			t.Fatal(err)
 		}
 		sourceFPS = 15
+		if policy == TimingNever {
+			sourceFPS = 60
+		}
 	}
 	clip, err := encoded.Generate(ctx, rc.CodecH264, 320, 180, sourceFPS, 192)
 	if err != nil {
@@ -176,7 +179,7 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 			t.Fatal(err)
 		}
 		if policy == TimingNever {
-			expect("calibrated fixed sleep", main, 6000, 22)
+			expect("calibrated fixed sleep", main, uint32(90000/sourceFPS), 22)
 			expect("calibrated preview sleep", low, 18000, 6)
 		} else {
 			expect("auto-measured return to sleep", main, 90000, 1)
