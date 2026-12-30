@@ -1,6 +1,7 @@
 import {
   EufyMega, MemorySessionStore, type LiveStreamConsumer, type LiveVideoFrame, type PersistedSession,
 } from '@mega-yfue/eufy-sdk'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Account, Vault } from './state.ts'
 import type { Stream } from './media.ts'
 
@@ -91,9 +92,23 @@ export function stationClient(account: Account, vault: Vault) {
   })
 }
 
+// SDK 0.8 schedules even a zero-linger stop on a timer. Disconnecting in
+// the same turn closes the station before its queued stop can run. The SDK
+// then resolves a NEW session for that command and leaves it connected.
+// Drain the timer first. A command blocked on a previous reply can still
+// reconnect later, so close late arrivals on this retired client only.
+export async function releasePull(client: {
+  on(event: 'p2pConnect', listener: () => void): unknown
+  disconnect(): Promise<void>
+}) {
+  client.on('p2pConnect', () => { void client.disconnect().catch(() => {}) })
+  await delay(0)
+  await client.disconnect()
+}
+
 function createPull(account: Account, vault: Vault): Pull {
   const client = stationClient(account, vault)
-  return { open: (serial, signal) => resolveCamera(client, serial, signal), close: () => client.disconnect() }
+  return { open: (serial, signal) => resolveCamera(client, serial, signal), close: () => releasePull(client) }
 }
 
 // Instantiate the SDK only for a granted wake. Its private in-memory session

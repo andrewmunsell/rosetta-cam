@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { EufyMega, MemorySessionStore, type LiveStreamConsumer } from '@mega-yfue/eufy-sdk'
-import { liveStream, resolveCamera, videoPackets } from '../src/live.ts'
+import { liveStream, releasePull, resolveCamera, videoPackets } from '../src/live.ts'
 import type { Vault } from '../src/state.ts'
 
 const account = { name: 'test', country: 'US', stateDir: '', encryptionKeyFile: '' }
@@ -86,6 +86,21 @@ test('only the requested serial can open live media, with no P2P inventory reads
   } finally {
     await client.disconnect()
   }
+})
+
+test('drain the SDK zero-linger stop and retire any delayed station reconnect', async () => {
+  const calls: string[] = []
+  const client = Object.assign(new EventEmitter(), {
+    async disconnect() { calls.push('disconnect') },
+  })
+  setTimeout(() => {
+    // The SDK dispatches the stop on its serialized command queue.
+    queueMicrotask(() => calls.push('stop'))
+  }, 0)
+  await releasePull(client)
+  assert.deepEqual(calls, ['stop', 'disconnect'])
+  client.emit('p2pConnect', 'late')
+  assert.deepEqual(calls, ['stop', 'disconnect', 'disconnect'])
 })
 
 test('only a clean upstream end after video completes a pull, and every exit releases the station', async () => {
