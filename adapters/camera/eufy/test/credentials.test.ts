@@ -203,6 +203,48 @@ test('startup renews an expired token just once, even on repeated rejection', as
   assert.equal(calls.filter(c => c === 'login').length, 2)
 })
 
+for (const outcome of ['recovered', 'unavailable', 'cancelled']) {
+  test('token-only inventory retry after file renewal: ' + outcome, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { prepare, transport, calls, account, vault, controller } = await fixture(t)
+    await prepare()
+    const previous = vault.state.session as { cloud: PersistedSession }
+    previous.cloud.tokenExpiresAt = 1
+    calls.length = 0
+    let attempts = 0
+    const original = transport.cloud
+    transport.cloud = config => {
+      const client = original(config)
+      const post = client.post.bind(client)
+      client.post = async <T>(...args: Parameters<typeof post>) => {
+        if (args[1].endsWith('/get_devs_list')) {
+          assert.equal(config.password, '')
+          if (++attempts === 1 || outcome !== 'recovered') throw new DOMException('timeout', 'TimeoutError')
+        }
+        return post<T>(...args)
+      }
+      return client
+    }
+    let online = false
+    const watching = watch(account, vault, controller.signal, event => {
+      online = event.kind === 'online'
+      controller.abort()
+    }, transport, { cached: true, async renew() { await prepare(true) } })
+    await setImmediate()
+    assert.equal(attempts, 1)
+    assert.equal(vault.state.session, previous)
+    if (outcome === 'cancelled') controller.abort()
+    t.mock.timers.tick(1000)
+    if (outcome === 'recovered') await watching
+    else if (outcome === 'cancelled') await assert.rejects(watching, { name: 'AbortError' })
+    else await assert.rejects(watching, { code: 'credentials_devices' })
+    assert.equal(online, outcome === 'recovered')
+    assert.equal(attempts, outcome === 'cancelled' ? 1 : 2)
+    assert.equal(calls.filter(c => c === 'login').length, 1)
+    if (!online) assert.equal(vault.state.session, previous)
+  })
+}
+
 test('an idle file-backed account renews during healthy push and prepares video with the replacement token', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
   const { prepare, transport, calls, account, vault, controller } = await fixture(t)

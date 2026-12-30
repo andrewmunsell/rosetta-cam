@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
+import timers from 'node:timers/promises'
 import {
-  classifyDevice, decodeEvent, FcmRegistrar, LoginStatus, MegaHttpClient, MemorySessionStore,
+  classifyDevice, decodeEvent, FcmRegistrar, LoginStatus, MegaApiError, MegaHttpClient, MemorySessionStore,
   PushClient, resolveDevice, SessionExpiredError,
   type FcmCredentials, type MegaClientConfig, type PersistedPush, type PersistedSession, type PushEvent,
 } from '@mega-yfue/eufy-sdk'
@@ -69,14 +70,14 @@ export async function pair(account: Account, vault: Vault, prompt: Prompt, trans
   const email = (await prompt('Eufy email', false)).trim()
   const password = await prompt('Eufy password', true)
   if (!email || !password) throw new Error('Email and password are required.')
-  const { cameras, session } = await authenticate(account, vault, { email, password }, transport, prompt)
+  const { cameras, session } = await authenticate(account, vault, { email, password }, transport, { prompt })
   vault.state.session = session
   vault.state.identity = email
   return cameras
 }
 
 async function authenticate(account: Account, vault: Vault, { email, password }: { email: string; password: string },
-  transport: Transport, prompt?: Prompt) {
+  transport: Transport, { prompt, signal }: { prompt?: Prompt; signal?: AbortSignal }) {
   const store = new MemorySessionStore()
   const cloud = transport.cloud({ email, password, store, countryCode: account.country, openudid: vault.state.openudid })
   let result = await cloud.login()
@@ -95,9 +96,19 @@ async function authenticate(account: Account, vault: Vault, { email, password }:
   // A password-bearing SDK client can silently attempt another login on
   // HTTP rejection. Inventory and all subsequent clients get a token only.
   if (!store.load()) throw new PairingRequired()
-  const cameras = await inventory(transport.cloud({
+  signal?.throwIfAborted()
+  const tokenOnly = transport.cloud({
     email: '', password: '', store, countryCode: account.country, openudid: vault.state.openudid,
-  }))
+  })
+  // Retry only the read-only verification after a network failure. The
+  // SDK uses fetch with a timeout and reports HTTP errors as MegaApiError.
+  const cameras = await inventory(tokenOnly).catch(async error => {
+    const transient = error instanceof TypeError || error instanceof Error && error.name === 'TimeoutError' ||
+      error instanceof MegaApiError && (error.status ?? 0) >= 500
+    if (!transient) throw error
+    await timers.setTimeout(1000, undefined, { signal })
+    return inventory(tokenOnly).catch(() => { throw new CredentialsError('credentials_devices') })
+  })
   const saved = store.load()
   if (!saved) throw new PairingRequired()
   return { cameras, session: { cloud: saved } satisfies Session }
@@ -144,7 +155,7 @@ export async function prepareAccount(account: Account, vault: Vault, source: Acc
   }
   if (!login) throw new PairingRequired()
   deadline.throwIfAborted()
-  const result = await startup(authenticate(account, vault, login, transport), deadline).catch(error => {
+  const result = await startup(authenticate(account, vault, login, transport, { signal: deadline }), deadline).catch(error => {
     if (error instanceof CredentialsError) throw error
     if (signal.aborted) throw signal.reason
     throw new CredentialsError('credentials_rejected')
