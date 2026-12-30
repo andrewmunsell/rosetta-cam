@@ -56,6 +56,19 @@ Use an RTSP player that prompts for credentials with TCP transport and `rtsp://<
 3. Enter username `rosetta` and the password from `yard.password`. Check live view, recorded playback and motion history separately. Record the Protect version and the observed results for the [support matrix](support-matrix.md).
 4. To test discovery on a multicast-capable LAN, set `discoveryInterface` to the interface name visible to Rosetta Cam. Permit WS-Discovery on UDP 3702. For Linux host networking remove the Docker port mappings, use `--network host`, and bind the TCP listeners to the host's camera IP. The service responds to Probe and Resolve requests. Ordinary Docker port publishing alone does not provide multicast discovery.
 
+### Verify high and low streams
+
+Open **UniFi Devices → camera → Settings → Recording Manager → Recording Quality**. For a camera with [two profiles](configuration.md#stream-qualities-and-main-stream), look for **High Quality Stream** and **Low Quality Stream**. The camera overview can show just the recording resolution.
+
+If you added a profile after adoption and only High appears, try removing and re-adopting that virtual camera. Select **Archive them on the Playback and Find Anything page** to keep recordings. Note the camera settings first. On Protect 7.4.119, reconnecting the existing device opened only the old main stream. After re-adoption Protect requested both profiles over Media2, opened both RTSP paths and displayed the following pair.
+
+| Recording Quality | Profile | Resolution | RTSP path |
+| --- | --- | --- | --- |
+| High | `detail` (main) | 1280×720 | `/yard` |
+| Low | `preview` | 640×360 | `/yard/preview` |
+
+For diagnostics, set `ROSETTA_CAM_TRACE_PROFILES=1` on the Rosetta Cam container and filter its logs for `profile trace`. This logs authenticated profile selections and RTSP setup paths. A profile listing alone does not confirm playback. Check for a separate `RTSP SETUP` for each path. The trace is off by default.
+
 ### Expected 30-second loop
 
 Offsets start when the encoder has produced its first keyframe. Allow for encoder and player buffering.

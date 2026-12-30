@@ -28,13 +28,13 @@ On December 29, 2026, the HomeBase viewer count went from one to two during a se
 
 ## Which stream qualities are available?
 
-One ONVIF device can publish [multiple profiles](configuration.md#stream-qualities-and-main-stream). Rosetta Cam advertises the chosen main profile first. Profile selection by Protect, Frigate and other NVRs remains **untested**.
+One ONVIF device can publish [multiple profiles](configuration.md#stream-qualities-and-main-stream). Rosetta Cam advertises the chosen main profile first. [Protect 7.4.119](protect.md#verify-high-and-low-streams) opened two profiles after re-adoption. More than two profiles, a lower-resolution main profile in Protect, and profile selection by other NVRs remain **untested**.
 
 | Camera platform | Selectable source qualities | Multiple ONVIF outputs |
 | --- | --- | --- |
 | H.264 / H.265 simulator | `default`, `high`, `medium`, `low` | Verified with independent readers |
 | JPEG simulator | `default` | Shared input |
-| Eufy T8160 via T8030 | `default` only. Native quality selection unsupported | Verified with independent readers |
+| Eufy T8160 via T8030 | `default` only. Native quality selection unsupported | Two verified in Protect and with independent readers |
 
 The [simulator test](../virtualcam/profiles_test.go) selects a lower resolution as main and checks the decoded source markers on three simultaneous streams. Both selected source qualities share one wake.
 
@@ -48,12 +48,14 @@ Read across one pairing. Motion video means the picture switches to live footage
 | --- | --- | --- | --- | --- | --- | --- |
 | UniFi Protect 7.4.119 | [Simulator](protect.md#verified-motion-events) | Supported | Untested | Supported | Supported | **Unsupported** |
 | Frigate | Simulator | Untested | Untested | Untested | Untested | **Unsupported** |
-| UniFi Protect | Eufy via HomeBase | Untested | Untested | Untested | Untested | **Unsupported** |
+| UniFi Protect 7.4.119 | [Eufy T8160 via T8030](protect.md#verify-high-and-low-streams) | Supported | Untested | Untested | Untested | **Unsupported** |
 | UniFi Protect | Eufy standalone | Untested | Untested | Untested | Untested | **Unsupported** |
 | Frigate | Eufy via HomeBase | Untested | Untested | Untested | Untested | **Unsupported** |
 | Frigate | Eufy standalone | Untested | Untested | Untested | Untested | **Unsupported** |
 
-**Eufy field check, December 29, 2026.** A US account with a HomeBase and a T8160-series camera paired and restored its encrypted session with SDK 0.8.0. The CPU image served an existing Protect 7.4.119 camera identity. Both ONVIF and RTSP reconnected after upgrading. A real push triggered the live source in 2.9 seconds. The source returned to sleep at the 12-second hold limit and the RTSP connection stayed open. Protect displayed a motion event. Capture of the beginning of the motion, fresh adoption, sustained recording and a direct LAN route remain unverified.
+**Eufy field check, December 29, 2026.** A US account with a HomeBase and a T8160-series camera paired and restored its encrypted session with SDK 0.8.0. The CPU image served an existing Protect 7.4.119 camera identity. Both ONVIF and RTSP reconnected after upgrading. A real push triggered the live source in 2.9 seconds. The source returned to sleep at the 12-second hold limit and the RTSP connection stayed open. Protect displayed a motion event. Capture of the beginning of the motion, sustained recording and a direct LAN route remain unverified.
+
+On the same UNVR with UniFi OS 6.1.7, we removed and re-adopted the paired virtual camera using build `6552e24`. Recording Manager showed High and Low at 1280×720 and 640×360. The service logged two Media2 stream URI requests and two authenticated RTSP setup paths. Both sessions stayed connected with zero live transcoders while the camera slept.
 
 **Independent decoder check.** A controlled motion pulse started a real HEVC pull from the same camera. An authenticated FFmpeg reader decoded 175 H.264 frames on one connection, including the changing live image. The final ten decoded frames matched the original sleeping loop. The live encoder exited. This check used an isolated loopback reader.
 
