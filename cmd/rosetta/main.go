@@ -27,12 +27,13 @@ func main() {
 const configEnv = "ROSETTA_CAM_CONFIG"
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	const usage = `usage: rosetta simulate [-out NEW_DIRECTORY]
-       rosetta run [-out NEW_DIRECTORY]
-       rosetta validate
+	const usage = `usage: rosetta simulate [-config FILE] [-out NEW_DIRECTORY]
+       rosetta run [-config FILE] [-out NEW_DIRECTORY]
+       rosetta validate [-config FILE]
        rosetta pair eufy ACCOUNT
 
 Set ROSETTA_CAM_CONFIG to the path of a YAML file for run, validate or pair.
+For run, simulate and validate, -config overrides ROSETTA_CAM_CONFIG.
 simulate uses this file when set, otherwise it runs the built-in demo.`
 	path, configured := os.LookupEnv(configEnv)
 	if len(args) == 0 {
@@ -69,6 +70,14 @@ simulate uses this file when set, otherwise it runs the built-in demo.`
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(out)
 	fs.Usage = func() { fmt.Fprintln(out, usage); fs.PrintDefaults() }
+	source := configEnv
+	fs.Func("config", "path to a YAML configuration file", func(value string) error {
+		if value == "" {
+			return errors.New("empty configuration path")
+		}
+		path, configured, source = value, true, "-config"
+		return nil
+	})
 	var dir string
 	if cmd != "validate" {
 		fs.StringVar(&dir, "out", "", "save MJPEG video and JSONL timelines in a new directory")
@@ -90,7 +99,7 @@ simulate uses this file when set, otherwise it runs the built-in demo.`
 	}
 	plan, err := config.Load(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", configEnv, err)
+		return fmt.Errorf("%s: %w", source, err)
 	}
 	fmt.Fprintf(out, "Validated %s (%d cameras, %d recorders)\n", path, len(plan.Config.Cameras), len(plan.Config.Recorders))
 	if cmd == "validate" {

@@ -109,3 +109,20 @@ func TestPairRequiresConfiguredAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigFlag(t *testing.T) {
+	withoutConfig(t)
+	const path = "../../examples/encoded.yaml"
+	if err := run(t.Context(), []string{"validate", "-config", path}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(configEnv, "missing.yaml")
+	if err := run(t.Context(), []string{"validate", "-config", path}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"run", "-config", "missing.yaml"}, {"simulate", "-config="}} {
+		if err := run(t.Context(), args, io.Discard); err == nil || !strings.Contains(err.Error(), "-config") {
+			t.Errorf("unexpected result for %q: %v", args, err)
+		}
+	}
+}
