@@ -26,7 +26,7 @@ const (
 </MotionAlarm></tns1:VideoSource></wstop:TopicSet>
 <wsnt:TopicExpressionDialect>` + simpleDialect + `</wsnt:TopicExpressionDialect>
 <wsnt:TopicExpressionDialect>` + topicDialect + `</wsnt:TopicExpressionDialect>
-<tev:MessageContentFilterDialect/>
+<tev:MessageContentFilterDialect>http://www.onvif.org/ver10/tev/messageContentFilter/ItemFilter</tev:MessageContentFilterDialect>
 <tev:MessageContentSchemaLocation>http://www.onvif.org/onvif/ver10/schema/onvif.xsd</tev:MessageContentSchemaLocation>`
 )
 

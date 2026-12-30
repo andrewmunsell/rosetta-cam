@@ -86,7 +86,6 @@ func TestCameraServices(t *testing.T) {
 		{"media2", "<GetVideoEncoderConfigurationOptions/>", `ProfilesSupported="Baseline"`},
 		{"events", "<GetServiceCapabilities/>", `WSPullPointSupport="true"`},
 		{"events", "<GetEventProperties/>", "<MotionAlarm "},
-		{"events", "<GetEventProperties/>", "<tev:MessageContentFilterDialect/>"},
 	} {
 		s := call(t, h, "/onvif/"+tc.service+"_service", tc.op, 200)
 		if !strings.Contains(s, tc.want) {

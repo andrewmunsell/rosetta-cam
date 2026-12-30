@@ -82,7 +82,10 @@ type soapResult struct {
 		Token    string `xml:"token,attr"`
 		Encoding string `xml:"VideoEncoderConfiguration>Encoding"`
 	} `xml:"Body>GetProfilesResponse>Profiles"`
-	URI       string `xml:"Body>GetStreamUriResponse>MediaUri>Uri"`
+	URI        string `xml:"Body>GetStreamUriResponse>MediaUri>Uri"`
+	Properties struct {
+		FilterDialect string `xml:"http://www.onvif.org/ver10/events/wsdl MessageContentFilterDialect"`
+	} `xml:"Body>GetEventPropertiesResponse"`
 	PullPoint string `xml:"Body>CreatePullPointSubscriptionResponse>SubscriptionReference>Address"`
 	Topic     string `xml:"Body>PullMessagesResponse>NotificationMessage>Topic"`
 	Motion    struct {
@@ -207,6 +210,12 @@ func runMotionScenario(t *testing.T, readers, cycles int, source sim.CameraConfi
 	u, err := url.Parse(uri)
 	if err != nil || u.Scheme != "rtsp" || u.Host != device.video.Addr().String() || u.User != nil {
 		t.Fatal("invalid or credential-bearing stream URI")
+	}
+	// Protect 7.4.119 stops discovery before subscribing if the filter
+	// dialect is empty, even for an unfiltered motion subscription.
+	properties := call(caps.Events, "<e:GetEventProperties/>").Properties
+	if properties.FilterDialect != "http://www.onvif.org/ver10/tev/messageContentFilter/ItemFilter" {
+		t.Fatalf("unexpected motion filter dialect %q", properties.FilterDialect)
 	}
 	pull := call(caps.Events, `<e:CreatePullPointSubscription><e:InitialTerminationTime>PT5M</e:InitialTerminationTime></e:CreatePullPointSubscription>`).PullPoint
 	expectAlarm := func(operation, state string) {
