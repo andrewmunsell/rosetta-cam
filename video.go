@@ -18,25 +18,29 @@ func SnapshotFromStream(ctx context.Context, camera CameraAdapter, rates FrameRa
 		if pull.Err() != nil {
 			return
 		}
-		if timer == nil {
-			var ok bool
-			if still, ok = stillPicture(f); !ok {
-				return
+		if timer != nil {
+			if !rates.Observe(DefaultQuality, f) {
+				stop()
 			}
+			return
 		}
-		if !rates.Observe(DefaultQuality, f) {
+		var ok bool
+		if still, ok = stillPicture(f); !ok {
+			return
+		}
+		// The first picture is already validated. Only keep the pull
+		// open if this input needs its initial rate measurement.
+		m := rates.inputs[DefaultQuality]
+		if m == nil || m.observe(still, time.Now()) != 0 {
 			stop()
 			return
 		}
-		if timer == nil {
-			// Allow two six-interval samples down to 1 fps, reserving
-			// time to stop the private pull before the outer deadline.
-			budget := 13 * time.Second
-			if deadline, ok := ctx.Deadline(); ok {
-				budget = min(budget, time.Until(deadline)-250*time.Millisecond)
-			}
-			timer = time.AfterFunc(budget, stop)
+		// Two six-interval samples at 1 fps, leaving time for shutdown.
+		budget := 13 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)-250*time.Millisecond)
 		}
+		timer = time.AfterFunc(budget, stop)
 	})
 	if timer != nil {
 		timer.Stop()

@@ -1,9 +1,6 @@
 package rosettacam
 
-import (
-	"bytes"
-	"time"
-)
+import "time"
 
 // FrameRateSamples collects timing for one private camera operation. The
 // zero value requests no samples. Only a completed rate leaves the operation.
@@ -28,16 +25,17 @@ func (r FrameRateSamples) Observe(quality string, frame Frame) bool {
 	if m == nil || m.fps != 0 {
 		return false
 	}
+	var valid bool
 	if frame.Video != nil {
-		v := *frame.Video
-		if _, valid := inspectVideo(&v); !valid {
-			*m = rateMeter{}
-			return true
-		}
-		v.Sequence = m.seq + 1
-		frame.Video = &v
+		_, valid = inspectVideo(frame.Video)
+	} else {
+		valid = validFrame(frame)
 	}
-	return m.observe(Update{State: Live, Frame: frame, At: time.Now()}) == 0
+	if !valid {
+		m.reset()
+		return true
+	}
+	return m.observe(frame, time.Now()) == 0
 }
 
 func (r FrameRateSamples) apply(tracks map[string]*track) {
@@ -55,10 +53,8 @@ type rateMeter struct {
 	fps int
 
 	at    time.Time
-	seq   uint64
 	codec Codec
 	pts   time.Duration
-	jpeg  []byte
 
 	timed    bool
 	count    int
@@ -66,35 +62,30 @@ type rateMeter struct {
 	previous time.Duration
 }
 
-func (m *rateMeter) observe(u Update) int {
+func (m *rateMeter) reset() {
+	if m != nil && m.fps == 0 {
+		*m = rateMeter{}
+	}
+}
+
+// Count valid camera callbacks, including identical pictures of a static
+// scene. Recorder ticks and alarm updates never reach this meter.
+func (m *rateMeter) observe(frame Frame, at time.Time) int {
 	if m.fps != 0 {
 		return m.fps
 	}
-	v := u.Frame.Video
-	if u.State != Live || v == nil && len(u.Frame.JPEG) == 0 {
-		*m = rateMeter{}
-		return 0
+	var codec Codec
+	var pts time.Duration
+	if v := frame.Video; v != nil {
+		codec, pts = v.Codec, v.PTS
 	}
-	// Compressed sequences are per input. Update.Sequence also includes
-	// other qualities and alarm edges. JPEG ticks can repeat a picture.
-	if v != nil && v.Sequence != 0 && v.Sequence == m.seq && v.Codec == m.codec ||
-		v == nil && bytes.Equal(u.Frame.JPEG, m.jpeg) {
-		return 0
+	d := at.Sub(m.at)
+	gap := m.at.IsZero() || d < 0 || d > 2*time.Second || codec != m.codec
+	timed := m.pts >= 0 && pts > m.pts && pts-m.pts <= time.Second
+	if timed {
+		d = pts - m.pts
 	}
-	d := u.At.Sub(m.at)
-	gap := d < 0 || d > 2*time.Second
-	timed := false
-	if v != nil {
-		gap = gap || v.Codec != m.codec || v.Sequence != m.seq+1
-		if m.pts >= 0 && v.PTS > m.pts && v.PTS-m.pts <= time.Second {
-			d, timed = v.PTS-m.pts, true
-		}
-		m.seq, m.codec, m.pts, m.jpeg = v.Sequence, v.Codec, v.PTS, nil
-	} else {
-		gap = gap || m.jpeg == nil
-		m.seq, m.codec, m.pts, m.jpeg = 0, "", 0, u.Frame.JPEG
-	}
-	m.at = u.At
+	m.at, m.codec, m.pts = at, codec, pts
 	if gap || d <= 0 || m.timed != timed {
 		m.count, m.span, m.previous = 0, 0, 0
 	}
@@ -114,7 +105,6 @@ func (m *rateMeter) observe(u Update) int {
 		if short > intervals*time.Millisecond && long-short <= short/8 {
 			span := short + long
 			fps := int((2*intervals*time.Second + span/2) / span)
-			// Release the JPEG reference and all timing history immediately.
 			*m = rateMeter{fps: max(1, fps)}
 			return m.fps
 		}

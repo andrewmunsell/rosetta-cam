@@ -29,6 +29,74 @@ type autoSink struct{ backgroundSink }
 
 func (autoSink) MeasureFrameRate(_, quality string) bool { return quality == rc.DefaultQuality }
 
+func (c *packetSource) CaptureSnapshot(ctx context.Context, rates rc.FrameRateSamples) (rc.Frame, error) {
+	return rc.SnapshotFromStream(ctx, c, rates)
+}
+
+func TestLiveRateResetsOnPacketLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &packetSource{sim.NewCamera("a", sim.CameraConfig{}), make(chan rc.Frame)}
+		cfg, sink := scheduleConfig(c)
+		cfg.Recorders["cards"] = rc.Recorder{Adapter: autoSink{sink}, Cameras: []string{"a"}}
+		p := open(t, cfg)
+		defer p.Close()
+		must(t, p.Wake("a", 5*sec))
+		key := packet(rc.CodecH264, avcHeader+avcIDR)
+		for i := range 21 {
+			if i == 8 {
+				c.input <- packet(rc.CodecH264, "00")
+			}
+			c.input <- key
+			time.Sleep(100 * time.Millisecond)
+			fps := check(t, p, "a", rc.Live, false).SourceFPS
+			if i < 20 && fps != 0 || i == 20 && fps != 10 {
+				t.Fatalf("frame %d: got %d fps across a broken prediction chain", i, fps)
+			}
+		}
+	})
+}
+
+func TestSnapshotCountsIdenticalJPEGCallbacks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &packetSource{sim.NewCamera("a", sim.CameraConfig{}), make(chan rc.Frame)}
+		cfg, sink := scheduleConfig(c, "* * * * *")
+		cfg.Recorders["cards"] = rc.Recorder{Adapter: autoSink{sink}, Cameras: []string{"a"}}
+		p := open(t, cfg)
+		defer p.Close()
+		nextMinute()
+		// The scene never changes. The camera still emits five pictures
+		// per second while the proxy's output clock ticks only once.
+		still := rc.Frame{JPEG: picture.Live("a", 1)}
+		for range 13 {
+			c.input <- still
+			time.Sleep(200 * time.Millisecond)
+		}
+		u := check(t, p, "a", rc.Sleeping, false)
+		if u.SourceFPS != 5 || len(sink.photos) != 1 {
+			t.Fatalf("got %d fps and %d captures", u.SourceFPS, len(sink.photos))
+		}
+	})
+}
+
+func TestSnapshotKeepsStillIfSamplingStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &packetSource{sim.NewCamera("a", sim.CameraConfig{}), make(chan rc.Frame, 1)}
+		cfg, sink := scheduleConfig(c, "* * * * *")
+		cfg.Recorders["cards"] = rc.Recorder{Adapter: autoSink{sink}, Cameras: []string{"a"}}
+		cfg.Policy.FirstFrameTimeout = 2 * sec
+		p := open(t, cfg)
+		defer p.Close()
+		still := picture.Live("a", 1)
+		c.input <- rc.Frame{JPEG: still}
+		nextMinute()
+		time.Sleep(2 * sec)
+		u := check(t, p, "a", rc.Sleeping, false)
+		if u.SourceFPS != 0 || len(sink.photos) != 1 || !bytes.Equal((<-sink.photos).JPEG, still) {
+			t.Fatal("stalled sample lost its first picture or applied a partial rate")
+		}
+	})
+}
+
 func TestSnapshotLearnsRateOnlyOnce(t *testing.T) {
 	for _, liveFirst := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {

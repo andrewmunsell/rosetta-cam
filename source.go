@@ -224,9 +224,7 @@ func (c *source) stop() {
 	for _, t := range c.tracks {
 		t.frame = Frame{}
 		t.lastFrame = time.Time{}
-		if t.rate != nil && t.rate.fps == 0 {
-			*t.rate = rateMeter{}
-		}
+		t.rate.reset()
 		t.discontinuity = false
 	}
 	c.lastFrame = time.Time{}
@@ -259,6 +257,7 @@ func (c *source) status(t *track, now time.Time, policy Policy) (State, string) 
 		return Waking, ""
 	case now.Sub(t.lastFrame) >= policy.StallTimeout:
 		t.frame, t.discontinuity = Frame{}, true
+		t.rate.reset()
 		return Unavailable, "stalled"
 	default:
 		return Live, ""
@@ -332,7 +331,7 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 			if t == nil || ctx.Err() != nil {
 				return
 			}
-			valid := true
+			var valid bool
 			if frame.Video != nil {
 				v := *frame.Video
 				v.Keyframe, valid = inspectVideo(frame.Video)
@@ -340,8 +339,8 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 				if len(frame.JPEG) == 0 || !validFrame(frame) {
 					frame.JPEG = slates()[Live].JPEG
 				}
-			} else if !validFrame(frame) {
-				return
+			} else {
+				valid = validFrame(frame)
 			}
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -356,13 +355,20 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 				p.reconcile(now, false)
 				return
 			}
-			if v := frame.Video; v != nil {
+			v := frame.Video
+			if v != nil && !v.Keyframe {
 				previous := t.frame.Video
-				synced := previous != nil && previous.Codec == v.Codec && !t.discontinuity && now.Sub(t.lastFrame) < p.policy.StallTimeout
-				if !valid || !v.Keyframe && !synced {
+				valid = valid && previous != nil && previous.Codec == v.Codec &&
+					!t.discontinuity && now.Sub(t.lastFrame) < p.policy.StallTimeout
+			}
+			if !valid {
+				t.rate.reset()
+				if v != nil {
 					t.discontinuity = true
-					return
 				}
+				return
+			}
+			if v != nil {
 				if t.discontinuity && t.videoSequence != 0 {
 					t.videoSequence++ // signal a broken prediction chain
 				}
@@ -372,7 +378,7 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 			}
 			t.frame, t.lastFrame, c.lastFrame = frame, now, now
 			if t.rate != nil && t.rate.fps == 0 {
-				t.rate.observe(Update{State: Live, Frame: frame, At: now})
+				t.rate.observe(frame, now)
 			}
 			if t.latest.State != Live {
 				p.reconcile(now, false)
