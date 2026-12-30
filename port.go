@@ -11,6 +11,7 @@ type port struct {
 	p           *Proxy
 	id          string
 	allowDemand bool
+	statusEdges bool
 	background  BackgroundRenderer
 	cameras     map[string]*track
 	tracks      map[*track]bool
@@ -22,6 +23,9 @@ type port struct {
 func newPort(p *Proxy, id string, r Recorder) *port {
 	a := &port{p: p, id: id, allowDemand: r.AllowDemand, cameras: map[string]*track{}, tracks: map[*track]bool{}, closed: make(chan struct{})}
 	a.background, _ = r.Adapter.(BackgroundRenderer)
+	if pref, ok := r.Adapter.(StatusPreference); ok {
+		a.statusEdges = pref.StatusChangesOnly()
+	}
 	for _, cam := range r.Cameras {
 		c := p.cameras[cam]
 		if len(r.Qualities) == 0 {
@@ -134,8 +138,9 @@ func (p *Proxy) publish(c *source, t *track, state State, fault string, now time
 		u.Frame = slates()[state]
 	}
 	t.latest = u
+	repeatStatus := !edge && state != Live
 	for _, a := range p.ports {
-		if !a.tracks[t] {
+		if !a.tracks[t] || repeatStatus && a.statusEdges {
 			continue
 		}
 		if !edge && len(a.queue) >= cap(a.queue)-8*len(a.tracks) {

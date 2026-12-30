@@ -141,6 +141,14 @@ type RecorderAdapter interface {
 	Run(ctx context.Context, port RecorderPort) error
 }
 
+// StatusPreference lets a recorder with its own playback clock opt out of
+// repeated non-live frames. The proxy checks once at startup. Next still
+// delivers each input's initial status, changes to state, motion, fault or
+// source frame rate, and the usual live updates. Snapshot is unaffected.
+type StatusPreference interface {
+	StatusChangesOnly() bool
+}
+
 // AutoFrameRate lets a recorder request a one-time measurement for a source
 // quality. The proxy shares the result across all consumers of that input.
 type AutoFrameRate interface {

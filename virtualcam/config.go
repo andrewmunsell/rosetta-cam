@@ -146,6 +146,10 @@ func (cfg Config) profiles() ([]profile, error) {
 	return out, nil
 }
 
+// StatusChangesOnly skips duplicate status JPEGs. Each output pipeline
+// already clocks its own cached video and snapshots.
+func (*Device) StatusChangesOnly() bool { return true }
+
 func (d *Device) MeasureFrameRate(camera, quality string) bool {
 	return camera == d.camera && slices.ContainsFunc(d.profiles, func(p profile) bool {
 		return p.SourceQuality == quality && p.measureFPS
