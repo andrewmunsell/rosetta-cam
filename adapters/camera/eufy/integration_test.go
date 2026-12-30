@@ -35,11 +35,22 @@ func TestExternalLiveView(t *testing.T) { runCamera(t, "viewer") }
 
 func TestFileLoginToONVIF(t *testing.T) { runCamera(t, "bootstrap") }
 
+func TestScheduledVideoCalibration(t *testing.T) {
+	if os.Getenv("ROSETTA_SOAK") != "1" {
+		t.Skip("set ROSETTA_SOAK=1 to exercise two real minute boundaries")
+	}
+	runCamera(t, "snapshot")
+}
+
 const marker = 168
 
 func runCamera(t *testing.T, mode string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	timeout := 15 * time.Second
+	if mode == "snapshot" {
+		timeout = 140 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	check := exec.CommandContext(ctx, "node", "--input-type=module", "-e", `
         const [major, minor] = process.versions.node.split('.').map(Number)
@@ -116,9 +127,13 @@ func runCamera(t *testing.T, mode string) {
 		t.Fatal("incorrect worker wake capability")
 	}
 	secret := rand.Text()
-	device := loopbackCamera(t, secret)
+	device := loopbackCamera(t, secret, mode == "snapshot")
+	source := rc.Camera{Adapter: camera}
+	if mode == "snapshot" {
+		source.SnapshotSchedule = []string{"* * * * *"}
+	}
 	proxy, err := rc.Open(ctx, rc.Config{
-		Cameras: map[string]rc.Camera{"yard": {Adapter: camera}},
+		Cameras: map[string]rc.Camera{"yard": source},
 		Recorders: map[string]rc.Recorder{
 			"onvif": {Adapter: device, Cameras: []string{"yard"}},
 		},
@@ -148,7 +163,8 @@ func runCamera(t *testing.T, mode string) {
 	}
 
 	endpoint := strings.TrimSuffix(device.DeviceURL(), "device_service")
-	subscription := soap(t, ctx, endpoint+"events_service", secret, "<e:CreatePullPointSubscription/>").Address
+	subscription := soap(t, ctx, endpoint+"events_service", secret,
+		"<e:CreatePullPointSubscription><e:InitialTerminationTime>PT3M</e:InitialTerminationTime></e:CreatePullPointSubscription>").Address
 	if !strings.HasPrefix(subscription, endpoint) {
 		t.Fatalf("unexpected PullPoint address %q", subscription)
 	}
@@ -162,6 +178,14 @@ func runCamera(t *testing.T, mode string) {
 	}
 	expect("Initialized", "false")
 	calls := filepath.Join(root, "calls")
+	if mode == "snapshot" {
+		checkPrivatePulls(t, ctx, device, secret, endpoint, calls, proxy)
+		result := soap(t, ctx, subscription, secret, `<e:PullMessages><e:Timeout>PT0S</e:Timeout><e:MessageLimit>1</e:MessageLimit></e:PullMessages>`)
+		if result.Topic != "" {
+			t.Fatal("scheduled capture raised an alarm")
+		}
+		return
+	}
 	readVideo := rtspReader(t, ctx, device.StreamURL(), secret)
 	readVideo(false)
 	if _, err := os.Stat(calls); !os.IsNotExist(err) {
@@ -202,28 +226,45 @@ func runCamera(t *testing.T, mode string) {
 	}
 }
 
+func checkPrivatePulls(t *testing.T, ctx context.Context, d *virtualcam.Device, secret, endpoint, calls string, proxy *rc.Proxy) {
+	t.Helper()
+	// Watch the fixed profile through both captures, including the automatic
+	// profile's one-time reconnect. The marker is clear of the status icon.
+	frames := decodedPatch(t, ctx, d.StreamURL(), secret)
+	var patch [16 * 16]byte
+	for count := 1; ; count++ {
+		if _, err := io.ReadFull(frames, patch[:]); err != nil {
+			t.Fatalf("fixed profile interrupted after %d pictures: %v", count-1, err)
+		}
+		if patch[0] >= marker-10 && patch[0] <= marker+10 {
+			t.Fatal("private camera picture reached RTSP")
+		}
+		data, _ := os.ReadFile(calls)
+		if bytes.Count(data, []byte("stop")) < 2 {
+			continue
+		}
+		if string(data) != "start\nstop 13\nstart\nstop 1\n" {
+			t.Fatalf("unexpected SDK consumer lifetime: %q", data)
+		}
+		u, err := proxy.Snapshot("yard")
+		if err != nil || u.State != rc.Sleeping || u.Motion || u.SourceFPS != 15 || u.Frame.Video != nil {
+			t.Fatalf("incorrect private calibration: state=%s rate=%d err=%v", u.State, u.SourceFPS, err)
+		}
+		profiles := soap(t, ctx, endpoint+"media_service", secret, "<m:GetProfiles/>").Profiles
+		if len(profiles) != 2 || profiles[0].FPS != 5 || profiles[1].FPS != 15 {
+			t.Fatalf("incorrect fixed/automatic rates: %+v", profiles)
+		}
+		t.Logf("SDK stopped after 13 then 1 pictures, ONVIF rates 5/15, %d RTSP pictures without the live marker", count)
+		return
+	}
+}
+
 // A single authenticated RTSP client must decode H.264 across the full
 // sleep/live/sleep cycle. The center of the HEVC fixture has a uniform
 // gray patch that cannot be produced by any status card.
 func rtspReader(t *testing.T, ctx context.Context, uri, secret string) func(bool) {
 	t.Helper()
-	u, err := url.Parse(uri)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.User = url.UserPassword("recorder", secret)
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
-		"-rtsp_transport", "tcp", "-analyzeduration", "1", "-probesize", "32", "-threads", "1",
-		"-i", u.String(), "-vf", "crop=16:16", "-pix_fmt", "gray", "-threads", "1",
-		"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
-	frames, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Wait() })
+	frames := decodedPatch(t, ctx, uri, secret)
 	return func(live bool) {
 		t.Helper()
 		var patch [16 * 16]byte
@@ -247,7 +288,29 @@ func rtspReader(t *testing.T, ctx context.Context, uri, secret string) func(bool
 	}
 }
 
-func loopbackCamera(t *testing.T, secret string) *virtualcam.Device {
+func decodedPatch(t *testing.T, ctx context.Context, uri, secret string) io.Reader {
+	t.Helper()
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword("recorder", secret)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
+		"-rtsp_transport", "tcp", "-analyzeduration", "1", "-probesize", "32", "-threads", "1",
+		"-i", u.String(), "-vf", "crop=16:16:iw/3-8:ih/2-8", "-pix_fmt", "gray", "-threads", "1",
+		"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+	frames, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Wait() })
+	return frames
+}
+
+func loopbackCamera(t *testing.T, secret string, scheduled bool) *virtualcam.Device {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "password")
 	if err := os.WriteFile(path, []byte(secret), 0600); err != nil {
@@ -264,12 +327,21 @@ func loopbackCamera(t *testing.T, secret string) *virtualcam.Device {
 	defer control.Close()
 	video := reserve()
 	defer video.Close()
-	d, err := virtualcam.New("yard", virtualcam.Config{
+	cfg := virtualcam.Config{
 		Username: "recorder", PasswordFile: path, AdvertisedHost: "127.0.0.1",
 		ONVIFPort: control.Addr().(*net.TCPAddr).Port,
 		RTSPPort:  video.Addr().(*net.TCPAddr).Port,
 		Video:     virtualcam.Video{Width: 320, Height: 180, FPS: 10},
-	})
+	}
+	if scheduled {
+		cfg.Video = virtualcam.Video{}
+		cfg.MainStream = "fixed"
+		cfg.Streams = map[string]virtualcam.Stream{
+			"fixed": {Video: virtualcam.Video{Width: 320, Height: 180, FPS: 5}},
+			"auto":  {Video: virtualcam.Video{Width: 640, Height: 360}},
+		}
+	}
+	d, err := virtualcam.New("yard", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +349,9 @@ func loopbackCamera(t *testing.T, secret string) *virtualcam.Device {
 }
 
 type eventResponse struct {
+	Profiles []struct {
+		FPS int `xml:"VideoEncoderConfiguration>RateControl>FrameRateLimit"`
+	} `xml:"Body>GetProfilesResponse>Profiles"`
 	Address string `xml:"Body>CreatePullPointSubscriptionResponse>SubscriptionReference>Address"`
 	Topic   string `xml:"Body>PullMessagesResponse>NotificationMessage>Topic"`
 	Motion  struct {
@@ -296,6 +371,7 @@ func soap(t *testing.T, ctx context.Context, endpoint, secret, operation string)
 	b64 := base64.StdEncoding.EncodeToString
 	body := fmt.Sprintf(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
        xmlns:e="http://www.onvif.org/ver10/events/wsdl"
+       xmlns:m="http://www.onvif.org/ver10/media/wsdl"
        xmlns:se="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
        xmlns:u="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">
        <s:Header><se:Security><se:UsernameToken><se:Username>recorder</se:Username>

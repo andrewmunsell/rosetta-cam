@@ -7,7 +7,7 @@ import { MegaHttpClient, PushClient, type EufyMega, type PersistedSession } from
 import type { Transport } from '../src/sdk.ts'
 import { openVault } from '../src/state.ts'
 import { runWorker } from '../src/worker.ts'
-import type { Stream } from '../src/media.ts'
+import { stationClient } from '../src/live.ts'
 
 const [, , stateDir, encryptionKeyFile, mode] = process.argv
 const yard = 'T8160fixture'
@@ -59,7 +59,7 @@ const transport: Transport = {
     const client = new PushClient(creds)
     client.connect = () => {
       client.emit('connect')
-      if (mode === 'viewer') return
+      if (mode === 'viewer' || mode === 'snapshot') return
       client.close = onTrigger(() => {
         client.emit('push', {
           stationSn: station, deviceSn: yard, eventType: 3101,
@@ -105,34 +105,51 @@ function createObserver(): EufyMega {
   }) as unknown as EufyMega
 }
 
-// Use the same serial as the synthetic push. Keep sending a real HEVC IDR
-// until the proxy releases the stream or the camera ends it first.
-const stream: Stream = async (serial, signal, emit) => {
-  if (serial !== yard) throw new Error('incorrect device selected')
+// Substitute the SDK transport, leaving the worker's inventory, video packet
+// normalization, timestamp conversion and consumer shutdown in place.
+const createClient: typeof stationClient = (...args) => {
+  const client = stationClient(...args)
+  Object.assign(Reflect.get(client, 'mega'), {
+    async post(_: string, path: string) {
+      if (!path.endsWith('/get_devs_list')) return {}
+      return { devices: [{ device_sn: yard, device_model: 'T8160', category: 'eufy_security' }] }
+    },
+  })
+  Object.assign(client, {
+    async getDevice(serial: string) {
+      if (serial !== yard) throw new Error('incorrect device selected')
+      return { camera: () => ({ live }) }
+    },
+  })
+  return client
+}
+
+function live() {
   const log = join(stateDir, '..', 'calls')
   const data = readFileSync(join(stateDir, '..', 'frame.hevc'))
   appendFileSync(log, 'start\n')
   if (mode === 'viewer') viewers(2)
-  await new Promise<void>(resolve => {
-    let ptsMs = 0
-    const stop = () => {
+  let count = 0
+  const consumer = Object.assign(new EventEmitter(), {
+    stop() {
       clearInterval(timer)
-      signal.removeEventListener('abort', stop)
-      appendFileSync(log, 'stop\n')
+      appendFileSync(log, mode === 'snapshot' ? `stop ${count}\n` : 'stop\n')
       if (mode === 'viewer') viewers(0)
-      resolve()
-    }
-    const timer = setInterval(() => {
-      emit({ codec: 'h265', data, ptsMs })
-      ptsMs += 100
-      if (mode === 'finish' && ptsMs >= 1500) stop()
-      if (mode === 'viewer' && ptsMs === 2000) {
-        appendFileSync(log, 'viewer left\n')
-        viewers(1)
-      }
-    }, 100)
-    signal.addEventListener('abort', stop, { once: true })
+    },
   })
+  // Clock the snapshot at 15 fps while delivering at 10 fps so only the
+  // actual SDK timestamp path can produce the expected calibration.
+  const fps = mode === 'snapshot' ? 15 : 10
+  const timer = setInterval(() => {
+    const sourceTimestamp = 1_800_000_000_000 + Math.round(count++ * 1000 / fps)
+    consumer.emit('video', { codec: 'h265', data, sourceTimestamp })
+    if (mode === 'finish' && count === 15) consumer.emit('stop')
+    if (mode === 'viewer' && count === 20) {
+      appendFileSync(log, 'viewer left\n')
+      viewers(1)
+    }
+  }, 100)
+  return consumer
 }
 
-await runWorker(transport, stream, createObserver)
+await runWorker(transport, createClient, createObserver)

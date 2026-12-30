@@ -5,7 +5,7 @@ import { stationClient } from './live.ts'
 import { preparePulls } from './inventory.ts'
 import { startTrace } from './trace.ts'
 import { Viewers } from './viewers.ts'
-import { serveMedia, type Stream } from './media.ts'
+import { serveMedia } from './media.ts'
 import { openVault, VaultError, type Vault } from './state.ts'
 import { CredentialsError } from '../../shared/credentials.mts'
 import { PairingRequired, prepareAccount, watch, type Transport } from './sdk.ts'
@@ -42,7 +42,7 @@ async function initialize(socket: Socket) {
   throw new PairingRequired()
 }
 
-export async function runWorker(transport?: Transport, stream?: Stream, createObserver = stationClient) {
+export async function runWorker(transport?: Transport, createClient = stationClient, createObserver = stationClient) {
   const socket = new Socket({ fd: 3, readable: true, writable: true })
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -87,15 +87,15 @@ export async function runWorker(transport?: Transport, stream?: Stream, createOb
     const viewers = follow.length ? new Viewers(follow.map(alias => session.state.devices[alias]),
       (serial, active) => send(active ? 'VIEW_START' : 'VIEW_END', bySerial.get(serial))) : undefined
     const link = new Socket({ fd: 4, readable: true, writable: true })
-    const inventory = preparePulls(account, session, controller.signal)
-    const pull = stream ?? inventory.stream
+    const inventory = preparePulls(account, session, controller.signal, createClient)
+    const pull = inventory.stream
     const trace = source.tracePerformance === '1' ? startTrace : undefined
     media = serveMedia(link, byAlias, controller.signal, viewers?.track(pull) ?? pull, trace).then(cancel, cancel)
     await watch(account, vault, controller.signal, event => {
       const alias = bySerial.get(event.serial)
       if (!alias) return
       send(event.kind.toUpperCase(), alias, event.id, event.at)
-      if (!stream && event.kind === 'online') inventory.start()
+      if (event.kind === 'online') inventory.start()
       if (viewers && event.kind !== 'motion') {
         viewers.health(event.serial, event.kind === 'online')
         if (event.kind === 'online') {
