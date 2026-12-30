@@ -47,11 +47,13 @@ Rosetta supports [dynamic timing per camera](configuration.md#dynamic-timing-per
 | Reader and camera | Explicit request observed | Evidence and recommended setting |
 | --- | --- | --- |
 | UniFi Protect 7.4.119, Yard simulator | No, on either profile | **Live and recorded playback verified** with dynamic timing forced. Use `always` to enable it on a tested installation. |
-| UniFi Protect 7.4.119, Eufy T8160 via T8030 | No, on either profile | Independent decoder verified the real streams. Protect playback of variable-rate Eufy footage remains unverified. |
+| UniFi Protect 7.4.119, Eufy T8160 via T8030 | No, on either profile | **Live viewing confirmed** with `dynamicTiming: always` and `fps: auto` on both profiles. Recorded playback of Eufy footage remains unverified. |
 | Authenticated test client, H.264 simulator | Yes | `auto` verified at 1 fps sleeping and 10 fps live. Joining with a second ordinary reader restored 20 fps. Removing it restored 1 fps while asleep. |
 | Other NVRs | Untested | Keep `auto` until live view and recordings are tested. Use `never` to enforce fixed output. |
 
 **Eufy field test, December 29, 2026.** The first external live view on a T8160 connected through a T8030 produced a [measured rate](configuration.md#frame-rate-per-stream) of 15 fps. Only the automatic main stream restarted. Protect reconnected and the 5 fps preview stayed available. A second view reused the result without another restart. With `dynamicTiming: always`, independent RTSP decoders observed 1 → 15 → 1 fps on the main stream and 1 → 5 → 1 fps on the preview. Both waking snapshots matched their sleeping backgrounds. [Loopback tests](../virtualcam/trigger_test.go) cover motion first and app view first with fixed output.
+
+After switching both Eufy profiles to `fps: auto`, the first live session measured the shared input at 15 fps. High and Low each restarted once at 15 fps. The next session reused that rate without another restart. The operator confirmed the setup worked in Protect.
 
 **Protect field test, December 29, 2026.** The same adopted Yard camera ran a temporary simulator with the override forced. An independent decoder measured 1 → 10 → 1 fps on High and 1 → 5 → 1 fps on Low. The operator confirmed normal live viewing and replay of the motion sequence in the Protect app. This does not establish playback on every client, firmware version or recording mode. [Ubiquiti's third-party camera guide](https://help.ui.com/hc/en-us/articles/26301104828439-Third-Party-Cameras-in-UniFi-Protect) does not document dynamic timing negotiation.
 
