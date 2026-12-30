@@ -48,6 +48,7 @@ type source struct {
 // a wake budget and a hub slot, but never share decoder reference chains.
 type track struct {
 	latest        Update
+	selfClocked   int // subscribed recorders that take JPEGs on arrival
 	rate          *rateMeter
 	frame         Frame
 	lastFrame     time.Time
@@ -275,6 +276,10 @@ func (p *Proxy) reconcile(now time.Time, tick bool) {
 	if p.ctx.Err() != nil {
 		return
 	}
+	trigger := statusCheck
+	if tick {
+		trigger = policyTick
+	}
 	busy := make(map[string]*source)
 	for _, c := range p.cameras {
 		c.expire(now, p.policy)
@@ -313,7 +318,7 @@ func (p *Proxy) reconcile(now time.Time, tick bool) {
 		for _, q := range c.qualities {
 			t := c.tracks[q]
 			state, fault := c.status(t, now, p.policy)
-			p.publish(c, t, state, fault, now, tick)
+			p.publish(c, t, state, fault, now, trigger)
 		}
 	}
 }
@@ -386,10 +391,8 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 			}
 			if t.latest.State != Live {
 				p.reconcile(now, false)
-			} else if frame.Video != nil || t.latest.Frame.Video != nil {
-				// Inter pictures depend on earlier packets, even when the
-				// adapter produces them faster than the proxy's JPEG clock.
-				p.publish(c, t, Live, "", now, false)
+			} else if frame.Video != nil || t.latest.Frame.Video != nil || t.selfClocked > 0 {
+				p.publish(c, t, Live, "", now, frameArrival)
 			}
 		}
 		var err error

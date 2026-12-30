@@ -11,7 +11,7 @@ type port struct {
 	p           *Proxy
 	id          string
 	allowDemand bool
-	statusEdges bool
+	selfClocked bool
 	background  BackgroundRenderer
 	cameras     map[string]*track
 	tracks      map[*track]bool
@@ -24,7 +24,7 @@ func newPort(p *Proxy, id string, r Recorder) *port {
 	a := &port{p: p, id: id, allowDemand: r.AllowDemand, cameras: map[string]*track{}, tracks: map[*track]bool{}, closed: make(chan struct{})}
 	a.background, _ = r.Adapter.(BackgroundRenderer)
 	if pref, ok := r.Adapter.(StatusPreference); ok {
-		a.statusEdges = pref.StatusChangesOnly()
+		a.selfClocked = pref.StatusChangesOnly()
 	}
 	for _, cam := range r.Cameras {
 		c := p.cameras[cam]
@@ -36,6 +36,11 @@ func newPort(p *Proxy, id string, r Recorder) *port {
 		a.cameras[cam] = c.tracks[r.Qualities[0]]
 		for _, q := range r.Qualities {
 			a.tracks[c.tracks[q]] = true
+		}
+	}
+	if a.selfClocked {
+		for t := range a.tracks {
+			t.selfClocked++
 		}
 	}
 	// Reserve capacity for simultaneous state changes on every input.
@@ -104,6 +109,11 @@ func (p *Proxy) detach(a *port) {
 		a.terminal = ErrClosed
 	}
 	close(a.closed)
+	if a.selfClocked {
+		for t := range a.tracks {
+			t.selfClocked--
+		}
+	}
 	for id := range a.cameras {
 		c := p.cameras[id]
 		for k := range c.leases {
@@ -125,7 +135,15 @@ func (p *Proxy) detach(a *port) {
 	}
 }
 
-func (p *Proxy) publish(c *source, t *track, state State, fault string, now time.Time, tick bool) {
+type updateTrigger uint8
+
+const (
+	statusCheck updateTrigger = iota
+	policyTick
+	frameArrival
+)
+
+func (p *Proxy) publish(c *source, t *track, state State, fault string, now time.Time, trigger updateTrigger) {
 	u := t.latest
 	alarm := now.Before(c.alarmUntil)
 	edge := u.State != state || u.Motion != alarm || u.Fault != fault
@@ -133,11 +151,11 @@ func (p *Proxy) publish(c *source, t *track, state State, fault string, now time
 		u.SourceFPS = t.rate.fps
 		edge = true
 	}
-	// Clock JPEGs, publish compressed video once on receipt, and always
-	// deliver alarm and state edges, including during a video stall.
+	// Every recorder gets state changes and compressed packets. Only
+	// independent JPEGs can be sampled on a recorder-specific clock.
 	newPacket := t.frame.Video != u.Frame.Video
-	jpegTick := tick && t.frame.Video == nil
-	if !edge && !newPacket && !jpegTick {
+	sample := !edge && !newPacket
+	if sample && (trigger == statusCheck || t.frame.Video != nil) {
 		return
 	}
 	c.sequence++
@@ -149,9 +167,8 @@ func (p *Proxy) publish(c *source, t *track, state State, fault string, now time
 		u.Frame = slates()[state]
 	}
 	t.latest = u
-	repeatStatus := !edge && state != Live
 	for _, a := range p.ports {
-		if !a.tracks[t] || repeatStatus && a.statusEdges {
+		if !a.tracks[t] || sample && a.selfClocked != (trigger == frameArrival) {
 			continue
 		}
 		if !edge && len(a.queue) >= cap(a.queue)-8*len(a.tracks) {

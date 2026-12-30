@@ -177,12 +177,18 @@ func TestQualityRoutingAndRecovery(t *testing.T) {
 	})
 }
 
+type clockedRecorder struct{ *sim.Recorder }
+
+func (clockedRecorder) StatusChangesOnly() bool { return true }
+
 func TestQualityJPEGClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &qualityCamera{Camera: sim.NewCamera("yard", sim.CameraConfig{}), input: make(chan qualityFrame)}
 		r := sim.NewRecorder(16)
+		live := clockedRecorder{sim.NewRecorder(16)}
 		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"yard": {Adapter: c}}, Recorders: map[string]rc.Recorder{
-			"r": {Adapter: r, Cameras: []string{"yard"}, Qualities: []string{"high", rc.DefaultQuality}},
+			"r":    {Adapter: r, Cameras: []string{"yard"}, Qualities: []string{"high", rc.DefaultQuality}},
+			"live": {Adapter: live, Cameras: []string{"yard"}, Qualities: []string{"high", rc.DefaultQuality}},
 		}})
 		defer p.Close()
 		must(t, p.Wake("yard", sec))
@@ -190,9 +196,16 @@ func TestQualityJPEGClock(t *testing.T) {
 			for _, q := range []string{"high", rc.DefaultQuality} {
 				c.input <- qualityFrame{q, rc.Frame{JPEG: picture.Live(q, uint64(i))}}
 			}
+			synctest.Wait()
+			if got := len(live.History("yard")); got != 6+2*i {
+				t.Fatalf("self-clocked recorder missed source JPEGs before the first tick: %d updates", got)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
 		synctest.Wait()
+		if got := len(live.History("yard")); got != 8 {
+			t.Fatalf("policy tick repeated source JPEGs: %d updates", got)
+		}
 		h := r.History("yard")
 		if len(h) != 8 {
 			t.Fatalf("expected sleeping, waking, first and clocked live frame on each input, got %d updates", len(h))

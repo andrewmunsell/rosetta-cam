@@ -144,9 +144,9 @@ type RecorderAdapter interface {
 }
 
 // StatusPreference lets a recorder with its own playback clock opt out of
-// repeated non-live frames. The proxy checks once at startup. Next still
-// delivers each input's initial status, changes to state, motion, fault or
-// source frame rate, and the usual live updates. Snapshot is unaffected.
+// repeated ticks. Such recorders receive live JPEGs on arrival. By default
+// JPEGs are sampled on the policy clock. Both modes receive initial status,
+// state, motion, fault and rate changes, and compressed packets immediately.
 type StatusPreference interface {
 	StatusChangesOnly() bool
 }

@@ -279,7 +279,7 @@ Set these keys in the top-level `policy` map. Omitted or zero durations select t
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `interval` | 100ms | Policy and JPEG clock, 1ms through 1s. State changes and compressed video arrive independently. The ONVIF clock uses `video.fps`. |
+| `interval` | 100ms | Policy and MJPEG capture clock, 1ms through 1s. ONVIF receives live pictures as they arrive and sends them at the selected profile rate. |
 | `motionHold` | 30s | Time to keep requesting video after the latest accepted motion detection for that camera. |
 | `alarmTimeout` | 10s | Clear an alarm if no matching clear arrives. |
 | `maxLive` | 2m | Hard limit on a wake session, including retries. |

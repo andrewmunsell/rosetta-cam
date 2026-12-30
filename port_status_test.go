@@ -35,11 +35,11 @@ func TestStatusTickPreference(t *testing.T) {
 	publish := func(input *track, state State, fault string, repeat bool) {
 		t.Helper()
 		now = now.Add(100 * time.Millisecond)
-		p.publish(c, input, state, fault, now, true)
+		p.publish(c, input, state, fault, now, policyTick)
 		for id, port := range p.ports {
 			if repeat && id == "changes" {
 				if len(port.queue) != 0 {
-					t.Fatalf("queued duplicate %s status", state)
+					t.Fatalf("queued duplicate %s tick", state)
 				}
 				continue
 			}
@@ -71,7 +71,7 @@ func TestStatusTickPreference(t *testing.T) {
 	publish(main, Waking, "", false)
 	main.frame = slates()[Live]
 	publish(main, Live, "", false)
-	publish(main, Live, "", false) // even identical live JPEGs remain clocked
+	publish(main, Live, "", true) // only recorders on the policy clock repeat the JPEG
 	for seq := uint64(1); seq <= 2; seq++ {
 		main.frame.Video = &VideoPacket{Sequence: seq}
 		publish(main, Live, "", false)
@@ -82,4 +82,8 @@ func TestStatusTickPreference(t *testing.T) {
 	c.alarmUntil = time.Time{}
 	publish(main, Unavailable, "stalled", false)
 	publish(main, Sleeping, "", false)
+	p.detach(p.ports["changes"])
+	if main.selfClocked != 0 || low.selfClocked != 0 {
+		t.Fatal("detached recorder left JPEG delivery enabled")
+	}
 }
