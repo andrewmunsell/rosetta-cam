@@ -28,15 +28,23 @@ A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** dur
 - **App views.** Opening Protect, an RTSP reader or a snapshot URL stays passive. See below to follow a view opened from Eufy.
 - **Failures.** A missing stream or lost connection can show **Unavailable**. Look for `stream_ended`, `first_frame_timeout`, `stalled` or `offline` in the monitor log. Consider `policy.retryDelay: 5s` to space retries during a hold.
 
+## Camera startup
+
+When push goes online, the adapter [prepares one unused SDK client per account](../adapters/camera/eufy/src/inventory.ts) in memory. It reads the cloud inventory without connecting to the station or waking cameras. After a pull takes that client, the adapter prepares its replacement in the background. A cold start, a failed refresh or simultaneous pulls can still require cloud discovery before video starts.
+
+An unused inventory expires after ten minutes. The adapter discards incomplete results and invalidates prepared access on session rejection. Account permission changes can otherwise take up to ten minutes to appear. Station key lookup and connection happen on demand. For a confirmed HomeBase P2P route, the adapter starts video as soon as the SDK reports the station ready.
+
+Set `ROSETTA_CAM_TRACE_PERFORMANCE=1` to log elapsed milliseconds since each pull reached the Eufy worker. Look for `perf adapter=eufy`, the temporary session number, `warm` or `cold`, `inventory-ready`, `live-request` and `first-packet`. The last stage marks a packet queued for the proxy, before validation or decoding. Other stages depend on the SDK and connection type. These diagnostics omit raw SDK messages and are off by default. See [media timing](media.md#first-picture-timing) for the output side.
+
 ## Scheduled snapshots
 
-The optional [`snapshotSchedule`](configuration.md#scheduled-background-refresh) applies to the camera and works independently of `followLiveView`. SDK 0.8.0 exposes `snapshotStored()` for an existing push thumbnail and `snapshotLive()` for a still decoded from a live burst. Neither provides a verified fresh still without video. The Eufy adapter therefore opens a private video pull, takes the first independently decodable picture and stops. Only the blurred scene reaches the NVR.
+The optional [`snapshotSchedule`](configuration.md#scheduled-background-refresh) applies to the camera and works independently of `followLiveView`. SDK 0.8.0 exposes `snapshotStored()` for an existing push thumbnail and `snapshotLive()` for a still decoded from a live burst. Neither provides a verified fresh still without video. The Eufy adapter saves the first independently decodable picture from a private video pull. It stops immediately if the rate is known or fixed. When an automatic profile still needs a measurement, the adapter samples a few more frames within the same pull. Only the blurred scene reaches the NVR. The sleep time and motion state stay unchanged.
 
 ## Stream quality
 
 The Eufy adapter supplies one live input per camera, called `default`. Use [named ONVIF streams](configuration.md#stream-qualities-and-main-stream) to produce several resolutions, frame rates or bitrates from that pull. All outputs share the camera's wake, motion hold and release. Selecting a larger output cannot add detail missing from the source.
 
-With [`fps: auto`](configuration.md#frame-rate-per-stream), the first usable video from a motion pull or a followed Eufy live view sets the rate for this input until Rosetta exits. The adapter uses camera timestamp differences when available. A notification alone cannot supply a measurement. A numeric override such as `fps: 5` can cap the preview while the main stream uses the measured rate.
+With [`fps: auto`](configuration.md#frame-rate-per-stream), the first stable sample from motion, a followed Eufy live view or a scheduled video pull sets the rate for this input until Rosetta exits. The adapter uses camera timestamp differences when available. A notification alone cannot supply a measurement. A numeric override such as `fps: 5` can cap the preview while the main stream uses the measured rate.
 
 The tested T8160 reports live quality choices including Auto, 4K, Low, Medium and High. SDK 0.8.0 exposes these as camera settings, with another setting for recording quality. Its live pull has no independent quality selector. Rosetta Cam leaves both settings alone and rejects requests for named native qualities such as `sourceQuality: low` on Eufy.
 
@@ -117,6 +125,7 @@ The SDK live client uses a copy of the restored session in memory. Each pull has
 (cd adapters/camera/eufy && npm ci --ignore-scripts && npm run check && npm test)
 ROSETTA_EUFY_TEST=1 make test
 export PATH="$PWD/native/media:$PATH"
+ROSETTA_SOAK=1 ROSETTA_EUFY_TEST=1 go test -race -count=1 -run '^TestScheduledVideoCalibration$' ./adapters/camera/eufy
 ```
 
-The [integration tests](../adapters/camera/eufy/integration_test.go) replace vendor network calls with fixtures. They restore encrypted state, decode a detection through the SDK and check the authenticated ONVIF alarm and clear. The live tests verify one wake and one stop for both hold expiry and early source completion. An authenticated RTSP decoder follows the switch to HEVC input transcoded to H.264 and back to sleep. The environment variable makes missing prerequisites a test failure. For native pairing point `ROSETTA_CAM_CONFIG` at a YAML file with local paths and run `go run ./cmd/rosetta pair eufy home`, then `go run ./cmd/rosetta run`.
+The [integration tests](../adapters/camera/eufy/integration_test.go) replace vendor network calls with fixtures. They restore encrypted state, decode a detection through the SDK and check the authenticated ONVIF alarm and clear. The live tests verify one wake and one stop for both hold expiry and early source completion. An authenticated RTSP decoder follows the switch to HEVC input transcoded to H.264 and back to sleep. `ROSETTA_EUFY_TEST=1` makes missing prerequisites a test failure. The optional final command crosses two scheduled minute boundaries. It checks that the first private pull measures the rate, the second stops at one picture and neither sends unblurred video to the RTSP reader. For native pairing point `ROSETTA_CAM_CONFIG` at a YAML file with local paths and run `go run ./cmd/rosetta pair eufy home`, then `go run ./cmd/rosetta run`.

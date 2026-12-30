@@ -99,7 +99,9 @@ cameras:
 
 Each quoted expression has five fields in order — minute, hour, day of month, month and day of week. Use the process [`TZ`](#sleeping-timestamp) for local time. Rules are combined. Overlapping matches trigger one wake. Rosetta waits for the next match after startup and skips missed runs. Validation requires a camera adapter that can wake remotely and capture a fresh picture, plus a mapped recorder that renders status backgrounds, such as the ONVIF device.
 
-**Battery and privacy.** Each refresh briefly wakes the physical camera for one picture, even without an NVR reader. The adapter chooses the most direct supported method. [Eufy](eufy.md#scheduled-snapshots) currently requires a brief private video pull. The recorder keeps receiving the sleeping card. Only the blurred background changes in the sleeping and waking cards on all profiles, including their ONVIF JPEGs. The scene may still be recognizable and recorded. A refresh never sets the sleep time, raises motion or measures live FPS. Before the first real return to sleep the subtitle stays blank.
+**Battery and privacy.** Each refresh briefly wakes the physical camera for one picture, even without an NVR reader. The adapter chooses the most direct supported method. [Eufy](eufy.md#scheduled-snapshots) currently requires a brief private video pull. The recorder keeps receiving the sleeping card. Only the blurred background changes in the sleeping and waking cards on all profiles, including their ONVIF JPEGs. The scene may still be recognizable and recorded. A refresh preserves the sleep time and never raises motion. Before the first real return to sleep the subtitle stays blank.
+
+**Frame rate.** If the adapter uses video and the input still needs [automatic calibration](#frame-rate-per-stream), the private pull can continue briefly after the first picture. Once the rate is locked or all profiles for that input use numeric rates, the pull stops at the first usable picture. A native still request needs no video and leaves the rate unchanged.
 
 Live demand takes priority. Rosetta skips unavailable or busy cameras. Scheduled cameras on one hub take turns within the matching minute. A genuine motion event or authorized view can interrupt a refresh and start a normal live session. A failed pull leaves the previous background in place. The deadline is the shorter of `policy.firstFrameTimeout` and `policy.maxLive`. The next attempt waits for the next matching minute.
 
@@ -170,11 +172,11 @@ HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a de
 
 ### Frame rate per stream
 
-Omit `fps` or set `fps: auto` in `video` or in any named stream. Rosetta uses 10 fps provisionally and measures the first real video it receives, including a stream already running at startup. **Motion and live view are equally eligible.** Rosetta never wakes a camera to measure it. A motion alert without video, a status card or a passive RTSP connection cannot set the rate.
+Omit `fps` or set `fps: auto` in `video` or in any named stream. Rosetta uses 10 fps provisionally and measures the first real video it receives, including a stream already running at startup. Motion, live view and a [scheduled snapshot](#scheduled-background-refresh) that requires video are equally eligible. Rosetta never wakes a camera just to measure it. A motion alert without video, a status card or a passive RTSP connection cannot set the rate.
 
 Each input quality gets one [stable measurement](media.md#measuring-the-first-live-input). Automatic profiles sharing that input keep the same rate in memory until Rosetta exits. If a session ends too soon to measure, Rosetta waits for enough video in a later session. To relearn a rate after changing camera settings, restart Rosetta.
 
-If the measured rate differs from 10 fps, Rosetta updates ONVIF and **restarts only the affected RTSP profiles once**. Readers must reconnect to the same URLs. This can cause a brief gap in the first recording. Set a numeric value such as `fps: 15` to skip calibration and avoid this reconnect. An explicit override on one profile leaves other profiles free to measure.
+If the measured rate differs from 10 fps, Rosetta updates ONVIF and **restarts only the affected RTSP profiles once**. Readers must reconnect to the same URLs. This can cause a brief gap during live video or while the sleeping card is on screen. Set a numeric value such as `fps: 15` to skip calibration and avoid this reconnect. An explicit override on one profile leaves other profiles free to measure.
 
 Measurement works with all [dynamic timing policies](#dynamic-timing-per-camera), including `never` and an NVR that never requests variable timing. With fixed timing, the selected rate applies to both live video and status cards. With dynamic timing, it is the live ceiling.
 
