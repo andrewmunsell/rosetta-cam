@@ -49,7 +49,14 @@ func Slate(label string) []byte {
 
 // SlateAt encodes an explicitly requested status snapshot.
 func SlateAt(label string, w, h int) []byte {
-	return canvas{RenderSlate(label, w, h)}.jpeg()
+	return NamedSlateAt(label, "", w, h)
+}
+
+// NamedSlateAt makes a snapshot when the video cache is not running.
+func NamedSlateAt(label, name string, w, h int) []byte {
+	art := RenderSlate(label, w, h)
+	DrawCameraName(art, name)
+	return canvas{art}.jpeg()
 }
 
 // RenderSlate draws directly into the output pixel grid. Use the shorter fit
@@ -85,6 +92,35 @@ func RenderStatusPair(background image.Image, w, h int, subtitle string) (sleepi
 	wake := canvas{image.NewRGBA(base.Rect)}
 	copy(wake.Pix, base.Pix)
 	return base.status("Camera sleeping", subtitle), wake.status("Waking camera", "")
+}
+
+// DrawCameraName puts the display name inside the upper-left corner. Keep
+// the same placement and reserve room for both heartbeat phases on the right.
+func DrawCameraName(art *image.RGBA, name string) {
+	if name == "" {
+		return
+	}
+	w, h := art.Rect.Dx(), art.Rect.Dy()
+	scale := min(float64(w)/width, float64(h)/height)
+	inset := int(math.Round(30 * scale))
+	cell := max(1, int(math.Round(1.5*scale)))
+	outline := max(1, cell/3)
+	available := w - 2*inset - max(8, int(math.Round(26*scale)))
+	limit := (available/cell + 1) / 6
+	if inset+7*cell+outline > h/4 || limit < 1 {
+		return // icon-only thumbnail
+	}
+	if len(name) > limit {
+		if limit < 5 {
+			return
+		}
+		// Keep a distinguishing suffix such as a door or camera number.
+		tail := (limit - 3) / 2
+		name = name[:limit-3-tail] + "..." + name[len(name)-tail:]
+	}
+	c := canvas{art}
+	c.textLayer(name, inset, inset, cell, outline, statusBlue)
+	c.textAt(name, inset, inset, cell)
 }
 
 // DrawHeartbeat paints one of the two cached status frames just inside the

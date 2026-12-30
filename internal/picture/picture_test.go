@@ -5,8 +5,42 @@ import (
 	"image"
 	"image/jpeg"
 	"math"
+	"strings"
 	"testing"
 )
+
+func TestCameraName(t *testing.T) {
+	for ch := byte(' '); ch <= '~'; ch++ {
+		if _, ok := glyph[ch]; !ok && (ch < 'a' || ch > 'z') {
+			t.Errorf("missing name glyph %q", ch)
+		}
+	}
+	for _, size := range []image.Point{{160, 90}, {320, 180}, {640, 360}, {360, 640}, {1280, 720}} {
+		w, h := size.X, size.Y
+		art := RenderSleepingSince(nil, w, h, shortTime)
+		DrawHeartbeat(art, true)
+		plain := bytes.Clone(art.Pix)
+		DrawCameraName(art, "")
+		if !bytes.Equal(plain, art.Pix) {
+			t.Fatal("empty name affected artwork")
+		}
+		long := strings.Repeat("A", 95)
+		DrawCameraName(art, long+"1")
+		if bytes.Equal(plain, art.Pix) {
+			t.Fatalf("missing name on %v", size)
+		}
+		first := bytes.Clone(art.Pix)
+		DrawHeartbeat(art, true)
+		if !bytes.Equal(first, art.Pix) || !bytes.Equal(plain[art.Stride*(h/4):], art.Pix[art.Stride*(h/4):]) {
+			t.Fatalf("name overlaps indicator or central artwork on %v", size)
+		}
+		copy(art.Pix, plain)
+		DrawCameraName(art, long+"2")
+		if bytes.Equal(first, art.Pix) {
+			t.Fatalf("name lost distinguishing suffix on %v", size)
+		}
+	}
+}
 
 func TestFrames(t *testing.T) {
 	frames := [][]byte{
