@@ -2,7 +2,7 @@
 
 [Quick start](../README.md) · [Proposal](proposal.md) · [How to deploy](delivery.md) · [Recorder trigger evidence](architecture.md#recorder-trigger-evidence)
 
-**Virtual camera preview.** ONVIF and RTSP are available for simulated sources. No physical camera and recorder pairing has passed hardware tests. All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
+**Virtual camera preview.** ONVIF and RTSP are available for simulated sources and the [Eufy event preview](eufy.md). Physical Eufy motion delivery to a recorder is unverified. All entries describe Rosetta Cam's scope, independent of features available in other software. Every supported pairing must work in **one container**, including mixed installations.
 
 ## Does opening the NVR app wake the camera?
 
@@ -24,12 +24,16 @@ Read across one pairing. Motion video means the picture switches to live footage
 | --- | --- | --- | --- | --- | --- | --- |
 | UniFi Protect 7.4.119 | [Simulator](protect.md#verified-motion-events) | Supported | Untested | Supported | Supported | **Unsupported** |
 | Frigate | Simulator | Untested | Untested | Untested | Untested | **Unsupported** |
-| UniFi Protect | Eufy via HomeBase | Unsupported | Unsupported | Unsupported | Unsupported | **Unsupported** |
-| UniFi Protect | Eufy standalone | Unsupported | Unsupported | Unsupported | Unsupported | **Unsupported** |
-| Frigate | Eufy via HomeBase | Unsupported | Unsupported | Unsupported | Unsupported | **Unsupported** |
-| Frigate | Eufy standalone | Unsupported | Unsupported | Unsupported | Unsupported | **Unsupported** |
+| UniFi Protect | Eufy via HomeBase | Untested | Untested | Unsupported | Untested | **Unsupported** |
+| UniFi Protect | Eufy standalone | Untested | Untested | Unsupported | Untested | **Unsupported** |
+| Frigate | Eufy via HomeBase | Untested | Untested | Unsupported | Untested | **Unsupported** |
+| Frigate | Eufy standalone | Untested | Untested | Unsupported | Untested | **Unsupported** |
 
-The Eufy adapter has not shipped. Simulated remote wake is available in tests, and the library exposes a timed wake API. No wake command is exposed by the application.
+**Eufy field check, December 29, 2026.** With SDK 0.8.0 and the CPU image, a US account paired and restored its encrypted session, registered for push and connected. An existing Protect 7.4.119 virtual device was switched from the simulator to the selected Eufy source while retaining its identity. The same UNVR reconnected on both ports and received an ongoing RTSP byte stream. An independent client decoded the sleeping image, authenticated the snapshot and received an initial false alarm state. This checks reconnection. Fresh adoption, real motion arrival, timeline display and long-term recording still need separate verification. The worker uses cloud notification delivery, so this test establishes no direct LAN connection to a HomeBase.
+
+The [SDK fixture](../adapters/camera/eufy/integration_test.go) verifies an alarm and clear over ONVIF without changing the image. The [two-camera test](../virtualcam/multicam_test.go) verifies separate endpoints on one IP in a single proxy. Multi-camera adoption on one IP remains **untested** for both Protect and Frigate. See [addressing options](protect.md#more-cameras-in-the-same-container).
+
+Simulated remote wake is available in tests, and the library exposes a timed wake API. No wake command is exposed by the application.
 
 - **Supported** means the feature passed end-to-end testing for the listed versions. Link the evidence.
 - **Unsupported** means Rosetta Cam does not offer the feature for that combination. Give the reason, including missing adapter, unavailable remote wake or missing recorder trigger.

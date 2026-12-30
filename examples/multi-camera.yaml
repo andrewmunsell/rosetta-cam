@@ -1,0 +1,44 @@
+# One IP, one Rosetta Cam process, two independent virtual cameras.
+# Replace 192.0.2.10 and supply both ONVIF passwords. Pair the home account.
+apiVersion: rosettacam/v1
+adapters:
+  eufy:
+    accounts:
+      home:
+        country: US
+        stateDir: /data/home
+        encryptionKeyFile: /run/secrets/eufy.key
+cameras:
+  yard: {type: eufy, account: home, device: back, group: homebase}
+  gate: {type: sim}
+recorders:
+  log: {type: sim, cameras: [yard, gate]}
+  yard-device:
+    type: onvif
+    cameras: [yard]
+    onvif:
+      name: Rosetta Yard
+      identity: yard
+      listenHost: 0.0.0.0
+      advertisedHost: 192.0.2.10
+      onvifPort: 8080
+      rtspPort: 8554
+      username: rosetta
+      passwordFile: /run/secrets/yard.password
+  gate-device:
+    type: onvif
+    cameras: [gate]
+    onvif:
+      name: Rosetta Gate
+      identity: gate
+      listenHost: 0.0.0.0
+      advertisedHost: 192.0.2.10
+      onvifPort: 8081
+      rtspPort: 8555
+      username: rosetta
+      passwordFile: /run/secrets/gate.password
+simulation:
+  repeatEvery: 60s
+  events:
+    - {at: 5s, camera: gate, action: motion, active: true}
+    - {at: 10s, camera: gate, action: motion, active: false}

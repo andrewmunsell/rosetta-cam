@@ -4,7 +4,9 @@
 
 Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A recorder sees a static sleeping image, a waking image, then live frames. Motion alarms can arrive before video. A recorder can stay connected through a camera outage and recovery.
 
-The Go proxy exposes simulated cameras as authenticated ONVIF devices with continuous H.264 over RTSP/TCP, JPEG snapshots and PullPoint motion events. All cameras, recorders and software encoders run in **one container**. No camera vendor SDK is installed. Eufy and native NVR live-view wake are unsupported. See the [support matrix](docs/support-matrix.md).
+The Go proxy exposes authenticated ONVIF devices with continuous H.264 over RTSP/TCP, JPEG snapshots and PullPoint motion events. All cameras, recorders and software encoders run in **one container**. Simulators support the full sleep-to-live transition.
+
+The [Eufy preview](docs/eufy.md) pairs a real account and forwards motion notifications while serving a sleeping image. **Live Eufy video and native NVR live-view wake are unsupported.** The optional Eufy worker starts only for configured cameras. See the [support matrix](docs/support-matrix.md) and [multiple cameras per IP](docs/protect.md#more-cameras-in-the-same-container).
 
 ## Try a virtual camera
 
@@ -55,7 +57,7 @@ docker build -t rosetta-cam:sim-local .
 docker run --rm --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges rosetta-cam:sim-local
 ```
 
-The build runs the default tests and verifies software encoding as a non-root user. The image includes FFmpeg, the Go binary and license notices. The built-in demo needs no ports, secrets or devices and exits after the checks. To serve ONVIF and RTSP, use the [networked Docker command](docs/protect.md#start-one-container).
+The build runs the default tests and verifies software encoding as a non-root user. The image includes FFmpeg, the Go binary, Node.js, the Eufy worker with production dependencies and license notices. The built-in demo needs no ports, secrets or devices and exits after the checks. To serve ONVIF and RTSP, use the [networked Docker command](docs/protect.md#start-one-container).
 
 ## Inspect the video
 
@@ -94,4 +96,4 @@ Core tests use Go's virtual clock. Network tests open loopback sockets. The enco
 
 [Proposal](docs/proposal.md) · [Architecture and security](docs/architecture.md) · [Deployment and releases](docs/delivery.md) · [NVR × camera support](docs/support-matrix.md)
 
-The production design adds isolated workers, optional vendor adapters, an Intel image and signed releases. These documents include planned interfaces beyond the current virtual cameras.
+The production design adds live vendor media, more adapters, an Intel image and signed releases. These documents include planned interfaces beyond the current virtual cameras.

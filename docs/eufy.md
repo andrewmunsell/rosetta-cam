@@ -1,0 +1,65 @@
+# Eufy motion preview
+
+[Configuration](configuration.md) · [Example](../examples/eufy.yaml) · [Recorder support](support-matrix.md)
+
+Pair a Eufy Security account and expose its cameras as separate ONVIF devices in one Rosetta Cam container. This is an **event-only adapter**. The recorder sees a continuous H.264 sleeping image while the push connection is up and an unavailable image when it is down. A motion pulse raises an ONVIF alarm without changing the picture. Live Eufy video, motion-triggered pulls and NVR live-view wake are unsupported.
+
+## Pair in Docker
+
+Use a Eufy account with access to the cameras and their notifications. Prefer a dedicated shared account if it has the required permissions. The account country must match the Eufy region. Allow outbound HTTPS to Eufy and Google, and TLS to Google push on TCP 5228. The worker uses Eufy cloud notifications. A HomeBase address alone cannot authenticate it. No P2P connection, LAN camera password, polling or separate event broker is needed.
+
+From the repository root, set the host address to an assigned LAN IPv4 address reachable by the NVR. Restrict the two published ports to trusted clients. ONVIF HTTP and RTSP traffic is unencrypted. Run the following once as the non-root owner of the files. Edit the country and aliases before starting if needed.
+
+```sh
+export RC_IP=192.0.2.10
+export RC_DIR="$HOME/.config/rosetta-eufy"
+umask 077
+mkdir -p "$RC_DIR/data" "$RC_DIR/secrets"
+(set -C
+  sed "s/192\\.0\\.2\\.10/$RC_IP/" examples/eufy.yaml > "$RC_DIR/eufy.yaml" &&
+  openssl rand 32 > "$RC_DIR/secrets/eufy.key" &&
+  openssl rand -hex 16 > "$RC_DIR/secrets/yard.password"
+)
+docker build -t rosetta-cam:local .
+docker run -d --name rosetta-cam --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+  -e ROSETTA_CAM_CONFIG=/config/eufy.yaml \
+  -v "$RC_DIR/eufy.yaml:/config/eufy.yaml:ro" \
+  -v "$RC_DIR/secrets:/run/secrets:ro" -v "$RC_DIR/data:/data" \
+  -p "$RC_IP:8081:8081/tcp" -p "$RC_IP:8555:8555/tcp" \
+  rosetta-cam:local run
+docker exec -it rosetta-cam /rosetta pair eufy home
+docker restart rosetta-cam
+docker logs --tail 20 rosetta-cam
+```
+
+An unpaired account initially reports denied access. Pairing prompts for an email, hidden password, any CAPTCHA or verification code and a camera number for each configured alias. Choose distinct cameras. The session is saved only after all selections succeed. Restarting restores the session without a password. A rejected or expired session requires pairing again.
+
+For the sample, manually adopt `$RC_IP:8081` with username `rosetta` and the separate password in `yard.password`. The stream is `rtsp://<host>:8555/yard`. The [Protect guide](protect.md#adopt-the-virtual-camera) shows where to find Advanced Adoption. Use **Basic** or **All** for motion events.
+
+### Verify the connection
+
+1. Watch for `sleeping motion=false` after the initial offline transition. This means the push client logged in. It does not establish the camera's physical health or power state.
+2. Check that the recorder shows **Camera sleeping**. An unavailable slate indicates loss of push coverage or an account problem. A brief initial sleeping frame can precede the first health report.
+3. Trigger a real detection and confirm a notification in the vendor app. Look for `sleeping motion=true` followed by `sleeping motion=false` in the monitor log and a matching alarm on the NVR. Each accepted pulse resets `policy.alarmTimeout` (10 seconds by default). Confirm clocks and notification settings if no pulse arrives. An initial false state alone proves only that a subscription was created.
+
+The worker accepts visual detections recognized by the pinned SDK, including motion and person detections. Unknown events, unassigned cameras and station-only alerts without an assigned camera identifier are ignored. It forwards no thumbnail, audio, classification or video. Offline periods may lose events.
+
+## Accounts, storage and recovery
+
+- One Node.js worker shares one push connection across the cameras of each referenced Eufy account. Unused accounts start no worker. The Go supervisor uses a private inherited Unix socket, a versioned [Protobuf schema](../internal/worker/wire/worker.proto), bounded messages and queues, a heartbeat and capped retry backoff.
+- Use one writable directory and one separately mounted **32-byte binary key** per account. The private SQLite file contains an AES-256-GCM encrypted payload with a stable client identity, camera mappings, cloud session and push credentials. The account name and country are authenticated. Preserve the original name, region and key across restarts. Keep the key outside the data volume and back it up separately. A running worker necessarily has access to both.
+- Only one writer can use a state directory. After an authentication denial the worker exits, so repeat the pairing command and restart. To change mappings while a healthy worker holds the lock, stop that instance and run the same image with the same mounts and user in the foreground using `-it` and `pair eufy home` in place of `run`. Restart the original service afterwards. Never replace a key to fix an access error. Preserve corrupt or unreadable state. If the key is lost, revoke the old session in Eufy and pair in a fresh directory with a new key.
+- Kubernetes uses the same image, one replica and one container. Mount the YAML from a ConfigMap, separate keys and ONVIF passwords from Secrets, and a writable volume with SQLite file locking for `/data`. Set `ROSETTA_CAM_CONFIG`, use a single-writer rollout strategy such as Recreate and match Service ports to advertised ports. Initially run `kubectl exec -it <pod> -- /rosetta pair eufy home` and restart the workload after pairing.
+
+## Development and tests
+
+Use Node.js 24.5+ with built-in TypeScript support, Go 1.26+ and FFmpeg with libx264. The Docker build installs the [unofficial Eufy SDK](https://github.com/mega-yfue/eufy-sdk) from the adapter's own lockfile. SDK 0.8.0's high-level device inventory can contact battery cameras. This adapter uses lower-level cloud HTTP and push APIs. Only interactive pairing queries the cloud inventory.
+
+```sh
+(cd adapters/camera/eufy && npm ci --ignore-scripts && npm run check && npm test)
+ROSETTA_EUFY_TEST=1 go test -count=1 -race ./...
+go vet ./...
+```
+
+The [integration test](../adapters/camera/eufy/integration_test.go) replaces the network transport with a fixture. It restores encrypted state, decodes a camera detection using the real SDK and verifies an authenticated ONVIF PullPoint sequence of false, true, false with the same sleeping image. The environment variable makes missing prerequisites a test failure. For native pairing point `ROSETTA_CAM_CONFIG` at a YAML file with local paths and run `go run ./cmd/rosetta pair eufy home`, then `go run ./cmd/rosetta run`.

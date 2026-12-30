@@ -10,7 +10,7 @@ The recorder reads the mounted secret at startup. It opens its ONVIF service and
 
 A stalled encoder is terminated after ten seconds without output. The recorder retries a failed encoder twice with backoff while preserving the RTP session. Persistent failure stops the configured application. The [configuration guide](configuration.md#onvif-devices) describes the bind addresses, identity, ports and secret format.
 
-The following sections describe the production design. Worker RPC, vendor credential provisioning and additional controls remain planned.
+The [Eufy event worker](eufy.md) supports local pairing, encrypted storage and passive push events. The [current protocol](../internal/worker/wire/worker.proto) sends a single initialization message and receives health updates, alarms and heartbeats. The rest of this document describes the production design, including planned media operations and additional controls.
 
 ## Ownership and dependency boundaries
 
@@ -60,7 +60,7 @@ The camera and recorder interfaces depend only on the shared model. Enforce that
 | Camera motion or media available | Normalize the signal, check source policy and identify interested recorders | Deliver a motion alarm only for actual motion. Acquire media if allowed. |
 | Future ONVIF control such as PTZ | Validate permission and advertised capability | Invoke a typed camera operation or return an unsupported fault. |
 
-The supervisor creates a private runtime directory per instance on tmpfs and assigns a local Unix socket. Bind the camera allowlist and role to the supervised instance, validate its protocol handshake and reject unexpected peers. Never publish adapter RPC ports or require user-managed socket mounts.
+The supervisor creates an anonymous Unix socket pair and passes only the worker end to its child as file descriptor 3. Bind the camera allowlist and role to the supervised instance, validate its protocol handshake and reject unexpected peers. Never publish adapter RPC ports or require user-managed socket mounts.
 
 ### Camera adapter
 

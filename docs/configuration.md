@@ -13,6 +13,7 @@ The [example](../examples/rosetta.yaml) runs for five seconds. It exercises moti
 | Entry point | With a path | With the variable unset |
 | --- | --- | --- |
 | `validate` | Check the document, bindings, policy and schedule without starting adapters or writing files | Error |
+| `pair eufy ACCOUNT` | Interactively sign in and map configured aliases to cameras | Error |
 | `run` or no arguments | Start the configured system | Error |
 | `simulate` or default Docker command | Start the configured system | Built-in self-check |
 
@@ -39,7 +40,7 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 ## Adapter settings
 
-`cameras` is a map with at least one entry. Each camera requires `type: sim` in the current release.
+`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept a group. Other fields in this table are simulator settings.
 
 | Camera field | Default | Meaning |
 | --- | --- | --- |
@@ -47,6 +48,8 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 | `selfWakeOnly` | false | When true, the camera requires an `available` event before video can start. Motion still raises an alarm. |
 | `latency` | 0s | Time to the first simulated frame. |
 | `interval` | 100ms | Time between source frames. The proxy has its own output interval. |
+
+A [Eufy camera](eufy.md) requires an `account` from `adapters.eufy.accounts` and a `device` alias unique within that account. Supply a two-letter uppercase `country`, `stateDir` and `encryptionKeyFile` for each account. Paths resolve relative to the YAML file. Assign the aliases during pairing. Passwords, camera serials and tokens stay out of YAML. Eufy cameras cannot be targeted by simulator events or wake requests.
 
 `recorders` is an optional map. Each entry requires a type and a nonempty `cameras` list of distinct configured camera IDs.
 

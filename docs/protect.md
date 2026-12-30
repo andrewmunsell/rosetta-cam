@@ -76,7 +76,16 @@ If adoption fails, confirm that the URLs logged at startup are reachable from th
 
 ## More cameras in the same container
 
-Add another simulated camera, its own schedule and another `type: onvif` entry. Give each device a unique identity and pair of listen ports. A [community integration](https://github.com/krasnoukhov/hassio-rtsp-onvif) reports that Protect 7.3.70 can merge cameras adopted from the same IP. For a Protect trial use a distinct stable host IP per camera. This report is not a Rosetta Cam compatibility result.
+Use one virtual device per camera. The [mixed example](../examples/multi-camera.yaml) exposes a paired Eufy camera and a simulator on the same IP from one process. Both have separate identities, credentials, subscriptions and video streams. Replace the simulator with another Eufy binding using a different alias to share the same account connection. Pair again to assign the new alias. Each additional device needs a separate password file and two unused TCP ports.
+
+| Camera | ONVIF | RTSP |
+| --- | --- | --- |
+| Yard | `192.0.2.10:8080` | `rtsp://192.0.2.10:8554/yard` |
+| Gate | `192.0.2.10:8081` | `rtsp://192.0.2.10:8555/gate` |
+
+For the [Eufy Docker instructions](eufy.md#pair-in-docker), use the mixed example as the input to `sed`, also generate `gate.password`, and publish all four ports with `-p "$RC_IP:8080:8080" -p "$RC_IP:8554:8554" -p "$RC_IP:8081:8081" -p "$RC_IP:8555:8555"`. Adopt each ONVIF endpoint separately on recorders that support this arrangement.
+
+The [two-camera loopback test](../virtualcam/multicam_test.go) verifies simultaneous decoding and isolated identities, credentials and motion alarms. **Two cameras on one IP remain unverified in Protect.** A [community integration](https://github.com/krasnoukhov/hassio-rtsp-onvif) reports merging on Protect 7.3.70. Test with disposable identities before relying on port separation in an NVR. If a recorder requires unique IPs, the same proxy can advertise different addresses per camera.
 
 For example, if the host already owns a second address, publish it into the same container with `-p 192.0.2.11:8080:8081/tcp -p 192.0.2.11:8554:8555/tcp`. Configure the second device with `advertisedHost: 192.0.2.11`, `onvifPort: 8081`, `rtspPort: 8555`, `advertisedOnvifPort: 8080` and `advertisedRtspPort: 8554`. Keep its password in a separate file.
 
