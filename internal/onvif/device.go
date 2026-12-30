@@ -42,8 +42,8 @@ func (h *Handler) device(op operation) string {
 			major, minor  int
 		}{
 			{deviceNS, "device_service", deviceCaps, 2, 6},
-			{mediaNS, "media_service", mediaCaps, 2, 6},
-			{media2NS, "media2_service", media2Caps, 2, 0},
+			{mediaNS, "media_service", h.mediaCapabilities(false), 2, 6},
+			{media2NS, "media2_service", h.mediaCapabilities(true), 2, 0},
 			{eventsNS, "events_service", eventCaps, 2, 6},
 		} {
 			caps := ""
@@ -65,7 +65,7 @@ func (h *Handler) device(op operation) string {
 			value += `<tt:Events><tt:XAddr>` + base + `/onvif/events_service</tt:XAddr><tt:WSSubscriptionPolicySupport>false</tt:WSSubscriptionPolicySupport><tt:WSPullPointSupport>true</tt:WSPullPointSupport><tt:WSPausableSubscriptionManagerInterfaceSupport>false</tt:WSPausableSubscriptionManagerInterfaceSupport></tt:Events>`
 		}
 		if all || slices.Contains(op.Category, "Media") {
-			value += `<tt:Media><tt:XAddr>` + base + `/onvif/media_service</tt:XAddr><tt:StreamingCapabilities><tt:RTPMulticast>false</tt:RTPMulticast><tt:RTP_TCP>false</tt:RTP_TCP><tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP></tt:StreamingCapabilities><tt:Extension><tt:ProfileCapabilities><tt:MaximumNumberOfProfiles>1</tt:MaximumNumberOfProfiles></tt:ProfileCapabilities></tt:Extension></tt:Media>`
+			value += `<tt:Media><tt:XAddr>` + base + `/onvif/media_service</tt:XAddr><tt:StreamingCapabilities><tt:RTPMulticast>false</tt:RTPMulticast><tt:RTP_TCP>false</tt:RTP_TCP><tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP></tt:StreamingCapabilities><tt:Extension><tt:ProfileCapabilities><tt:MaximumNumberOfProfiles>` + strconv.Itoa(len(c.Profiles)) + `</tt:MaximumNumberOfProfiles></tt:ProfileCapabilities></tt:Extension></tt:Media>`
 		}
 		value += "</tds:Capabilities>"
 	case "GetHostname":
@@ -80,7 +80,7 @@ func (h *Handler) device(op operation) string {
 		for _, proto := range []struct {
 			name, addr string
 			port       int
-		}{{"HTTP", c.BaseURL, 80}, {"RTSP", c.StreamURL, 554}} {
+		}{{"HTTP", c.BaseURL, 80}, {"RTSP", c.Profiles[0].StreamURL, 554}} {
 			if u, err := url.Parse(proto.addr); err == nil && u.Port() != "" {
 				proto.port, _ = strconv.Atoi(u.Port())
 			}

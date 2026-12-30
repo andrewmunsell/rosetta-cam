@@ -1,0 +1,131 @@
+package onvif
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func multiConfig() Config {
+	cfg := testConfig()
+	cfg.StreamURL = "" // protocol discovery must use the primary profile
+	cfg.Profiles = []Profile{
+		{Token: "main", Name: "Default", StreamURL: "rtsp://192.0.2.30:8554/yard",
+			Width: 640, Height: 360, FPS: 8, BitrateKbps: 500, Snapshot: func() []byte { return []byte("default JPEG") }},
+		{Token: "high", Name: "High <detail> & clarity", StreamURL: "rtsp://192.0.2.30:8554/yard/high",
+			Width: 1920, Height: 1080, FPS: 15, BitrateKbps: 4000, Snapshot: func() []byte { return []byte("high JPEG") }},
+		{Token: "low", Name: "Preview", StreamURL: "rtsp://192.0.2.30:8554/yard/low",
+			Width: 320, Height: 180, FPS: 5, BitrateKbps: 200},
+	}
+	return cfg
+}
+
+func TestMultipleProfiles(t *testing.T) {
+	cfg := multiConfig()
+	h := New(cfg)
+	cfg.Profiles[1].Token = "mutated"
+	const device = "/onvif/device_service"
+	services := call(t, h, device, "<GetServices><IncludeCapability>true</IncludeCapability></GetServices>", 200)
+	if strings.Count(services, `MaximumNumberOfProfiles="3"`) != 2 ||
+		!strings.Contains(call(t, h, device, "<GetCapabilities/>", 200), "<tt:MaximumNumberOfProfiles>3<") ||
+		!strings.Contains(call(t, h, device, "<GetNetworkProtocols/>", 200), "<tt:Port>8554<") {
+		t.Fatal("device did not advertise both services with three profiles on the configured listener")
+	}
+	for _, service := range []string{"media", "media2"} {
+		t.Run(service, func(t *testing.T) {
+			path := "/onvif/" + service + "_service"
+			run := func(body string) string { return call(t, h, path, body, 200) }
+			check := func(response string, want ...string) {
+				t.Helper()
+				for _, s := range want {
+					if !strings.Contains(response, s) {
+						t.Errorf("missing %q in %s", s, response)
+					}
+				}
+			}
+			check(run("<GetServiceCapabilities/>"), `MaximumNumberOfProfiles="3"`)
+			list := run("<GetProfiles><Type>All</Type></GetProfiles>")
+			check(list, `Profiles token="main"`, `Profiles token="high"`, `Profiles token="low"`,
+				`High &lt;detail&gt; &amp; clarity`, `token="encoder-high"`, "<tt:UseCount>3<")
+			if strings.Count(list, "Profiles token=") != 3 || strings.Index(list, `token="main"`) > strings.Index(list, `token="high"`) {
+				t.Fatalf("primary profile missing or out of order: %s", list)
+			}
+			check(run("<GetVideoSources/>"), "<tt:Width>1920<", "<tt:Framerate>15<")
+			check(run("<GetVideoSourceConfigurations/>"), `width="1920"`, "<tt:UseCount>3<")
+			check(run("<GetVideoSourceConfigurationOptions/>"), `MaximumNumberOfProfiles="3"`, "<tt:VideoSourceTokensAvailable>source<")
+			check(run("<GetVideoEncoderConfigurations/>"), `token="encoder"`, `token="encoder-high"`, `token="encoder-low"`)
+			check(run("<GetVideoEncoderConfigurationOptions/>"), "<tt:Width>640<", "<tt:Width>1920<", "<tt:Width>320<")
+			for _, op := range []string{
+				"<GetVideoEncoderConfiguration><ConfigurationToken>encoder-high</ConfigurationToken></GetVideoEncoderConfiguration>",
+				"<GetVideoEncoderConfigurations><ProfileToken>high</ProfileToken></GetVideoEncoderConfigurations>",
+				"<GetCompatibleVideoEncoderConfigurations><ProfileToken>high</ProfileToken></GetCompatibleVideoEncoderConfigurations>",
+				"<GetProfile><ProfileToken>high</ProfileToken></GetProfile>",
+			} {
+				r := run(op)
+				check(r, `token="encoder-high"`, "<tt:Width>1920<", "<tt:BitrateLimit>4000<", "<tt:FrameRateLimit>15<")
+				if strings.Contains(r, "encoder-low") || strings.Contains(r, `token="encoder"`) {
+					t.Errorf("unexpected encoder in %s", r)
+				}
+			}
+			opt := run("<GetVideoEncoderConfigurationOptions><ConfigurationToken>encoder-low</ConfigurationToken></GetVideoEncoderConfigurationOptions>")
+			check(opt, "<tt:Width>320<")
+			if strings.Contains(opt, "<tt:Width>640<") {
+				t.Errorf("wrong options in %s", opt)
+			}
+			check(run("<GetStreamUri/>"), ">rtsp://192.0.2.30:8554/yard<")
+			check(run("<GetStreamUri><ProfileToken>low</ProfileToken></GetStreamUri>"), ">rtsp://192.0.2.30:8554/yard/low<")
+			check(run("<GetSnapshotUri><ProfileToken>high</ProfileToken></GetSnapshotUri>"), ">http://192.0.2.30:8443/snapshot.jpg?profile=high<")
+			check(run("<GetSnapshotUri><ProfileToken>main</ProfileToken></GetSnapshotUri>"), ">http://192.0.2.30:8443/snapshot.jpg<")
+			if service == "media2" {
+				check(run("<GetVideoEncoderInstances><ConfigurationToken>source</ConfigurationToken></GetVideoEncoderInstances>"), "<tr2:Total>3<")
+				filtered := run("<GetProfiles><Token>low</Token><Type>VideoEncoder</Type></GetProfiles>")
+				check(filtered, `Profiles token="low"`, `token="encoder-low"`)
+				if strings.Contains(filtered, "<tr2:VideoSource ") || strings.Count(filtered, "Profiles token=") != 1 {
+					t.Fatalf("ignored Media2 profile selector: %s", filtered)
+				}
+			} else {
+				check(run("<GetGuaranteedNumberOfVideoEncoderInstances><ConfigurationToken>source</ConfigurationToken></GetGuaranteedNumberOfVideoEncoderInstances>"), "<trt:H264>3<")
+			}
+			for _, op := range []string{
+				"<GetProfiles><Token>unknown</Token></GetProfiles>",
+				"<GetStreamUri><ProfileToken>../low</ProfileToken></GetStreamUri>",
+				"<GetSnapshotUri><ProfileToken>main</ProfileToken><Token>high</Token></GetSnapshotUri>",
+				"<GetVideoSourceConfiguration><ConfigurationToken>encoder</ConfigurationToken></GetVideoSourceConfiguration>",
+				"<GetVideoEncoderConfigurationOptions><ConfigurationToken>bad</ConfigurationToken></GetVideoEncoderConfigurationOptions>",
+				"<GetVideoEncoderConfigurations><ConfigurationToken>encoder-high</ConfigurationToken><ProfileToken>low</ProfileToken></GetVideoEncoderConfigurations>",
+			} {
+				check(call(t, h, path, op, 500), "<s:Fault>")
+			}
+		})
+	}
+}
+
+func TestProfileSnapshots(t *testing.T) {
+	h := New(multiConfig())
+	for _, tc := range []struct {
+		query string
+		code  int
+		want  string
+	}{
+		{"", 200, "default JPEG"}, {"?profile=main", 200, "default JPEG"},
+		{"?profile=high", 200, "high JPEG"}, {"?profile=low", 503, ""},
+		{"?profile=bogus", 404, ""}, {"?profile=", 400, ""}, {"?profile=high&profile=main", 400, ""},
+	} {
+		path := "/snapshot.jpg" + tc.query
+		challenge := request(h, "GET", path, "", "")
+		if challenge.Code != 401 {
+			t.Fatalf("anonymous request to %s got %d", path, challenge.Code)
+		}
+		nonce := digestFields(challenge.Header().Get("WWW-Authenticate"))["nonce"]
+		ha1 := md5hex("viewer:Rosetta Cam:" + h.cfg.Password)
+		digest := md5hex(ha1 + ":" + nonce + ":00000001:abcdef:auth:" + md5hex("GET:"+path))
+		auth := fmt.Sprintf(`Digest username="viewer", realm="Rosetta Cam", nonce="%s", uri="%s", qop=auth, nc=00000001, cnonce="abcdef", response="%s"`, nonce, path, digest)
+		if request(h, "GET", path+"?changed=1", "", auth).Code != 401 {
+			t.Fatal("changed URI accepted")
+		}
+		w := request(h, "GET", path, "", auth)
+		if w.Code != tc.code || tc.want != "" && w.Body.String() != tc.want {
+			t.Fatalf("snapshot %s got %d %q", path, w.Code, w.Body.String())
+		}
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,12 +25,21 @@ const (
 	maxRequest       = 64 << 10
 )
 
-// Config contains stable camera identity, externally visible URLs and a
-// snapshot callback that returns a cached JPEG without acquiring a lease.
+// Profile describes one fixed H.264 output and its passive JPEG snapshot.
+type Profile struct {
+	Token, Name, StreamURL          string
+	Width, Height, FPS, BitrateKbps int
+	Snapshot                        func() []byte
+}
+
+// Config contains stable camera identity and externally visible URLs.
+// Profiles are in discovery order with the main profile first. An empty
+// slice uses the legacy single-stream settings directly on Config.
 type Config struct {
 	ID, Name, UUID, MAC, Host, BaseURL, StreamURL, Username, Password string
 	Width, Height, FPS, BitrateKbps                                   int
 	Snapshot                                                          func() []byte
+	Profiles                                                          []Profile
 }
 
 type Handler struct {
@@ -38,6 +49,14 @@ type Handler struct {
 }
 
 func New(cfg Config) *Handler {
+	if len(cfg.Profiles) == 0 {
+		cfg.Profiles = []Profile{{
+			Token: "main", Name: cfg.Name, StreamURL: cfg.StreamURL, Snapshot: cfg.Snapshot,
+			Width: cfg.Width, Height: cfg.Height, FPS: cfg.FPS, BitrateKbps: cfg.BitrateKbps,
+		}}
+	} else {
+		cfg.Profiles = slices.Clone(cfg.Profiles)
+	}
 	return &Handler{cfg: cfg, auth: authState{challenges: make(map[string]*challenge), tokens: make(map[string]time.Time)}, events: eventState{subs: make(map[string]*subscription)}}
 }
 
@@ -47,6 +66,7 @@ type operation struct {
 	XMLName                                          xml.Name
 	IncludeCapability                                bool
 	Category                                         []string
+	Type                                             []string
 	ProfileToken, ConfigurationToken, Token          string
 	InitialTerminationTime, TerminationTime, Timeout string
 	MessageLimit                                     int
@@ -126,11 +146,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.unauthorized(w)
 			return
 		}
-		if h.cfg.Snapshot == nil {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		tokens, specified := query["profile"]
+		if err != nil || specified && (len(tokens) != 1 || tokens[0] == "") {
+			http.Error(w, "invalid profile", http.StatusBadRequest)
+			return
+		}
+		profile, ok := h.profile(query.Get("profile"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if profile.Snapshot == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		b := h.cfg.Snapshot()
+		b := profile.Snapshot()
 		if len(b) == 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
