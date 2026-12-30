@@ -114,6 +114,30 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 			t.Fatal(err)
 		}
 		cards := []*statusCard{generic[rc.Sleeping], generic[rc.Waking], generic[rc.Unavailable], &pair.sleeping, &pair.waking}
+		// Decode a recalibrated pair too. Both phases must use their own
+		// cached JPEG without changing the previous pair or its snapshots.
+		if fps == 15 {
+			old := k
+			old.FPS = 10
+			original, err := buildViewCards(t.Context(), old, picture.Live("yard", 2), false, "SINCE 19:01")
+			if err != nil {
+				t.Fatal(err)
+			}
+			retimed, err := original.retime(t.Context(), k, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, state := range []rc.State{rc.Sleeping, rc.Waking} {
+				before, after := original.forState(state), retimed.forState(state)
+				for side := range after {
+					if len(before[side].loop) != old.FPS || len(after[side].loop) != fps ||
+						&before[side].jpeg[0] != &after[side].jpeg[0] {
+						t.Fatalf("retime changed %s phase %d snapshot or failed to separate loops", state, side)
+					}
+				}
+				cards = append(cards, after)
+			}
+		}
 		for _, sparse := range []bool{false, true} {
 			var video bytes.Buffer
 			var status statusCadence

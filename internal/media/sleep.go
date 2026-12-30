@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/draw"
 	"image/jpeg"
 	"log"
 	"sync"
@@ -191,23 +190,7 @@ func (c *viewCards) retime(ctx context.Context, k profile, fallback bool) (*view
 		return nil, nil
 	}
 	out := *c
-	for _, card := range []*statusCard{&out.sleeping, &out.waking} {
-		src, err := jpeg.Decode(bytes.NewReader(card[0].jpeg))
-		if err != nil {
-			return nil, err
-		}
-		art := image.NewRGBA(src.Bounds())
-		draw.Draw(art, art.Bounds(), src, src.Bounds().Min, draw.Src)
-		updated, err := encodeStatus(ctx, k, art, fallback)
-		if err != nil {
-			return nil, err
-		}
-		for side := range card {
-			updated[side].jpeg = card[side].jpeg
-		}
-		*card = updated
-	}
-	return &out, nil
+	return out.encode(ctx, k, fallback, nil, nil)
 }
 
 func buildViewCards(ctx context.Context, k profile, data []byte, fallback bool, subtitle string) (*viewCards, error) {
@@ -227,26 +210,26 @@ func buildViewCards(ctx context.Context, k profile, data []byte, fallback bool, 
 		return nil, err
 	}
 	sleeping, waking := picture.RenderStatusPair(src, k.Width, k.Height, subtitle)
-	var card viewCards
-	var err error
-	if card.sleeping, err = encodeStatus(ctx, k, sleeping, fallback); err != nil {
-		return nil, err
-	}
-	if card.waking, err = encodeStatus(ctx, k, waking, fallback); err != nil {
-		return nil, err
-	}
-	return &card, nil
+	return new(viewCards).encode(ctx, k, fallback, sleeping, waking)
 }
 
-func encodeStatus(ctx context.Context, k profile, art *image.RGBA, fallback bool) (statusCard, error) {
-	if err := ctx.Err(); err != nil {
-		return statusCard{}, err
+// Retry the entire pair on one backend. No partially encoded card is
+// published, and the previous pair remains available during preparation.
+func (c *viewCards) encode(ctx context.Context, k profile, fallback bool, sleeping, waking *image.RGBA) (*viewCards, error) {
+	build := func(e *cardEncoder) error {
+		if err := e.encode(&c.sleeping, sleeping); err != nil {
+			return err
+		}
+		return e.encode(&c.waking, waking)
 	}
-	card, err := encodeCard(ctx, k, art)
+	err := withCardEncoder(ctx, k, build)
 	if err != nil && ctx.Err() == nil && k.backend == "intel" && fallback {
-		log.Printf("Intel status card unavailable (%v), switching to software for this card", err)
+		log.Printf("Intel status cards unavailable (%v), switching to software for this pair", err)
 		k.backend, k.device = "software", ""
-		card, err = encodeCard(ctx, k, art)
+		err = withCardEncoder(ctx, k, build)
 	}
-	return card, err
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }

@@ -94,60 +94,88 @@ var statusLabels = map[rc.State]string{
 
 func prepare(ctx context.Context, k profile) (clips, error) {
 	result := make(clips)
-	for state, label := range statusLabels {
-		card, err := encodeCard(ctx, k, picture.RenderSlate(label, k.Width, k.Height))
-		if err != nil {
-			return nil, fmt.Errorf("prepare %s %s stream: %w", k.backend, state, err)
+	err := withCardEncoder(ctx, k, func(e *cardEncoder) error {
+		for _, state := range []rc.State{rc.Sleeping, rc.Waking, rc.Unavailable} {
+			card := new(statusCard)
+			if err := e.encode(card, picture.RenderSlate(statusLabels[state], k.Width, k.Height)); err != nil {
+				return fmt.Errorf("prepare %s stream: %w", state, err)
+			}
+			result[state] = card
 		}
-		result[state] = &card
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
 
-// encodeCard takes ownership of the canvas. Both positions use a single
-// native worker, including when the profile uses hardware acceleration.
-func encodeCard(ctx context.Context, k profile, art *image.RGBA) (statusCard, error) {
+// A batch shares one short-lived worker and hardware context. Every phase
+// starts with a forced IDR so the cached loops can play in any order.
+type cardEncoder struct {
+	*native
+	hideIndicator bool
+}
+
+func withCardEncoder(ctx context.Context, k profile, build func(*cardEncoder) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	n, err := startNative(ctx, k.Config, k.backend, k.device)
 	if err != nil {
-		return statusCard{}, err
+		return err
 	}
-	var card statusCard
+	err = build(&cardEncoder{native: n, hideIndicator: k.hideIndicator})
+	diagnostic := n.close()
+	if err != nil {
+		return fmt.Errorf("encode %s status cards: %w %s", k.backend, err, diagnostic)
+	}
+	return nil
+}
+
+// New artwork goes through lossless PNG. When only the frame rate changes,
+// pass nil to rebuild the loops directly from the cached phase JPEGs.
+func (e *cardEncoder) encode(card *statusCard, art *image.RGBA) error {
 	for side := range card {
-		if !k.hideIndicator {
+		if art != nil && !e.hideIndicator {
 			picture.DrawHeartbeat(art, side == 1)
 		}
-		card[side], err = n.encodePhase(art)
+		phase, err := e.encodePhase(art, card[side].jpeg)
 		if err != nil {
-			break
+			return err
 		}
-		if k.hideIndicator {
+		card[side] = phase
+		if e.hideIndicator {
 			// Both positions share the same immutable video and snapshot.
 			card[1] = card[0]
 			break
 		}
 	}
-	diagnostic := n.close()
-	if err != nil {
-		return statusCard{}, fmt.Errorf("encode card: %w %s", err, diagnostic)
-	}
-	return card, nil
+	return nil
 }
 
-func (n *native) encodePhase(art *image.RGBA) (statusPhase, error) {
-	var pngData, snap bytes.Buffer
-	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := encoder.Encode(&pngData, art); err != nil {
-		return statusPhase{}, err
+func (e *cardEncoder) encodePhase(art *image.RGBA, snapshot []byte) (statusPhase, error) {
+	if art == nil {
+		if _, err := e.exchange(feedJPEG, snapshot); err != nil {
+			return statusPhase{}, err
+		}
+	} else {
+		var pngData, snap bytes.Buffer
+		encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+		if err := encoder.Encode(&pngData, art); err != nil {
+			return statusPhase{}, err
+		}
+		if _, err := e.exchange(feedPNG, pngData.Bytes()); err != nil {
+			return statusPhase{}, err
+		}
+		if err := jpeg.Encode(&snap, art, &jpeg.Options{Quality: 88}); err != nil {
+			return statusPhase{}, err
+		}
+		snapshot = snap.Bytes()
 	}
-	if _, err := n.exchange(feedPNG, pngData.Bytes()); err != nil {
-		return statusPhase{}, err
-	}
-	if err := jpeg.Encode(&snap, art, &jpeg.Options{Quality: 88}); err != nil {
-		return statusPhase{}, err
-	}
-	phase := statusPhase{loop: make([]h264.AnnexB, n.fps), jpeg: snap.Bytes()}
+	phase := statusPhase{loop: make([]h264.AnnexB, e.fps), jpeg: snapshot}
 	for i := range phase.loop {
-		au, err := n.encodeTick(i == 0)
+		au, err := e.encodeTick(i == 0)
 		if err != nil {
 			return statusPhase{}, err
 		}

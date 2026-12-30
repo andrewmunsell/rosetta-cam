@@ -149,8 +149,7 @@ func TestSoftwareReplayAfterDeviceFailure(t *testing.T) {
 	script := `#!/bin/sh
 if [ "$5" = intel ]; then
   if [ -f "` + dir + `/ready" ]; then exit 1; fi
-  echo warm >> "` + dir + `/count"
-  if [ "$(wc -l < "` + dir + `/count")" -ge 3 ]; then touch "` + dir + `/ready"; fi
+  touch "` + dir + `/ready"
 fi
 exec "` + exe + `" "$1" "$2" "$3" "$4" software -
 `

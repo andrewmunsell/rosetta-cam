@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
-	"rosettacam/internal/picture"
+	rc "rosettacam"
 )
 
 func TestVariableTiming(t *testing.T) {
@@ -68,11 +68,11 @@ func TestVariableTiming(t *testing.T) {
 
 func TestVariableTimingWorker(t *testing.T) {
 	requireWorker(t)
-	card, err := encodeCard(t.Context(), profile{Config: small, backend: "software"}, picture.RenderSlate("Camera sleeping", small.Width, small.Height))
+	cards, err := prepare(t.Context(), profile{Config: small, backend: "software"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	frames := card[0].loop
+	frames := cards[rc.Sleeping][0].loop
 	if _, ok := variableTiming(frames[1]); ok {
 		t.Fatal("accepted a P frame")
 	}
