@@ -1,4 +1,4 @@
-// Package rtsp serves one camera's continuous H.264 feed over RTSP/TCP.
+// Package rtsp serves one camera's continuous H.264 profiles over RTSP/TCP.
 // Readers subscribe to the output without issuing camera wake requests.
 package rtsp
 
@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
@@ -22,14 +24,21 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 )
 
-// Server owns a single authenticated RTSP mount and its RTP timeline.
+// Server owns one listener and an immutable set of authenticated RTSP mounts.
 type Server struct {
-	srv      *gortsplib.Server
-	path     string
-	username string
-	password string
-	ready    chan struct{}
+	srv       *gortsplib.Server
+	primary   string
+	mounts    map[string]*mount
+	username  string
+	password  string
+	ready     chan struct{}
+	pending   atomic.Int64
+	closeOnce sync.Once
+}
 
+// Each profile has its own codec parameters, RTP sequence and clock.
+// Publishing a large keyframe does not hold a lock on any other profile.
+type mount struct {
 	mu        sync.Mutex
 	closed    bool
 	stream    *gortsplib.ServerStream
@@ -43,19 +52,35 @@ type Server struct {
 // Start serves an absolute mount path such as /yard. On success the server
 // owns the TCP listener. RTP and RTCP are interleaved on the RTSP connection.
 func Start(listener net.Listener, path, username, password string) (*Server, error) {
-	if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") || strings.ContainsAny(path, "?#") {
-		return nil, errors.New("invalid RTSP mount path")
+	return StartMulti(listener, []string{path}, username, password)
+}
+
+// StartMulti serves independent profiles on a single authenticated listener.
+// The first path is the default for Publish. PublishPath selects any mount.
+func StartMulti(listener net.Listener, paths []string, username, password string) (*Server, error) {
+	if len(paths) == 0 {
+		return nil, errors.New("at least one RTSP mount required")
 	}
 	if username == "" || password == "" {
 		return nil, errors.New("RTSP credentials required")
 	}
 	s := &Server{
-		path:      path,
-		username:  username,
-		password:  password,
-		ready:     make(chan struct{}),
-		timestamp: rand.Uint32(),
+		primary:  paths[0],
+		mounts:   make(map[string]*mount, len(paths)),
+		username: username,
+		password: password,
+		ready:    make(chan struct{}),
 	}
+	for _, name := range paths {
+		if !path.IsAbs(name) || name == "/" || path.Clean(name) != name || strings.ContainsAny(name, "?#") {
+			return nil, errors.New("invalid RTSP mount path")
+		}
+		if _, ok := s.mounts[name]; ok {
+			return nil, fmt.Errorf("duplicate RTSP mount %q", name)
+		}
+		s.mounts[name] = &mount{timestamp: rand.Uint32()}
+	}
+	s.pending.Store(int64(len(paths)))
 	s.srv = &gortsplib.Server{
 		Handler:     s,
 		RTSPAddress: listener.Addr().String(),
@@ -69,7 +94,7 @@ func Start(listener net.Listener, path, username, password string) (*Server, err
 	return s, nil
 }
 
-// Ready closes when the first keyframe and its codec parameters are available.
+// Ready closes once every mount has a complete keyframe and codec parameters.
 func (s *Server) Ready() <-chan struct{} { return s.ready }
 
 // Wait returns the listener error, or nil for a normal Close.
@@ -83,60 +108,69 @@ func (s *Server) Wait() error {
 
 // Close disconnects all readers and stops the listener.
 func (s *Server) Close() {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	s.closed = true
-	stream := s.stream
-	s.mu.Unlock()
-
-	// Let in-flight RTSP handlers acquire the lock while shutting down.
-	s.srv.Close()
-	if stream != nil {
-		stream.Close()
-	}
+	s.closeOnce.Do(func() {
+		for _, m := range s.mounts {
+			m.mu.Lock()
+			m.closed = true
+			m.mu.Unlock()
+		}
+		// Let in-flight RTSP handlers acquire their mount locks during shutdown.
+		s.srv.Close()
+		for _, m := range s.mounts {
+			if m.stream != nil {
+				m.stream.Close()
+			}
+		}
+	})
 }
 
 // Publish accepts a complete access unit of immutable NAL units without
 // start codes. PTS uses a 90 kHz clock. The encoder must repeat SPS/PPS on
 // each IDR and keep the same profile for the life of the server.
 func (s *Server) Publish(au [][]byte, pts int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	return s.PublishPath(s.primary, au, pts)
+}
+
+// PublishPath publishes one access unit on the specified profile only.
+func (s *Server) PublishPath(path string, au [][]byte, pts int64) error {
+	m := s.mounts[path]
+	if m == nil {
+		return fmt.Errorf("unknown RTSP mount %q", path)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
 		return net.ErrClosed
 	}
 	if len(au) == 0 {
 		return errors.New("empty H.264 access unit")
 	}
-	if err := s.updateParameters(au); err != nil || s.stream == nil {
+	if err := m.updateParameters(s.srv, au); err != nil || m.stream == nil {
 		return err
 	}
-	packets, err := s.encoder.Encode(au)
+	packets, err := m.encoder.Encode(au)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	first := s.lastNTP.IsZero()
+	first := m.lastNTP.IsZero()
 	if !first {
-		delta := pts - s.lastPTS
+		delta := pts - m.lastPTS
 		if delta <= 0 {
 			// An encoder restart resets PTS. Bridge only that gap using
 			// elapsed time, then resume the encoder's exact frame cadence.
-			delta = max(1, int64(now.Sub(s.lastNTP)*9/(100*time.Microsecond)))
+			delta = max(1, int64(now.Sub(m.lastNTP)*9/(100*time.Microsecond)))
 		}
-		s.timestamp += uint32(delta)
+		m.timestamp += uint32(delta)
 	}
 	for _, packet := range packets {
-		packet.Timestamp = s.timestamp
-		if err := s.stream.WritePacketRTPWithNTP(s.media, packet, now); err != nil {
+		packet.Timestamp = m.timestamp
+		if err := m.stream.WritePacketRTPWithNTP(m.media, packet, now); err != nil {
 			return err
 		}
 	}
-	s.lastPTS, s.lastNTP = pts, now
-	if first {
+	m.lastPTS, m.lastNTP = pts, now
+	if first && s.pending.Add(-1) == 0 {
 		close(s.ready)
 	}
 	return nil
@@ -145,7 +179,7 @@ func (s *Server) Publish(au [][]byte, pts int64) error {
 // A fallback encoder may signal different parameters for the same output
 // profile. Existing readers receive them in-band. New readers also need the
 // current sets in DESCRIBE, without replacing the stream or RTP clock.
-func (s *Server) updateParameters(au [][]byte) error {
+func (m *mount) updateParameters(srv *gortsplib.Server, au [][]byte) error {
 	var sps, pps []byte
 	var idr bool
 	for _, nal := range au {
@@ -164,8 +198,8 @@ func (s *Server) updateParameters(au [][]byte) error {
 	if !idr || sps == nil || len(pps) < 2 {
 		return nil
 	}
-	if s.stream != nil {
-		current := s.media.Formats[0].(*format.H264)
+	if m.stream != nil {
+		current := m.media.Formats[0].(*format.H264)
 		if bytes.Equal(sps, current.SPS) && bytes.Equal(pps, current.PPS) {
 			return nil
 		}
@@ -174,10 +208,10 @@ func (s *Server) updateParameters(au [][]byte) error {
 	if err := params.Unmarshal(sps); err != nil {
 		return fmt.Errorf("invalid H.264 SPS: %w", err)
 	}
-	if s.stream != nil {
-		current := s.media.Formats[0].(*format.H264)
+	if m.stream != nil {
+		current := m.media.Formats[0].(*format.H264)
 		current.SPS, current.PPS = sps, pps
-		s.stream.ReloadDesc()
+		m.stream.ReloadDesc()
 		return nil
 	}
 	f := &format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}
@@ -187,13 +221,13 @@ func (s *Server) updateParameters(au [][]byte) error {
 	}
 	media := &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{f}}
 	stream := &gortsplib.ServerStream{
-		Server: s.srv,
+		Server: srv,
 		Desc:   &description.Session{Medias: []*description.Media{media}},
 	}
 	if err := stream.Initialize(); err != nil {
 		return err
 	}
-	s.encoder, s.media, s.stream = encoder, media, stream
+	m.encoder, m.media, m.stream = encoder, media, stream
 	return nil
 }
 
@@ -201,15 +235,16 @@ func (s *Server) lookup(conn *gortsplib.ServerConn, req *base.Request, path stri
 	if !conn.VerifyCredentials(req, s.username, s.password) {
 		return &base.Response{StatusCode: base.StatusUnauthorized}, nil, liberrors.ErrServerAuth{}
 	}
-	if path != s.path {
+	m := s.mounts[path]
+	if m == nil {
 		return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stream == nil || s.closed {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stream == nil || m.closed {
 		return &base.Response{StatusCode: base.StatusServiceUnavailable}, nil, nil
 	}
-	return &base.Response{StatusCode: base.StatusOK}, s.stream, nil
+	return &base.Response{StatusCode: base.StatusOK}, m.stream, nil
 }
 
 func (s *Server) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {

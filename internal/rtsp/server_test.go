@@ -7,6 +7,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,14 +215,19 @@ func TestDescribe(t *testing.T) {
 
 func play(t *testing.T, addr string) <-chan *rtp.Packet {
 	t.Helper()
-	c, u := client(t, "reader:pass@"+addr+"/yard")
+	return playPath(t, addr, "/yard", keyframe)
+}
+
+func playPath(t *testing.T, addr, path string, params [][]byte) <-chan *rtp.Packet {
+	t.Helper()
+	c, u := client(t, "reader:pass@"+addr+path)
 	desc, _, err := c.Describe(u)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var f *format.H264
 	media := desc.FindFormat(&f)
-	if media == nil || !bytes.Equal(f.SPS, keyframe[0]) || !bytes.Equal(f.PPS, keyframe[1]) {
+	if media == nil || !bytes.Equal(f.SPS, params[0]) || !bytes.Equal(f.PPS, params[1]) {
 		t.Fatal("missing H.264 codec parameters in SDP")
 	}
 	if _, err := c.Setup(desc.BaseURL, media, 0, 0); err != nil {
@@ -233,6 +239,110 @@ func play(t *testing.T, addr string) <-chan *rtp.Packet {
 		t.Fatal(err)
 	}
 	return packets
+}
+
+func TestMultipleMounts(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+	for _, paths := range [][]string{nil, {"yard"}, {"/yard", "/yard"}, {"/yard", "/yard/"}, {"/yard/../other"}, {"/yard?x"}} {
+		if bad, err := rtsp.StartMulti(ln, paths, "reader", "pass"); err == nil {
+			bad.Close()
+			t.Fatalf("accepted invalid mounts %v", paths)
+		}
+	}
+	s, err := rtsp.StartMulti(ln, []string{"/yard", "/yard/low"}, "reader", "pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.PublishPath("/yard/unknown", keyframe, 0); err == nil {
+		t.Fatal("published on an unconfigured mount")
+	}
+	for _, pts := range []int64{0, 9000} {
+		if err := s.Publish(keyframe, pts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PublishPath("/yard/low", predicted, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Ready():
+		t.Fatal("server became ready without a keyframe for each profile")
+	default:
+	}
+	for _, tc := range []struct {
+		target string
+		want   base.StatusCode
+	}{
+		{addr + "/yard/low", base.StatusUnauthorized},
+		{"reader:pass@" + addr + "/yard/low", base.StatusServiceUnavailable},
+		{"reader:pass@" + addr + "/yard/unknown", base.StatusNotFound},
+	} {
+		c, u := client(t, tc.target)
+		if _, res, err := c.Describe(u); err == nil || res == nil || res.StatusCode != tc.want {
+			t.Fatalf("want %d, got %v, %v", tc.want, res, err)
+		}
+	}
+	second := [][]byte{bytes.Clone(keyframe[0]), keyframe[1], keyframe[2]}
+	second[0][3]++ // distinguish the profiles' SPS levels in SDP and RTP
+	if err := s.PublishPath("/yard/low", second, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Ready():
+	default:
+		t.Fatal("server did not become ready after both initial keyframes")
+	}
+
+	profiles := []struct {
+		path   string
+		au     [][]byte
+		step   int64
+		reader <-chan *rtp.Packet
+	}{
+		{"/yard", keyframe, 9000, play(t, addr)},
+		{"/yard/low", second, 18000, playPath(t, addr, "/yard/low", second)},
+	}
+	var wg sync.WaitGroup
+	for _, profile := range profiles {
+		wg.Go(func() {
+			for i := int64(2); i < 6; i++ {
+				if err := s.PublishPath(profile.path, profile.au, i*profile.step); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, profile := range profiles {
+		decoder, err := (&format.H264{PacketizationMode: 1}).CreateDecoder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var prev *rtp.Packet
+		for range 4 {
+			p := receive(t, profile.reader)
+			au, _, err := decoder.Decode2(p)
+			if err != nil || !reflect.DeepEqual(au, profile.au) {
+				t.Fatalf("%s: unexpected access unit %x, %v", profile.path, au, err)
+			}
+			if prev != nil && (p.SequenceNumber != prev.SequenceNumber+1 ||
+				p.Timestamp-prev.Timestamp != uint32(profile.step) || p.SSRC != prev.SSRC) {
+				t.Fatalf("%s: RTP timeline discontinuity", profile.path)
+			}
+			prev = p
+		}
+	}
+	s.Close()
+	if err := s.PublishPath("/yard/low", predicted, 0); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("secondary publish after close: %v", err)
+	}
 }
 
 func TestTwoReadersAndEncoderRestart(t *testing.T) {
