@@ -162,7 +162,7 @@ simulation:
 	input := sim.NewRecorder(64)
 	binding.Adapter = struct {
 		*sim.Recorder
-		rc.AutoFrameRate
+		rc.MeasurementPreference
 		rc.StatusPreference
 		rc.BackgroundRenderer
 	}{input, device, device, device}
@@ -178,8 +178,8 @@ simulation:
 			sleeping++
 		}
 	}
-	if u, ok := input.Latest("yard"); !ok || u.SourceFPS != 20 || sleeping != 1 {
-		t.Fatalf("got %d fps and %d sleeping updates, want 20 fps and one sleeping update", u.SourceFPS, sleeping)
+	if u, ok := input.Latest("yard"); !ok || u.Measured.FPS != 20 || sleeping != 1 {
+		t.Fatalf("got %d fps and %d sleeping updates, want 20 fps and one sleeping update", u.Measured.FPS, sleeping)
 	}
 }
 

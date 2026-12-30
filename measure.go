@@ -9,39 +9,58 @@ import (
 // number of pictures even though it needs no timing estimate.
 const rateIntervals = 6
 
-// A meter belongs to one camera quality. Keep complete size pairs so a
-// change in aspect ratio can never synthesize a resolution the source lacks.
+// Each input quality has a single sampling window, shared by all requested
+// measurements. Complete values survive session boundaries. The remaining
+// work can continue on the next pull without touching locked values.
 type streamMeter struct {
-	rate          *rateMeter
-	size, largest image.Point
-	frames        int
+	pending  MeasurementRequest
+	measured StreamMeasurements
+	rate     rateMeter
+	largest  image.Point
+	frames   int
 }
 
+// Only the initial frame-rate estimate may extend a private capture.
 func (m *streamMeter) observe(frame Frame, at time.Time, independent bool) bool {
-	pending := m.rate != nil && m.rate.fps == 0 && m.rate.observe(frame, at) == 0
-	if m.size.X == 0 {
-		if independent {
-			w, h := sourceDimensions(frame)
-			if w*h > m.largest.X*m.largest.Y {
-				m.largest = image.Pt(w, h)
-			}
-		}
-		m.frames++
-		if !pending && (m.rate != nil || m.frames >= 2*rateIntervals+1) {
-			m.lockSize()
+	if m.pending == 0 {
+		return false
+	}
+	if m.pending&MeasureResolution != 0 && independent {
+		w, h := sourceDimensions(frame)
+		// Compare whole pictures. Never combine axes from different sizes.
+		if w*h > m.largest.X*m.largest.Y {
+			m.largest = image.Pt(w, h)
 		}
 	}
-	// A private capture never waits for extra frames just to learn size.
-	return pending
+	m.frames++
+	if m.pending&MeasureFrameRate != 0 {
+		if m.rate.observe(frame, at) == 0 {
+			return true
+		}
+		m.measured.FPS = m.rate.fps
+		m.pending &^= MeasureFrameRate
+	}
+	if m.frames >= 2*rateIntervals+1 || m.measured.FPS != 0 {
+		m.finish()
+	}
+	return false
 }
 
-// A short stream still provides an exact size. Keep it across sessions,
-// even when FPS needs another attempt before a profile can be published.
-func (m *streamMeter) lockSize() {
-	if m.size.X == 0 {
-		m.size = m.largest
-		m.frames, m.largest = 0, image.Point{}
+// Complete all requested measurements from the same sampling window.
+// A short pull can supply a size when no rate estimate is needed. If the
+// rate was still pending, discard the partial sample and try next session.
+func (m *streamMeter) finish() {
+	if m.pending&MeasureFrameRate == 0 && m.largest.X > 0 {
+		m.measured.Width, m.measured.Height = m.largest.X, m.largest.Y
+		m.pending &^= MeasureResolution
 	}
+	m.resetWindow()
+}
+
+// Incomplete samples cannot cross a loss of continuity. Keep locked values.
+func (m *streamMeter) resetWindow() {
+	m.frames, m.largest = 0, image.Point{}
+	m.rate.reset()
 }
 
 // StreamSamples collects input metadata for one private video operation.
@@ -53,12 +72,9 @@ type StreamSamples struct {
 func newStreamSamples(tracks map[string]*track) StreamSamples {
 	r := StreamSamples{inputs: make(map[string]*streamMeter)}
 	for quality, t := range tracks {
-		m := &streamMeter{size: t.size}
-		if t.rate != nil && t.rate.fps == 0 {
-			m.rate = new(rateMeter)
-		}
-		if m.size.X == 0 || m.rate != nil {
-			r.inputs[quality] = m
+		if t.pending != 0 {
+			sample := t.streamMeter
+			r.inputs[quality] = &sample
 		}
 	}
 	return r
@@ -78,22 +94,18 @@ func (r StreamSamples) Observe(quality string, frame Frame) bool {
 		independent, valid = true, validFrame(frame)
 	}
 	if !valid {
-		m.rate.reset()
-		return m.rate != nil && m.rate.fps == 0
+		m.resetWindow()
+		return m.pending&MeasureFrameRate != 0
 	}
 	return m.observe(frame, time.Now(), independent)
 }
 
 func (r StreamSamples) apply(tracks map[string]*track) {
 	for quality, m := range r.inputs {
-		t := tracks[quality]
-		if t.size.X == 0 {
-			m.lockSize()
-			t.size = m.size
-		}
-		if m.rate != nil && m.rate.fps != 0 && t.rate.fps == 0 {
-			t.rate.fps = m.rate.fps
-		}
+		// A private pull holds the source until it returns. Its measurements
+		// commit together only if the capture succeeded and was not cancelled.
+		m.finish()
+		tracks[quality].streamMeter = *m
 	}
 }
 
@@ -114,7 +126,7 @@ type rateMeter struct {
 }
 
 func (m *rateMeter) reset() {
-	if m != nil && m.fps == 0 {
+	if m.fps == 0 {
 		*m = rateMeter{}
 	}
 }

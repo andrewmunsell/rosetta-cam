@@ -225,3 +225,72 @@ func TestQualityJPEGClock(t *testing.T) {
 		}
 	})
 }
+
+type measuringRecorder struct {
+	*sim.Recorder
+	request rc.MeasurementRequest
+}
+
+func (r measuringRecorder) MeasureStream(_, _ string) rc.MeasurementRequest { return r.request }
+
+func TestSharedStreamMeasurements(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &qualityCamera{Camera: sim.NewCamera("yard", sim.CameraConfig{}), input: make(chan qualityFrame)}
+		sizes := measuringRecorder{sim.NewRecorder(64), rc.MeasureResolution}
+		rates := measuringRecorder{sim.NewRecorder(64), rc.MeasureFrameRate}
+		p := open(t, rc.Config{
+			Cameras: map[string]rc.Camera{"yard": {Adapter: c}},
+			Recorders: map[string]rc.Recorder{
+				"sizes": {Adapter: sizes, Cameras: []string{"yard"}, Qualities: []string{"high", "low"}},
+				"rates": {Adapter: rates, Cameras: []string{"yard"}, Qualities: []string{"high"}},
+			},
+		})
+		defer p.Close()
+		large := rc.Frame{JPEG: picture.SlateAt("Camera", 640, 360)}
+		small := rc.Frame{JPEG: picture.SlateAt("Camera", 160, 90)}
+		feed := func(n int, step time.Duration, first, rest rc.Frame) {
+			t.Helper()
+			must(t, p.Wake("yard", 5*sec))
+			for i := range n {
+				f := rest
+				if i == 0 {
+					f = first
+				}
+				c.input <- qualityFrame{"high", f}
+				c.input <- qualityFrame{"low", small}
+				time.Sleep(step)
+			}
+			must(t, p.Release("yard"))
+			synctest.Wait()
+		}
+		// Ignore a partial rate sample. Measure the two qualities
+		// independently and never follow a later, larger stream.
+		feed(3, 50*time.Millisecond, small, small)
+		if u, ok := rates.Latest("yard"); !ok || u.Measured != (rc.StreamMeasurements{}) {
+			t.Fatal("published a partial sample")
+		}
+		feed(15, 100*time.Millisecond, large, small)
+		feed(20, 50*time.Millisecond, rc.Frame{JPEG: picture.SlateAt("Camera", 800, 600)}, small)
+		want := map[string]rc.StreamMeasurements{
+			"high": {Width: 640, Height: 360, FPS: 10},
+			"low":  {Width: 160, Height: 90},
+		}
+		for _, r := range []measuringRecorder{sizes, rates} {
+			seenLow := false
+			for _, u := range r.History("yard") {
+				if u.Quality == "low" && u.Measured == want["low"] {
+					seenLow = true
+				}
+				if u.Measured != (rc.StreamMeasurements{}) && u.Measured != want[u.Quality] {
+					t.Fatalf("mixed or partial %q result %+v", u.Quality, u.Measured)
+				}
+			}
+			if seenLow != (r == sizes) {
+				t.Fatal("incorrect low quality measurement routing")
+			}
+			if u, err := r.Snapshot("yard"); err != nil || u.Measured != want["high"] {
+				t.Fatalf("missing shared measurement on %s: %+v (%v)", u.Quality, u.Measured, err)
+			}
+		}
+	})
+}

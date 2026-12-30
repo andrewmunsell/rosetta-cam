@@ -78,7 +78,7 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	// Measurements belong to an input, overrides to an output. Publish
 	// the complete sample together, including from private video pulls.
 	type input struct {
-		observed atomic.Pointer[Video]
+		observed atomic.Pointer[rc.StreamMeasurements]
 		outputs  []*media.Pipeline
 	}
 	byQuality := make(map[string]*input)
@@ -110,18 +110,16 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 		if source == nil {
 			return
 		}
-		if u.SourceFPS > 0 || u.SourceWidth > 0 {
-			old := source.observed.Load()
-			if old == nil || old.FPS != u.SourceFPS || old.Width != u.SourceWidth || old.Height != u.SourceHeight {
-				sample := &Video{Width: u.SourceWidth, Height: u.SourceHeight, FPS: u.SourceFPS}
-				if sample.Width != 0 && (old == nil || old.Width == 0) {
-					log.Printf("camera=%s sourceQuality=%s measuredResolution=%dx%d", d.camera, quality, sample.Width, sample.Height)
-				}
-				if sample.FPS != 0 && (old == nil || old.FPS == 0) {
-					log.Printf("camera=%s sourceQuality=%s measuredFPS=%d autoFPS=%d", d.camera, quality, sample.FPS, min(media.MaxFPS, sample.FPS))
-				}
-				source.observed.Store(sample)
+		if old := source.observed.Load(); u.Measured != (rc.StreamMeasurements{}) && (old == nil || *old != u.Measured) {
+			// Keep the frame itself out of the shared measurement cache.
+			sample := u.Measured
+			if sample.Width > 0 && (old == nil || old.Width == 0) {
+				log.Printf("camera=%s sourceQuality=%s measuredResolution=%dx%d", d.camera, quality, sample.Width, sample.Height)
 			}
+			if sample.FPS > 0 && (old == nil || old.FPS == 0) {
+				log.Printf("camera=%s sourceQuality=%s measuredFPS=%d autoFPS=%d", d.camera, quality, sample.FPS, min(media.MaxFPS, sample.FPS))
+			}
+			source.observed.Store(&sample)
 		}
 		for _, pipeline := range source.outputs {
 			pipeline.Submit(u)
@@ -173,7 +171,7 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 				dynamic = nil
 			}
 			timing := media.Timing{Dynamic: dynamic}
-			if profile := d.profiles[i]; profile.measureFPS || profile.measureSize {
+			if profile := d.profiles[i]; profile.measure != 0 {
 				source := byQuality[profile.SourceQuality]
 				timing.Calibration = func() (Video, bool) {
 					return profile.calibrated(source.observed.Load())

@@ -229,8 +229,7 @@ func (c *source) stop() {
 	for _, t := range c.tracks {
 		t.frame = Frame{}
 		t.lastFrame = time.Time{}
-		t.lockSize()
-		t.rate.reset()
+		t.finish()
 		t.discontinuity = false
 	}
 	c.lastFrame = time.Time{}
@@ -263,7 +262,7 @@ func (c *source) status(t *track, now time.Time, policy Policy) (State, string) 
 		return Waking, ""
 	case now.Sub(t.lastFrame) >= policy.StallTimeout:
 		t.frame, t.discontinuity = Frame{}, true
-		t.rate.reset()
+		t.resetWindow()
 		return Unavailable, "stalled"
 	default:
 		return Live, ""
@@ -372,7 +371,7 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 					!t.discontinuity && now.Sub(t.lastFrame) < p.policy.StallTimeout
 			}
 			if !valid {
-				t.rate.reset()
+				t.resetWindow()
 				if v != nil {
 					t.discontinuity = true
 				}

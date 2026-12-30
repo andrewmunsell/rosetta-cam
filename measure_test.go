@@ -142,7 +142,7 @@ func TestRateMeterIdenticalJPEG(t *testing.T) {
 func TestMaximumResolutionAndRateShareSampleWindow(t *testing.T) {
 	// The first run of timestamps is unstable. The largest picture arrives
 	// after the nominal 13 frames but before the actual rate lock.
-	m := streamMeter{rate: new(rateMeter)}
+	m := streamMeter{pending: MeasureFrameRate | MeasureResolution}
 	var stamp time.Duration
 	for i := range 32 {
 		stamp += 100 * time.Millisecond
@@ -159,8 +159,8 @@ func TestMaximumResolutionAndRateShareSampleWindow(t *testing.T) {
 			w, h = 1280, 720 // after lock
 		}
 		m.observe(Frame{JPEG: picture.SlateAt("Source", w, h)}, time.Unix(1, 0).Add(stamp), true)
-		if i < 18 && (m.size.X != 0 || m.rate.fps != 0) || i >= 18 && (m.size.X != 640 || m.size.Y != 400 || m.rate.fps != 10) {
-			t.Fatalf("frame %d: got %v at %d fps", i, m.size, m.rate.fps)
+		if i < 18 && (m.measured.Width != 0 || m.measured.FPS != 0) || i >= 18 && (m.measured.Width != 640 || m.measured.Height != 400 || m.measured.FPS != 10) {
+			t.Fatalf("frame %d: got %+v", i, m.measured)
 		}
 	}
 }

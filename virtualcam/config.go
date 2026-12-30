@@ -33,8 +33,8 @@ type Stream struct {
 
 type profile struct {
 	Stream
-	measureFPS, measureSize bool
-	token, name, suffix     string
+	measure             rc.MeasurementRequest
+	token, name, suffix string
 }
 
 // Acceleration selects the media worker backend.
@@ -110,9 +110,13 @@ func (cfg Config) profile(s Stream, token, name, suffix string) (profile, error)
 	if (s.Width == 0) != (s.Height == 0) {
 		return profile{}, fmt.Errorf("set width and height together or leave both automatic")
 	}
-	p := profile{Stream: s, token: token, name: name, suffix: suffix, measureFPS: s.FPS == 0, measureSize: s.Width == 0}
+	p := profile{Stream: s, token: token, name: name, suffix: suffix}
+	if s.FPS == 0 {
+		p.measure |= rc.MeasureFrameRate
+	}
 	initial := cfg.InputDefaults[s.SourceQuality]
-	if p.measureSize {
+	if s.Width == 0 {
+		p.measure |= rc.MeasureResolution
 		p.Width, p.Height = initial.Width, initial.Height
 	}
 	if p.BitrateKbps == 0 {
@@ -173,10 +177,16 @@ func (cfg Config) profiles() ([]profile, error) {
 // already clocks its own cached video and snapshots.
 func (*Device) StatusChangesOnly() bool { return true }
 
-func (d *Device) MeasureFrameRate(camera, quality string) bool {
-	return camera == d.camera && slices.ContainsFunc(d.profiles, func(p profile) bool {
-		return p.SourceQuality == quality && p.measureFPS
-	})
+func (d *Device) MeasureStream(camera, quality string) rc.MeasurementRequest {
+	var want rc.MeasurementRequest
+	if camera == d.camera {
+		for _, p := range d.profiles {
+			if p.SourceQuality == quality {
+				want |= p.measure
+			}
+		}
+	}
+	return want
 }
 
 // Qualities lists the source inputs to request on this device's recorder
@@ -356,17 +366,16 @@ func password(path string) (string, error) {
 	return value, nil
 }
 
-// Wait for all automatic fields. A short session can reveal the size before
-// enough timestamps are available, but a reader should reconnect only once.
-func (p profile) calibrated(input *Video) (Video, bool) {
-	if input == nil || p.measureFPS && input.FPS <= 0 || p.measureSize && (input.Width <= 0 || input.Height <= 0) {
+// Build one complete target so each reader reconnects at most once.
+func (p profile) calibrated(input *rc.StreamMeasurements) (Video, bool) {
+	if input == nil || !input.Ready(p.measure) {
 		return Video{}, false
 	}
 	v := p.Video
-	if p.measureFPS {
+	if p.measure&rc.MeasureFrameRate != 0 {
 		v.FPS = min(media.MaxFPS, input.FPS)
 	}
-	if p.measureSize {
+	if p.measure&rc.MeasureResolution != 0 {
 		v.Width, v.Height = media.FitSize(input.Width, input.Height)
 	}
 	return v, true

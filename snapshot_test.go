@@ -27,7 +27,13 @@ func (s backgroundSink) RefreshBackground(_ context.Context, _ string, _ time.Ti
 
 type autoSink struct{ backgroundSink }
 
-func (autoSink) MeasureFrameRate(_, quality string) bool { return quality == rc.DefaultQuality }
+func (autoSink) MeasureStream(_, _ string) rc.MeasurementRequest {
+	return rc.MeasureFrameRate | rc.MeasureResolution
+}
+
+func (backgroundSink) MeasureStream(_, _ string) rc.MeasurementRequest {
+	return rc.MeasureResolution
+}
 
 func (c *packetSource) CaptureSnapshot(ctx context.Context, samples rc.StreamSamples) (rc.Frame, error) {
 	return rc.SnapshotFromStream(ctx, c, samples)
@@ -48,7 +54,7 @@ func TestLiveRateResetsOnPacketLoss(t *testing.T) {
 			}
 			c.input <- key
 			time.Sleep(100 * time.Millisecond)
-			fps := check(t, p, "a", rc.Live, false).SourceFPS
+			fps := check(t, p, "a", rc.Live, false).Measured.FPS
 			if i < 20 && fps != 0 || i == 20 && fps != 10 {
 				t.Fatalf("frame %d: got %d fps across a broken prediction chain", i, fps)
 			}
@@ -72,8 +78,8 @@ func TestSnapshotCountsIdenticalJPEGCallbacks(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 		u := check(t, p, "a", rc.Sleeping, false)
-		if u.SourceFPS != 5 || u.SourceWidth != 480 || u.SourceHeight != 640 || len(sink.photos) != 1 {
-			t.Fatalf("got %d fps and %d captures", u.SourceFPS, len(sink.photos))
+		if u.Measured.FPS != 5 || u.Measured.Width != 480 || u.Measured.Height != 640 || len(sink.photos) != 1 {
+			t.Fatalf("got %d fps and %d captures", u.Measured.FPS, len(sink.photos))
 		}
 	})
 }
@@ -91,7 +97,7 @@ func TestSnapshotKeepsStillIfSamplingStalls(t *testing.T) {
 		nextMinute()
 		time.Sleep(2 * sec)
 		u := check(t, p, "a", rc.Sleeping, false)
-		if u.SourceFPS != 0 || len(sink.photos) != 1 || !bytes.Equal((<-sink.photos).JPEG, still) {
+		if u.Measured != (rc.StreamMeasurements{}) || len(sink.photos) != 1 || !bytes.Equal((<-sink.photos).JPEG, still) {
 			t.Fatal("stalled sample lost its first picture or applied a partial rate")
 		}
 	})
@@ -126,8 +132,8 @@ func TestSnapshotLearnsRateOnlyOnce(t *testing.T) {
 				if !liveFirst && i == 0 {
 					want = 13
 				}
-				if got := c.Stats().Frames - before; got != want || u.SourceFPS != 15 || u.SourceWidth != 64 || u.SourceHeight != 64 || len(sink.photos) != i+1 {
-					t.Fatalf("live first %t refresh %d: got %d frames, want %d, FPS %d", liveFirst, i, got, want, u.SourceFPS)
+				if got := c.Stats().Frames - before; got != want || u.Measured.FPS != 15 || u.Measured.Width != 64 || u.Measured.Height != 64 || len(sink.photos) != i+1 {
+					t.Fatalf("live first %t refresh %d: got %d frames, want %d, FPS %d", liveFirst, i, got, want, u.Measured.FPS)
 				}
 			}
 			if !liveFirst {
@@ -337,7 +343,7 @@ func TestAdapterOwnsSnapshotCapture(t *testing.T) {
 		}
 		nextMinute()
 		nextMinute()
-		if u := check(t, p, "a", rc.Sleeping, false); u.SourceWidth != 0 || u.SourceHeight != 0 {
+		if u := check(t, p, "a", rc.Sleeping, false); u.Measured.Width != 0 || u.Measured.Height != 0 {
 			t.Fatal("a native still must not set video resolution")
 		}
 		if c.stills != 3 || c.Stats().Starts != 0 || len(sink.photos) != 0 {
@@ -376,8 +382,8 @@ func TestSizeOnlyPrivatePullStopsAtFirstKeyframe(t *testing.T) {
 		f.JPEG = picture.Live("preview", 1)
 		c.input <- f
 		nextMinute()
-		if u := check(t, p, "a", rc.Sleeping, false); u.SourceWidth != 64 || u.SourceHeight != 64 || u.SourceFPS != 0 {
-			t.Fatalf("private capture did not select the video size immediately: %dx%d at %d", u.SourceWidth, u.SourceHeight, u.SourceFPS)
+		if u := check(t, p, "a", rc.Sleeping, false); u.Measured.Width != 64 || u.Measured.Height != 64 || u.Measured.FPS != 0 {
+			t.Fatalf("private capture did not select the video size immediately: %dx%d at %d", u.Measured.Width, u.Measured.Height, u.Measured.FPS)
 		}
 	})
 }

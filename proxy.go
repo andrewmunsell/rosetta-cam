@@ -80,11 +80,9 @@ func Open(ctx context.Context, cfg Config) (*Proxy, error) {
 	for id, r := range cfg.Recorders {
 		a := newPort(p, id, r)
 		p.ports[id] = a
-		if auto, ok := r.Adapter.(AutoFrameRate); ok {
+		if pref, ok := r.Adapter.(MeasurementPreference); ok {
 			for t := range a.tracks {
-				if auto.MeasureFrameRate(t.latest.Camera, t.latest.Quality) {
-					t.rate = new(rateMeter)
-				}
+				t.pending |= pref.MeasureStream(t.latest.Camera, t.latest.Quality)
 			}
 		}
 	}

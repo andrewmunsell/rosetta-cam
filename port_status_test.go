@@ -48,7 +48,7 @@ func TestStatusTickPreference(t *testing.T) {
 			}
 			u, err := port.Next(t.Context())
 			if err != nil || u.Sequence != c.sequence || u.At != now || u.Quality != input.latest.Quality ||
-				u.Motion != now.Before(c.alarmUntil) || u.Fault != fault || u.State != state || u.SourceFPS != input.latest.SourceFPS {
+				u.Motion != now.Before(c.alarmUntil) || u.Fault != fault || u.State != state || u.Measured != input.latest.Measured {
 				t.Fatalf("%s: incorrect %s update (%v)", id, state, err)
 			}
 		}
@@ -61,7 +61,7 @@ func TestStatusTickPreference(t *testing.T) {
 	if u, err := p.ports["changes"].Snapshot("yard"); err != nil || u.At != now || u.Sequence != c.sequence {
 		t.Fatal("skipping duplicate delivery made the snapshot stale")
 	}
-	main.rate = &rateMeter{fps: 15}
+	main.measured.FPS = 15
 	publish(main, Sleeping, "", false)
 	publish(main, Sleeping, "", true)
 	c.alarmUntil = now.Add(time.Minute)

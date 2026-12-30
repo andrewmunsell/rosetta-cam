@@ -147,12 +147,8 @@ func (p *Proxy) publish(c *source, t *track, state State, fault string, now time
 	u := t.latest
 	alarm := now.Before(c.alarmUntil)
 	edge := u.State != state || u.Motion != alarm || u.Fault != fault
-	if t.size.X != u.SourceWidth || t.size.Y != u.SourceHeight {
-		u.SourceWidth, u.SourceHeight = t.size.X, t.size.Y
-		edge = true
-	}
-	if t.rate != nil && t.rate.fps != u.SourceFPS {
-		u.SourceFPS = t.rate.fps
+	if u.Measured != t.measured {
+		u.Measured = t.measured
 		edge = true
 	}
 	// Every recorder gets state changes and compressed packets. Only

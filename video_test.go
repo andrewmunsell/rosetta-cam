@@ -56,7 +56,10 @@ func (c *packetSource) Stream(ctx context.Context, _ rc.OpenMode, emit func(rc.F
 func TestJPEGSourceDimensions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &packetSource{sim.NewCamera("x", sim.CameraConfig{}), make(chan rc.Frame)}
-		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"x": {Adapter: c}}})
+		p := open(t, rc.Config{
+			Cameras:   map[string]rc.Camera{"x": {Adapter: c}},
+			Recorders: map[string]rc.Recorder{"viewer": {Cameras: []string{"x"}, Adapter: backgroundSink{Recorder: sim.NewRecorder(4)}}},
+		})
 		defer p.Close()
 		must(t, p.Wake("x", 10*sec))
 		photo := picture.SlateAt("Camera", 1280, 960)
@@ -72,7 +75,7 @@ func TestJPEGSourceDimensions(t *testing.T) {
 			t.Fatal("lost valid full-size JPEG")
 		}
 		must(t, p.Release("x"))
-		if u := check(t, p, "x", rc.Sleeping, false); u.SourceWidth != 1280 || u.SourceHeight != 960 {
+		if u := check(t, p, "x", rc.Sleeping, false); u.Measured.Width != 1280 || u.Measured.Height != 960 {
 			t.Fatal("short session did not lock the largest valid JPEG")
 		}
 	})

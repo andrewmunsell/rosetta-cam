@@ -151,10 +151,32 @@ type StatusPreference interface {
 	StatusChangesOnly() bool
 }
 
-// AutoFrameRate lets a recorder request a one-time measurement for a source
-// quality. The proxy shares the result across all consumers of that input.
-type AutoFrameRate interface {
-	MeasureFrameRate(camera, quality string) bool
+// MeasurementRequest selects the metadata to learn once per source quality.
+// Combine requests with |. Zero skips measurement.
+type MeasurementRequest uint8
+
+const (
+	MeasureFrameRate MeasurementRequest = 1 << iota
+	MeasureResolution
+)
+
+// MeasurementPreference lets recorders share a sampling window. The proxy
+// combines the requests of all recorders subscribed to the same input.
+type MeasurementPreference interface {
+	MeasureStream(camera, quality string) MeasurementRequest
+}
+
+// StreamMeasurements contains the locked input values before scaling, rate
+// limiting or other processing. Unrequested and unknown fields stay zero.
+type StreamMeasurements struct {
+	FPS           int
+	Width, Height int
+}
+
+// Ready reports whether a recorder can apply every requested setting together.
+func (m StreamMeasurements) Ready(want MeasurementRequest) bool {
+	return (want&MeasureFrameRate == 0 || m.FPS > 0) &&
+		(want&MeasureResolution == 0 || m.Width > 0 && m.Height > 0)
 }
 
 // BackgroundRenderer is an optional, private status-artwork input. The
@@ -205,14 +227,13 @@ const (
 // the upstream input, including on slates. Sequence increases per virtual
 // camera across qualities and transitions. Fault is a sanitized category.
 type Update struct {
-	Camera                    string
-	Quality                   string
-	SourceFPS                 int // first stable input rate, zero until known
-	SourceWidth, SourceHeight int // largest input dimensions during initial measurement, zero until known
-	State                     State
-	Motion                    bool
-	Frame                     Frame
-	Sequence                  uint64
-	At                        time.Time
-	Fault                     string
+	Camera   string
+	Quality  string
+	Measured StreamMeasurements
+	State    State
+	Motion   bool
+	Frame    Frame
+	Sequence uint64
+	At       time.Time
+	Fault    string
 }

@@ -246,7 +246,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 func TestIndependentProfileOverrides(t *testing.T) {
 	cfg := exampleConfig()
 	cfg.InputDefaults = map[string]Video{"default": {Width: 640, Height: 360, BitrateKbps: 750}}
-	src := &Video{Width: 1920, Height: 1080, FPS: 25}
+	src := &rc.StreamMeasurements{Width: 1920, Height: 1080, FPS: 25}
 	for _, tc := range []struct {
 		options Video
 		want    Video
@@ -265,10 +265,10 @@ func TestIndependentProfileOverrides(t *testing.T) {
 		if got, ready := p.calibrated(src); !ready || got != tc.want {
 			t.Fatalf("%+v: got %+v ready=%v, want %+v", tc.options, got, ready, tc.want)
 		}
-		if _, ready := p.calibrated(&Video{FPS: 25}); ready != (tc.options.Width != 0) {
+		if _, ready := p.calibrated(&rc.StreamMeasurements{FPS: 25}); ready != (tc.options.Width != 0) {
 			t.Errorf("incorrect readiness without a size for %+v", tc.options)
 		}
-		if _, ready := p.calibrated(&Video{Width: 1920, Height: 1080}); ready != (tc.options.FPS != 0) {
+		if _, ready := p.calibrated(&rc.StreamMeasurements{Width: 1920, Height: 1080}); ready != (tc.options.FPS != 0) {
 			t.Errorf("incorrect readiness without FPS for %+v", tc.options)
 		}
 	}

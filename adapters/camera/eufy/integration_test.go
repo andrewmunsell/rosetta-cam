@@ -247,12 +247,12 @@ func checkPrivatePulls(t *testing.T, ctx context.Context, d *virtualcam.Device, 
 			t.Fatalf("unexpected SDK consumer lifetime: %q", data)
 		}
 		u, err := proxy.Snapshot("yard")
-		if err != nil || u.State != rc.Sleeping || u.Motion || u.SourceFPS != 15 || u.Frame.Video != nil {
-			t.Fatalf("incorrect private calibration: state=%s rate=%d err=%v", u.State, u.SourceFPS, err)
+		if err != nil || u.State != rc.Sleeping || u.Motion || u.Measured != (rc.StreamMeasurements{Width: 640, Height: 360, FPS: 15}) || u.Frame.Video != nil {
+			t.Fatalf("incorrect private calibration: state=%s rate=%d err=%v", u.State, u.Measured.FPS, err)
 		}
 		profiles := soap(t, ctx, endpoint+"media_service", secret, "<m:GetProfiles/>").Profiles
-		if len(profiles) != 2 || profiles[0].FPS != 5 || profiles[1].FPS != 15 {
-			t.Fatalf("incorrect fixed/automatic rates: %+v", profiles)
+		if len(profiles) != 2 || profiles[0].FPS != 5 || profiles[1].FPS != 15 || profiles[0].Width != 320 || profiles[0].Height != 180 || profiles[1].Width != 640 || profiles[1].Height != 360 {
+			t.Fatalf("incorrect fixed/automatic formats: %+v", profiles)
 		}
 		t.Logf("SDK stopped after 13 then 1 pictures, ONVIF rates 5/15, %d RTSP pictures without the live marker", count)
 		return
@@ -338,7 +338,7 @@ func loopbackCamera(t *testing.T, secret string, scheduled bool) *virtualcam.Dev
 		cfg.MainStream = "fixed"
 		cfg.Streams = map[string]virtualcam.Stream{
 			"fixed": {Video: virtualcam.Video{Width: 320, Height: 180, FPS: 5}},
-			"auto":  {Video: virtualcam.Video{Width: 640, Height: 360}},
+			"auto":  {},
 		}
 	}
 	d, err := virtualcam.New("yard", cfg)
@@ -350,7 +350,9 @@ func loopbackCamera(t *testing.T, secret string, scheduled bool) *virtualcam.Dev
 
 type eventResponse struct {
 	Profiles []struct {
-		FPS int `xml:"VideoEncoderConfiguration>RateControl>FrameRateLimit"`
+		FPS    int `xml:"VideoEncoderConfiguration>RateControl>FrameRateLimit"`
+		Width  int `xml:"VideoEncoderConfiguration>Resolution>Width"`
+		Height int `xml:"VideoEncoderConfiguration>Resolution>Height"`
 	} `xml:"Body>GetProfilesResponse>Profiles"`
 	Address string `xml:"Body>CreatePullPointSubscriptionResponse>SubscriptionReference>Address"`
 	Topic   string `xml:"Body>PullMessagesResponse>NotificationMessage>Topic"`
