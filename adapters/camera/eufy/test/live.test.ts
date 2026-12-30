@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import type { EufyMega, LiveStreamConsumer } from '@mega-yfue/eufy-sdk'
+import type { EufyMega, LiveStreamConsumer, P2PFrame } from '@mega-yfue/eufy-sdk'
 import { cloudInventory, liveStream, releasePull, resolveCamera as resolve, stationClient, videoPackets } from '../src/live.ts'
+import { Viewers } from '../src/viewers.ts'
 import type { Vault } from '../src/state.ts'
 
 const account = { name: 'test', country: 'US', stateDir: '', encryptionKeyFile: '' }
@@ -130,18 +131,19 @@ test('only the requested serial can open live media, with no P2P inventory reads
   }
 })
 
-const hub = 'T8030fixture'
 const yard = 'T8160fixture'
 
 // Keep the real 0.8.0 registry, route selection, station manager and live
 // session resolution. Substitute HTTP, the station socket and media bytes.
-function homeBase() {
+function homeBase(cameraModel = 'T8160', hubModel = 'T8030') {
   const client = stationClient(account, vault)
   const calls: string[] = []
+  const cameraSn = cameraModel + 'fixture'
+  const stationSn = hubModel + 'fixture'
   const devices = [
-    { device_sn: yard, device_model: 'T8160', category: 'eufy_security',
-      p2p_did: 'fixture', station_sn: hub, device_channel: 1 },
-    { device_sn: hub, device_model: 'T8030', category: 'eufy_security', p2p_did: 'fixture' },
+    { device_sn: cameraSn, device_model: cameraModel, category: 'eufy_security',
+      p2p_did: 'fixture', station_sn: stationSn, device_channel: 1 },
+    { device_sn: stationSn, device_model: hubModel, category: 'eufy_security', p2p_did: 'fixture' },
   ]
   Object.assign(Reflect.get(client, 'mega'), {
     async post(_: string, path: string) {
@@ -156,14 +158,61 @@ function homeBase() {
     async close() { calls.push('close') },
   })
   Object.assign(Reflect.get(client, 'p2p'), {
-    makeSession(sn: string) { assert.equal(sn, hub); return station },
+    makeSession(sn: string) { assert.equal(sn, stationSn); return station },
     buildLiveSource(_: unknown, session: unknown) {
       assert.equal(session, station)
       return { attach() { calls.push('live') } }
     },
   })
-  return { client, station, calls, devices }
+  return { client, station, calls, devices, cameraSn, stationSn }
 }
+
+// Exercise the actual SDK registry and station routing. Viewer-count
+// messages are simulated, so this does not establish hardware support.
+for (const [camera, base] of [['T8160', 'T8030'], ['T8110', 'T8010']]) {
+  test(`viewer monitoring follows SDK routing for ${camera} on ${base}`, async () => {
+    const { client, station, cameraSn, stationSn, calls } = homeBase(camera, base)
+    const edges: [string, boolean][] = []
+    const viewers = new Viewers([cameraSn], (sn, active) => edges.push([sn, active]))
+    viewers.health(cameraSn, true)
+    const ctrl = new AbortController()
+    const watching = viewers.watch(account, vault, ctrl.signal, () => client)
+    try {
+      await setImmediate()
+      assert.deepEqual(calls, ['key', 'connect'])
+      station.isConnected = true
+      station.emit('connect')
+      for (const num of [1, 0]) {
+        client.emit('p2p', { stationSn, channel: 1, commandId: 1351, dataType: 2,
+          json: { cmd: 6246, payload: { num } } } as P2PFrame)
+      }
+      assert.deepEqual(edges, [[cameraSn, true], [cameraSn, false]])
+    } finally {
+      ctrl.abort()
+      await watching
+    }
+    assert.deepEqual(calls, ['key', 'connect', 'close'])
+  })
+}
+
+test('a partial inventory cannot establish an unambiguous viewer channel', async () => {
+  const { client, calls, devices } = homeBase()
+  Object.assign(Reflect.get(client, 'mega'), {
+    async post(_: string, path: string) {
+      if (path.endsWith('/get_house_list')) throw new Error('missing house list')
+      return path.endsWith('/get_devs_list') ? { devices } : {}
+    },
+  })
+  const ctrl = new AbortController()
+  const watching = new Viewers([yard], () => {}).watch(account, vault, ctrl.signal, () => client)
+  try {
+    await setImmediate()
+    assert.deepEqual(calls, [])
+  } finally {
+    ctrl.abort()
+    await watching
+  }
+})
 
 test('a granted HomeBase live pull starts on connect and reuses one station and key lookup', async () => {
   const { client, station, calls } = homeBase()

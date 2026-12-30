@@ -63,7 +63,9 @@ cameras:
       followLiveView: true
 ```
 
-Rosetta Cam keeps one control connection per selected HomeBase. It checks the station and channel on [HomeBase viewer-count messages](https://github.com/abz2much/anker-eufy-security/blob/main/docs/protocol/media.md). The count identifies an external stream, not a person or app. **Any external viewer can cause live pictures to reach the NVR**, where they may be recorded. The worker never forwards app credentials or takes control of another viewer's session.
+The SDK must identify a separate hub with a P2P connection and a unique channel for the camera. The hub must send [viewer counts](https://github.com/abz2much/anker-eufy-security/blob/main/docs/protocol/media.md) on that channel. Rosetta Cam listens on the hub so it won’t keep a standalone battery camera awake.
+
+Viewer counts don’t identify a person or app. **Any external viewer can cause live pictures to reach the NVR**, where they may be recorded. The worker never forwards app credentials or takes control of another viewer's session.
 
 An external viewer starts a separate video pull or shares Rosetta Cam's existing pull. The worker subtracts its own viewer from the count. Closing the last external view releases this demand. An overlapping motion hold or authorized viewer can keep the stream open. The follow feature raises no ONVIF motion alarm and is independent of `motionHold`. The `maxLive` battery limit still applies. A lost control connection clears external demand. If a notification is missed, the view can be missed or continue until the hard limit. Open the app after the proxy is online when testing.
 

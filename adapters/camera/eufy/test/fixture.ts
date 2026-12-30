@@ -86,10 +86,15 @@ function createObserver(): EufyMega {
   let stop: (() => void) | undefined
   return Object.assign(observer, {
     loggedIn: true,
+    rtcRouteFor: () => undefined,
     registry: {
+      lastRefreshPartial: false,
       async getDevices(readParams: boolean) {
         if (readParams !== false) throw new Error('unexpected parameter read')
-        return [{ sn: yard, stationSn: station, channel: 1 }]
+        return [
+          { sn: yard, deviceClass: 'camera', stationSn: station, channel: 1 },
+          { sn: station, deviceClass: 'homebase', p2pDid: 'fixture' },
+        ]
       },
       serialForFrame(sn: string, channel: number) {
         if (sn === station && channel === 1) return yard
@@ -97,7 +102,7 @@ function createObserver(): EufyMega {
     },
     getP2pSessions: () => new Map(stop ? [[station, { isConnected: true }]] : []),
     async connectStation(sn: string) {
-      if (sn !== yard || stop) throw new Error('unexpected station target')
+      if (sn !== station || stop) throw new Error('unexpected station target')
       observer.emit('p2pConnect', station)
       stop = onTrigger(() => viewers(1))
     },

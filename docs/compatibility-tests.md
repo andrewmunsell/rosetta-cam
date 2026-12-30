@@ -4,7 +4,7 @@ The [support matrix](support-matrix.md) summarizes features by camera platform a
 
 ## Camera and recorder tests
 
-**Eufy field check, December 29, 2026.** A US account with a HomeBase and a T8160-series camera paired and restored its encrypted session with SDK 0.8.0. The CPU image served an existing Protect 7.4.119 camera identity. Both ONVIF and RTSP reconnected after upgrading. A real push triggered the live source in 2.9 seconds. The source returned to sleep at the 12-second hold limit and the RTSP connection stayed open. Protect displayed a motion event. Capture of the beginning of the motion, sustained recording and a direct LAN route remain unverified.
+**Eufy field check, December 29, 2026.** A US account with a HomeBase 3 (T8030) and an eufyCam 3 (T8160) paired and restored its encrypted session with SDK 0.8.0. The CPU image served an existing Protect 7.4.119 camera identity. Both ONVIF and RTSP reconnected after upgrading. A real push triggered the live source in 2.9 seconds. The source returned to sleep at the 12-second hold limit and the RTSP connection stayed open. Protect displayed a motion event. Capture of the beginning of the motion, sustained recording and a direct LAN route remain unverified.
 
 On the same UNVR with UniFi OS 6.1.7, we removed and re-adopted the paired virtual camera using build `6552e24`. Recording Manager showed High and Low at 1280×720 and 640×360. The service logged two Media2 stream URI requests and two authenticated RTSP setup paths. Both sessions stayed connected with zero live transcoders while the camera slept.
 

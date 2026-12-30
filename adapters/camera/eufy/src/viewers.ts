@@ -1,12 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { P2PFrame } from '@mega-yfue/eufy-sdk'
-import { cloudInventory, stationClient } from './live.ts'
+import { cloudInventory, stationClient, usesP2P } from './live.ts'
 import type { Stream } from './media.ts'
 import type { Account, Vault } from './state.ts'
 
-// Observed on T8030 + T8160. This counts live streams on one camera, not
-// authenticated identities. Wi-Fi reports, light changes and station-level
-// traffic are not evidence of a viewer.
+// The station counts live streams per camera. Wi-Fi reports, light
+// changes and station-level traffic are not evidence of a viewer.
 export function viewerCount(frame: Pick<P2PFrame, 'commandId' | 'dataType' | 'json'>) {
   if (frame.commandId !== 1351 || frame.dataType !== 2 || frame.json?.cmd !== 6246) return
   const value = (frame.json.payload as { num?: unknown } | undefined)?.num
@@ -73,9 +72,15 @@ export class Viewers {
       client.on('error', () => {}) // the supervisor below retries failed connections
       try {
         const { devices, registry } = await cloudInventory(client, signal)
+        if (registry.lastRefreshPartial !== false) throw new Error('Incomplete camera inventory')
+        // Only a separate hub can hold the control connection without
+        // risking a persistent connection to a battery camera.
+        const hubs = new Set(devices
+          .filter(d => d.deviceClass === 'homebase' && d.p2pDid && usesP2P(client, d.sn))
+          .map(d => d.sn))
         const stations = new Map<string, Map<number, string>>()
-        for (const { sn, stationSn, channel } of devices) {
-          if (!this.selected.has(sn) || !sn.startsWith('T8160') || !stationSn?.startsWith('T8030') ||
+        for (const { sn, deviceClass, stationSn, channel } of devices) {
+          if (!this.selected.has(sn) || deviceClass !== 'camera' || !stationSn || !hubs.has(stationSn) ||
               channel === undefined || !Number.isInteger(channel) || channel < 0 || channel >= 255 ||
               registry.serialForFrame(stationSn, channel) !== sn) continue
           let cameras = stations.get(stationSn)
@@ -95,10 +100,10 @@ export class Viewers {
         // SDK reconnects after a session loss. Also cover a failed first
         // connection or failed reconnect, without polling a battery camera.
         while (!signal.aborted) {
-          await Promise.allSettled([...stations].map(async ([station, cameras]) => {
+          await Promise.allSettled([...stations.keys()].map(async station => {
             if (!client.getP2pSessions().get(station)?.isConnected) {
               const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
-              await client.connectStation(cameras.values().next().value!, deadline)
+              await client.connectStation(station, deadline)
             }
           }))
           await delay(30_000, undefined, { signal })

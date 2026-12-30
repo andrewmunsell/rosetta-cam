@@ -91,20 +91,32 @@ test('one control session per paired HomeBase, scoped by channel and withdrawn o
   const events = new EventEmitter()
   const sessions: string[] = []
   let closed = false
-  const devices = [yard, other, 'T8160unassigned', 'T8160ambiguous', 'T8110old'].map((sn, i) =>
-    ({ sn, stationSn: base, channel: i + 1 }))
-  devices.push({ sn: 'T8160standalone', stationSn: 'T8160standalone', channel: 0 })
+  const camera = (sn: string, channel: number, stationSn = base) => ({ sn, channel, stationSn, deviceClass: 'camera' })
+  const devices = [
+    camera(yard, 1), camera(other, 2), camera('unselected', 3), camera('ambiguous', 4),
+    { ...camera('sensor', 5), deviceClass: 'sensor' }, camera('reserved', 255),
+    camera('standalone', 0, 'standalone'), camera('missing', 1, 'absent'),
+    camera('rtc-camera', 1, 'rtc'), camera('no-route', 1, 'no-p2p'),
+  ]
+  const hubs = [
+    { sn: base, deviceClass: 'homebase', p2pDid: 'fixture' },
+    { sn: 'rtc', deviceClass: 'homebase', p2pDid: 'fixture' },
+    { sn: 'no-p2p', deviceClass: 'homebase' },
+  ]
   const create = () => Object.assign(events, {
     loggedIn: true,
+    rtcRouteFor: (sn: string) => sn === 'rtc' ? {} : undefined,
     registry: {
-      getDevices: async (readParams: boolean) => readParams ? [] : devices,
-      serialForFrame: (_: string, ch: number) => ch === 4 ? undefined : devices[ch - 1]?.sn,
+      lastRefreshPartial: false,
+      getDevices: async (readParams: boolean) => readParams ? [] : [...devices, ...hubs],
+      serialForFrame: (sn: string, ch: number) => ch === 4 ? undefined :
+        devices.find(d => d.stationSn === sn && d.channel === ch)?.sn,
     },
     getP2pSessions: () => new Map(),
     async connectStation(sn: string) { sessions.push(sn) },
     async disconnect() { closed = true },
   }) as unknown as EufyMega
-  const selected = devices.filter(d => d.channel !== 3).map(d => d.sn)
+  const selected = devices.map(d => d.sn).filter(sn => sn !== 'unselected')
   const edges: [string, boolean][] = []
   const v = new Viewers(selected, (sn, active) => edges.push([sn, active]))
   for (const sn of selected) v.health(sn, true)
@@ -112,7 +124,7 @@ test('one control session per paired HomeBase, scoped by channel and withdrawn o
     {} as Vault, ctrl.signal, create)
   try {
     await setImmediate()
-    assert.deepEqual(sessions, [yard])
+    assert.deepEqual(sessions, [base])
     events.emit('p2p', { ...frame(1), stationSn: 'T8030other' })
     for (const channel of [0, 3, 4, 5, 255]) events.emit('p2p', { ...frame(1), channel })
     assert.deepEqual(edges, [])

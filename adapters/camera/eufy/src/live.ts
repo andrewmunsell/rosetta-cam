@@ -93,6 +93,13 @@ export async function cloudInventory(client: EufyMega, signal: AbortSignal) {
   return { devices, registry }
 }
 
+// SDK 0.8.0 can route a camera's live video over RTC even when its
+// station uses P2P for control. Check the route for the operation at hand.
+export function usesP2P(client: EufyMega, serial: string, purpose?: 'live') {
+  const rtcRouteFor: unknown = Reflect.get(client, 'rtcRouteFor')
+  return typeof rtcRouteFor === 'function' && rtcRouteFor.call(client, serial, purpose) === undefined
+}
+
 export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal,
                                     { devices, registry }: Awaited<ReturnType<typeof cloudInventory>>, trace?: Trace) {
   signal.throwIfAborted()
@@ -103,15 +110,13 @@ export async function resolveCamera(client: EufyMega, serial: string, signal: Ab
   const camera = device.camera?.()
   if (!camera?.live) throw new Error('Live video unavailable')
 
-  // SDK 0.8.0 can route live video over RTC even on a P2P station. Check
-  // the same route as its media provider. Leave unknown routes, standalone
-  // cameras and ambiguous channels to the SDK's normal live path.
+  // Leave unknown routes, standalone cameras and ambiguous channels
+  // to the SDK's normal live path.
   const { stationSn, channel } = listed
-  const rtcRouteFor: unknown = Reflect.get(client, 'rtcRouteFor')
   if (listed.realtime === 'p2p' && stationSn && stationSn !== serial &&
       devices.some(d => d.sn === stationSn && d.p2pDid) &&
       channel !== undefined && registry.serialForFrame?.(stationSn, channel) === serial &&
-      typeof rtcRouteFor === 'function' && rtcRouteFor.call(client, serial, 'live') === undefined) {
+      usesP2P(client, serial, 'live')) {
     // connectStation awaits the connect event instead of polling every
     // 200 ms. Keep the SDK's 10 s bound, including the initial key lookup.
     // With sessionPerCamera off, live() uses this pull's existing station.
