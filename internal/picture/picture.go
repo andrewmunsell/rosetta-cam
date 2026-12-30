@@ -53,16 +53,22 @@ func SlateAt(label string, w, h int) []byte {
 // RenderSlate draws directly into the output pixel grid. Use the shorter fit
 // for the icon and lettering so an unusual aspect ratio never stretches them.
 func RenderSlate(label string, w, h int) *image.RGBA {
-	return renderSlate(label, nil, w, h)
+	return renderSlate(label, "", nil, w, h)
 }
 
 // RenderSleeping paints the sleeping graphic over a softened last view.
 // A missing or empty view gives the ordinary camera sleeping card.
 func RenderSleeping(background image.Image, w, h int) *image.RGBA {
-	return renderSlate("Camera sleeping", background, w, h)
+	return RenderSleepingSince(background, w, h, "")
 }
 
-func renderSlate(label string, background image.Image, w, h int) *image.RGBA {
+// RenderSleepingSince adds the caller's formatted time below the sleeping
+// label. Leave subtitle empty to retain the uncaptioned card.
+func RenderSleepingSince(background image.Image, w, h int, subtitle string) *image.RGBA {
+	return renderSlate("Camera sleeping", subtitle, background, w, h)
+}
+
+func renderSlate(label, subtitle string, background image.Image, w, h int) *image.RGBA {
 	const bg = 0x101c2c
 	c := canvas{image.NewRGBA(image.Rect(0, 0, w, h))}
 	c.box(0, 0, w, h, bg)
@@ -77,7 +83,11 @@ func renderSlate(label string, background image.Image, w, h int) *image.RGBA {
 	cell := max(1, px(3))
 	textWidth := (6*len(label) - 1) * cell
 	if textWidth+2*max(2, px(22)) <= w && h >= 32 {
-		c.textAt(label, (w-textWidth)/2, cy+px(16), cell)
+		y := cy + px(16)
+		c.textAt(label, (w-textWidth)/2, y, cell)
+		if subtitle != "" {
+			c.subtitle(subtitle, y+7*cell+max(3, px(12)), max(1, cell/2), max(4, px(14)))
+		}
 	} else {
 		scale = float64(min(w, h)) / 100
 		cy += px(31)

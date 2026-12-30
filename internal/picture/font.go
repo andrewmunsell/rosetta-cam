@@ -1,5 +1,7 @@
 package picture
 
+import "strings"
+
 // Each byte holds one column, least-significant bit at the top.
 var glyph = map[byte][5]byte{
 	' ': {},
@@ -24,6 +26,14 @@ var glyph = map[byte][5]byte{
 	'#': {20, 127, 20, 127, 20}, '?': {2, 1, 89, 9, 6},
 	'.': {0, 96, 96, 0, 0}, '-': {8, 8, 8, 8, 8},
 	'_': {64, 64, 64, 64, 64}, '/': {32, 16, 8, 4, 2},
+	':': {0, 54, 54, 0, 0}, ',': {0, 64, 48, 0, 0},
+	';': {0, 64, 54, 0, 0}, '+': {8, 8, 62, 8, 8},
+	'\'': {0, 0, 7, 0, 0}, '"': {0, 7, 0, 7, 0},
+	'(': {0, 28, 34, 65, 0}, ')': {0, 65, 34, 28, 0},
+	'[': {0, 127, 65, 65, 0}, ']': {0, 65, 65, 127, 0},
+	'|': {0, 0, 127, 0, 0}, '\\': {2, 4, 8, 16, 32},
+	'@': {62, 65, 93, 85, 94}, '=': {20, 20, 20, 20, 20},
+	'!': {0, 0, 95, 0, 0}, '%': {35, 19, 8, 100, 98},
 }
 
 func (c canvas) text(s string, y, scale int) {
@@ -35,6 +45,10 @@ func (c canvas) text(s string, y, scale int) {
 }
 
 func (c canvas) textAt(s string, x, y, scale int) {
+	c.textLayer(s, x, y, scale, 0, 0xf6fbff)
+}
+
+func (c canvas) textLayer(s string, x, y, scale, outline int, ink uint32) {
 	for i := range len(s) {
 		ch := s[i]
 		if 'a' <= ch && ch <= 'z' {
@@ -47,10 +61,51 @@ func (c canvas) textAt(s string, x, y, scale int) {
 		for j, bits := range cols {
 			for k := range 7 {
 				if bits&(1<<k) != 0 {
-					c.box(x+j*scale, y+k*scale, scale, scale, 0xf6fbff)
+					c.box(x+j*scale-outline, y+k*scale-outline, scale+2*outline, scale+2*outline, ink)
 				}
 			}
 		}
 		x += 6 * scale
 	}
+}
+
+// Keep ordinary timestamps on one line. Try a balanced word break before
+// reducing the font. Omit a time that cannot fit rather than truncate it.
+func (c canvas) subtitle(text string, y, cell, margin int) {
+	w, h := c.Rect.Dx(), c.Rect.Dy()
+	for ; cell > 0; cell-- {
+		lines := subtitleLines(text, ((w-2*margin)/cell+1)/6)
+		if len(lines) == 0 || y+(10*len(lines)-3)*cell >= h {
+			continue
+		}
+		for _, line := range lines {
+			x := (w - (6*len(line)-1)*cell) / 2
+			// A dark edge preserves contrast on bright footage.
+			c.textLayer(line, x, y, cell, max(1, cell/3), 0x101c2c)
+			c.textAt(line, x, y, cell)
+			y += 10 * cell
+		}
+		return
+	}
+}
+
+func subtitleLines(text string, limit int) []string {
+	if len(text) <= limit {
+		return []string{text}
+	}
+	if len(text) > 2*limit+1 {
+		return nil
+	}
+	var lines []string
+	for i, ch := range text {
+		if ch != ' ' {
+			continue
+		}
+		a, b := text[:i], strings.TrimLeft(text[i+1:], " ")
+		if n := max(len(a), len(b)); n <= limit {
+			lines = []string{a, b}
+			limit = n - 1
+		}
+	}
+	return lines
 }
