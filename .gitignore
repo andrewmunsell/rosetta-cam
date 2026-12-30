@@ -3,3 +3,8 @@
 /coverage.out
 /recordings/
 *.password
+
+node_modules/
+*.key
+*.sqlite*
+/.rosetta-local/
