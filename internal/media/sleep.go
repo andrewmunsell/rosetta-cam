@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"log"
 	"sync"
@@ -26,6 +27,8 @@ type sleepCard struct {
 // inter pictures must be consumed by the same decoder in sequence.
 type lastView struct {
 	epoch uint64
+	since time.Time
+	ready bool
 	tail  []rc.Frame
 	image []byte
 }
@@ -52,21 +55,39 @@ func (p *Pipeline) finishView() {
 	if p.last.Video == nil || len(v.image) == 0 && len(p.last.JPEG) > 0 && !bytes.Equal(p.last.JPEG, noPreview()) {
 		v.image = p.last.JPEG
 	}
+	p.ending = v
 	if s := p.active; s != nil {
 		s.final = v
 		v.tail = p.pending
 		s.deadline = time.Now().Add(time.Second)
 		close(s.jobs)
 	} else {
-		p.offerView(*v)
+		v.ready = true
 	}
+}
+
+// Capture and sleep can arrive in either order, especially across an
+// outage. Only the first Sleeping edge after live input sets the time.
+// The session's final image is safe to read once the decoder has closed.
+func (p *Pipeline) queueIfReady() {
+	v := p.ending
+	if p.views == nil || v == nil || !v.ready || v.since.IsZero() {
+		return
+	}
+	p.ending = nil
+	p.offerView(*v)
 }
 
 // The input loop never waits on rendering. A single renderer takes only the
 // newest queued view if the camera cycles faster than a card can be built.
 // Calls are serialized under p.mu.
 func (p *Pipeline) offerView(v lastView) {
-	if len(v.image) == 0 || p.views == nil || v.epoch < p.viewEpoch {
+	if p.views == nil || v.epoch < p.viewEpoch {
+		return
+	}
+	// With no usable picture, preserve a previous capture if one exists.
+	// Otherwise the blue background can still show the observed sleep time.
+	if len(v.image) == 0 && p.hasPicture {
 		return
 	}
 	select {
@@ -74,16 +95,17 @@ func (p *Pipeline) offerView(v lastView) {
 	default:
 	}
 	p.viewEpoch = v.epoch
+	p.hasPicture = len(v.image) > 0
 	p.views <- v
 }
 
-func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, k profile, fallback bool) {
+func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, k profile, fallback bool, clock sleepClock) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case view := <-views:
-			card, err := makeSleepCard(ctx, k, view.image, fallback)
+			card, err := makeSleepCard(ctx, k, view.image, fallback, clock.subtitle(view.since))
 			if ctx.Err() != nil {
 				return
 			}
@@ -100,17 +122,20 @@ func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, k pro
 	}
 }
 
-func makeSleepCard(ctx context.Context, k profile, data []byte, fallback bool) (*sleepCard, error) {
-	// Bound allocation even if a worker supplied an invalid JPEG.
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width > 640 || cfg.Height > 640 {
-		return nil, fmt.Errorf("invalid background dimensions")
+func makeSleepCard(ctx context.Context, k profile, data []byte, fallback bool, subtitle string) (*sleepCard, error) {
+	var src image.Image
+	if len(data) > 0 {
+		// Bound allocation even if a worker supplied an invalid JPEG.
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+		if err != nil || cfg.Width > 640 || cfg.Height > 640 {
+			return nil, fmt.Errorf("invalid background dimensions")
+		}
+		src, err = jpeg.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
 	}
-	src, err := jpeg.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	art := picture.RenderSleeping(src, k.Width, k.Height)
+	art := picture.RenderSleepingSince(src, k.Width, k.Height, subtitle)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

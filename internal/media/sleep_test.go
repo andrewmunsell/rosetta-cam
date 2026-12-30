@@ -20,12 +20,12 @@ func TestSleepCardEncoder(t *testing.T) {
 	defer cancel()
 	photo := picture.Live("yard", 17)
 	k := profile{small, "intel", "/dev/dri/renderD9999"}
-	if _, err := makeSleepCard(ctx, k, photo, false); err == nil {
+	if _, err := makeSleepCard(ctx, k, photo, false, ""); err == nil {
 		t.Fatal("strict Intel silently fell back")
 	}
 	check := func(fallback bool) {
 		t.Helper()
-		c, err := makeSleepCard(ctx, k, photo, fallback)
+		c, err := makeSleepCard(ctx, k, photo, fallback, "SINCE 2026-12-29 19:03:02")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,6 +55,9 @@ func TestSleepCardEncoder(t *testing.T) {
 // shared, but two pipelines must never display one another's scenes.
 func TestSleepCardIsolation(t *testing.T) {
 	requireWorker(t)
+	t.Setenv("TZ", "America/Los_Angeles")
+	t.Setenv(layoutEnv, "%m/%d/%Y %I:%M %p %Z")
+	at := time.Date(2026, 12, 30, 3, 3, 2, 0, time.UTC)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	k := profile{small, "software", ""}
@@ -77,7 +80,8 @@ func TestSleepCardIsolation(t *testing.T) {
 			// White synthetic final picture is distinguishable from the
 			// harbor, and arrives with no intervening encoder tick.
 			yard.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: solidJPEG(t, 230)}})
-			yard.Submit(rc.Update{State: rc.Sleeping})
+			yard.Submit(rc.Update{State: rc.Sleeping, At: at})
+			yard.Submit(rc.Update{State: rc.Sleeping, At: at.Add(time.Minute)})
 			return nil
 		}
 		yard.mu.Lock()
@@ -101,6 +105,17 @@ func TestSleepCardIsolation(t *testing.T) {
 			r, _, _, _ := im.At(50, 90).RGBA()
 			if r>>8 < 136 || r>>8 > 162 {
 				t.Fatalf("wrong final image: %d", r>>8)
+			}
+			// The native decoder can round the gray background differently.
+			// Compare the white lettering to an independently timed card.
+			want := picture.RenderSleepingSince(nil, small.Width, small.Height, "SINCE 12/29/2026 07:03 PM PST")
+			for y := 2 * small.Height / 3; y < small.Height; y++ {
+				for x := range small.Width {
+					got, _, _, _ := im.At(x, y).RGBA()
+					if (got>>8 > 200) != (want.RGBAAt(x, y).R > 200) {
+						t.Fatalf("incorrect local sleep timestamp at %d,%d", x, y)
+					}
+				}
 			}
 		}
 		if seen != card || &au[0][0] != &card.loop[loops%small.FPS][0][0] {
@@ -145,13 +160,44 @@ func solidJPEG(t *testing.T, v uint8) []byte {
 	return b.Bytes()
 }
 
+func TestSleepTimeTracksTransitions(t *testing.T) {
+	p := NewPipeline(small, Acceleration{}, nil)
+	base := time.Date(2026, 12, 30, 3, 3, 2, 0, time.UTC)
+	p.Submit(rc.Update{State: rc.Sleeping, At: base})
+	if p.ending != nil {
+		t.Fatal("cold start fabricated a sleep event")
+	}
+	photo := solidJPEG(t, 180)
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: photo}})
+	p.Submit(rc.Update{State: rc.Unavailable, At: base.Add(time.Second)})
+	if p.ending == nil || !p.ending.since.IsZero() {
+		t.Fatal("outage counted as sleep")
+	}
+	// Simulate an input that has already ended before startup completes.
+	at := base.Add(30 * time.Second)
+	p.Submit(rc.Update{State: rc.Sleeping, At: at})
+	p.Submit(rc.Update{State: rc.Waking})
+	p.Submit(rc.Update{State: rc.Sleeping, At: at.Add(time.Second)})
+	p.views = make(chan lastView, 1)
+	p.queueIfReady()
+	if len(p.views) != 1 || !(<-p.views).since.Equal(at) {
+		t.Fatal("lost the first transition while preparing media")
+	}
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: photo}})
+	at = at.Add(time.Hour)
+	p.Submit(rc.Update{State: rc.Sleeping, At: at})
+	if len(p.views) != 1 || !(<-p.views).since.Equal(at) {
+		t.Fatal("new session did not refresh timestamp")
+	}
+}
+
 func TestCaptureOrdering(t *testing.T) {
 	p := NewPipeline(small, Acceleration{}, nil)
 	p.views = make(chan lastView, 1)
 	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &rc.VideoPacket{}, JPEG: picture.Slate("Live video")}})
 	p.Submit(rc.Update{State: rc.Sleeping})
-	if len(p.views) != 0 {
-		t.Fatal("captured synthetic preview")
+	if v := <-p.views; len(v.image) != 0 || v.since.IsZero() {
+		t.Fatal("expected a timestamp on blue without capturing the synthetic preview")
 	}
 	first, second := solidJPEG(t, 64), solidJPEG(t, 192)
 	for _, data := range [][]byte{first, second} {

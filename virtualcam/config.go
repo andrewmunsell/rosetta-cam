@@ -137,6 +137,9 @@ func (d *Device) Qualities() []string {
 }
 
 func New(camera string, cfg Config) (*Device, error) {
+	if err := media.ValidateClock(); err != nil {
+		return nil, err
+	}
 	if cfg.Name == "" {
 		cfg.Name = camera
 	}

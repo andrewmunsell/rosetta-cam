@@ -12,6 +12,14 @@ func exampleConfig() Config {
 	return Config{AdvertisedHost: "192.0.2.10", Username: "viewer", PasswordFile: "mounted.password"}
 }
 
+func TestValidateSleepClock(t *testing.T) {
+	t.Setenv("TZ", "America/Los_Angeles")
+	t.Setenv("ROSETTA_CAM_DATETIME_FORMAT", "%Q")
+	if _, err := New("yard", exampleConfig()); err == nil || !strings.Contains(err.Error(), "ROSETTA_CAM_DATETIME_FORMAT") {
+		t.Fatalf("expected invalid time format error, got %v", err)
+	}
+}
+
 func TestIdentityAndRoutes(t *testing.T) {
 	cfg := exampleConfig()
 	a, err := New("yard", cfg)

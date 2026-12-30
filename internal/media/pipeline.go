@@ -64,6 +64,8 @@ type Pipeline struct {
 	cardJPEG    func() []byte
 	views       chan lastView
 	viewEpoch   uint64
+	hasPicture  bool
+	ending      *lastView
 	sleeping    *sleepCard
 	preview     []byte
 	previewTime time.Time
@@ -101,6 +103,17 @@ func (p *Pipeline) Submit(u rc.Update) {
 	defer p.mu.Unlock()
 	if p.state == rc.Live && u.State != rc.Live {
 		p.finishView()
+	}
+	if u.State == rc.Live && p.state != rc.Live {
+		// A reconnect during an outage supersedes any unfinished capture.
+		p.ending = nil
+	}
+	if u.State == rc.Sleeping && p.ending != nil && p.ending.since.IsZero() {
+		p.ending.since = u.At
+		if p.ending.since.IsZero() {
+			p.ending.since = time.Now()
+		}
+		p.queueIfReady()
 	}
 	v, old := u.Frame.Video, p.last.Video
 	switch {
@@ -233,8 +246,8 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 			}
 			if s.final != nil {
 				s.final.tail = nil
-				p.offerView(*s.final)
-				s.final.image = nil
+				s.final.ready = true
+				p.queueIfReady()
 			}
 			p.mu.Unlock()
 		}()
@@ -369,6 +382,10 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 	if err != nil {
 		return err
 	}
+	clock, err := clockFromEnv()
+	if err != nil {
+		return err
+	}
 	k := profile{cfg, a.preferred(), a.Device}
 	if k.backend == "software" {
 		k.device = ""
@@ -403,16 +420,18 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 	p.stats.Backend = k.backend
 	views := make(chan lastView, 1)
 	p.views = views
+	p.queueIfReady() // the first short session may have ended during startup
 	p.mu.Unlock()
 	renderCtx, cancelRender := context.WithCancel(ctx)
 	var renderer sync.WaitGroup
 	renderProfile := k
-	renderer.Go(func() { p.renderViews(renderCtx, views, renderProfile, a.Fallback == "software") })
+	renderer.Go(func() { p.renderViews(renderCtx, views, renderProfile, a.Fallback == "software", clock) })
 	defer func() {
 		cancelRender()
 		renderer.Wait()
 		p.mu.Lock()
-		p.views, p.sleeping = nil, nil
+		p.views, p.sleeping, p.ending = nil, nil, nil
+		p.viewEpoch, p.hasPicture = 0, false
 		p.state, p.last = rc.Sleeping, rc.Frame{}
 		p.mu.Unlock()
 	}()
