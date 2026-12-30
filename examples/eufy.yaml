@@ -7,7 +7,12 @@ adapters:
         stateDir: /data/home
         encryptionKeyFile: /run/secrets/eufy.key
 cameras:
-  yard: {type: eufy, account: home, device: yard, group: homebase}
+  yard:
+    type: eufy
+    account: home
+    device: yard
+    group: homebase
+    liveVideo: false # Set true to wake this camera on motion.
 recorders:
   monitor: {type: sim, cameras: [yard]}
   yard-device:

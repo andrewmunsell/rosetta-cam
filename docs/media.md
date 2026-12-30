@@ -1,6 +1,6 @@
 # Native video pipeline
 
-Rosetta Cam presents one video-only H.264 Baseline track per ONVIF device. Each track has its own RTSP clock and serves all readers. The [simulator](../examples/encoded.yaml) can feed JPEG, H.264 or H.265 into the same pipeline as an embedded camera adapter. The current [Eufy adapter](eufy.md) delivers events only. NVR live-view wake remains [unsupported](support-matrix.md).
+Rosetta Cam presents one video-only H.264 Baseline track per ONVIF device. Each track has its own RTSP clock and serves all readers. The [simulator](../examples/encoded.yaml) can feed JPEG, H.264 or H.265 into the same pipeline as an embedded camera adapter. The [Eufy adapter](eufy.md) feeds compressed video into this pipeline when enabled per camera. NVR live-view wake remains [unsupported](support-matrix.md).
 
 ## Try two cameras in one container
 

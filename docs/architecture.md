@@ -10,7 +10,7 @@ The recorder reads the mounted secret at startup. It opens its ONVIF service and
 
 Startup waits for the cached status clips. If a live worker fails, the recorder sends a cached status image and can retry at a fresh keyframe. The [configuration guide](configuration.md#onvif-devices) describes the bind addresses, identity, ports and secret format.
 
-The [Eufy event worker](eufy.md) supports local pairing, encrypted storage and passive push events. The [worker protocol](../internal/worker/wire/worker.proto) keeps optional binary video on a separate socket. Eufy uses only the event channel. The rest of this document includes planned controls and future vendor integration.
+The [Eufy worker](eufy.md) supports local pairing, encrypted storage, push events and opt-in motion video. The [worker protocol](../internal/worker/wire/worker.proto) keeps optional binary video on a separate socket. Go and Node both enforce an explicit per-account list of cameras allowed to wake. Accounts with no live cameras receive only the event channel. The rest of this document includes planned controls and future vendor integration.
 
 ## Ownership and dependency boundaries
 
@@ -133,7 +133,7 @@ Target tested interoperability. [Profile T](https://www.onvif.org/profiles/profi
 Use a supported Node.js LTS satisfying the [SDK requirements](https://github.com/mega-yfue/eufy-sdk). Pin a reviewed release and test it with the exact camera, firmware, account region and HomeBase. The adapter owns the following work.
 
 - Pair through an interactive local command using the [SDK login flow](https://mega-yfue.github.io/getting-started). Handle CAPTCHA and 2FA in that session. Store an independent, stable client identity and country per account. Use a dedicated shared account where the required permissions work.
-- Enumerate on explicit setup or refresh, warn about potential wakes and map only selected devices to opaque aliases. The [connectivity guide](https://mega-yfue.github.io/connectivity) says enumeration can contact sleeping devices. Test SDK startup, reconnect and background behavior separately. Never poll the device list for health.
+- Read cloud inventory at pairing and on authorized live requests. Map only selected devices to opaque aliases. The [connectivity guide](https://mega-yfue.github.io/connectivity) says enumeration can contact sleeping devices. Test SDK startup, reconnect and background behavior separately. Never poll the device list for health.
 - Subscribe to vendor events, map supported detections to motion, preserve original classifications locally and consume [live video access units](https://mega-yfue.github.io/live-media) directly. Stop the SDK handle on release and measure its actual linger. No second RTSP server inside the adapter.
 - Honor vendor backoff and surface expired sessions. If the SDK cannot provide safe persistence, reliable events or clean stream shutdown, stop the Eufy release and evaluate alternatives inside this adapter. The core stays independently testable.
 
