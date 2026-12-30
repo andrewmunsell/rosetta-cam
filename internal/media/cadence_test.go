@@ -1,0 +1,151 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	rc "rosettacam"
+	"rosettacam/testkit/encoded"
+)
+
+func TestSourceClock(t *testing.T) {
+	c := liveCadence{fps: 10, variable: true}
+	for _, step := range []struct {
+		tick, ms, want int64
+	}{
+		{90000, 0, 90000},
+		{108000, 160, 104400},
+		{117000, 320, 118800},
+		{126000, 330, 126000},  // above profile rate
+		{135000, 6000, 135000}, // discontinuity
+		{144000, 0, 144000},    // source reset
+		{153000, 0, 153000},    // no timestamp
+		{162000, 800, 162000},  // outside local timing budget
+	} {
+		if got := c.timestamp(step.tick, result{timed: true, sample: time.Duration(step.ms) * time.Millisecond}); got != step.want {
+			t.Fatalf("tick %d got %d want %d", step.tick, got, step.want)
+		}
+	}
+}
+
+func TestCadenceSafety(t *testing.T) {
+	// A malformed SPS must not silence a profile.
+	loop := []h264.AnnexB{{{0x67}, {0x68}, {0x65, 1}}, {{0x41, 2}}}
+	var s statusCadence
+	for i := range 4 {
+		if got := s.next(loop, i == 0, true); len(got) == 0 || got[0][0] != loop[i%2][0][0] {
+			t.Fatal("dropped fixed frames after an incompatible IDR")
+		}
+	}
+	c := liveCadence{fps: 10, variable: true}
+	for i := range 9 {
+		c.observe(&result{}, true)
+		if c.due(false) != (i == 8) || !c.due(true) {
+			t.Fatalf("wrong live heartbeat at tick %d", i+1)
+		}
+	}
+	c.observe(&result{}, false)
+	if c.variable || !c.due(false) {
+		t.Fatal("unknown reader did not restore fixed output")
+	}
+}
+
+// Exercise the native HEVC decoder, H.264 encoder, cached and personalized
+// cards on a single RTP timeline. Schedule input by tick, independently of
+// publication, so sparse output must still notice the very next state change.
+func TestAdaptiveTimeline(t *testing.T) {
+	requireWorker(t)
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+	defer cancel()
+	clip, err := encoded.Generate(ctx, rc.CodecH265, 320, 180, 5, 160)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewPipeline(small, Acceleration{}, nil)
+	var stream bytes.Buffer
+	var frames, live, slept int
+	var prev, lastLive, lastKey int64
+	done := errors.New("done")
+	tick := -1
+	next := 12
+	sent := 0
+	err = p.RunAdaptive(ctx, func() bool {
+		tick++
+		if tick == 11 {
+			p.Submit(rc.Update{State: rc.Waking})
+		}
+		if tick == next && sent < 8 {
+			v := clip[sent%len(clip)]
+			v.Sequence = uint64(sent + 1)
+			v.PTS = time.Duration(sent) * 200 * time.Millisecond
+			v.DTS = v.PTS
+			p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &v}})
+			sent++
+			next += 2
+		}
+		return true
+	}, func(au [][]byte, pts int64) error {
+		if frames > 0 && pts <= prev {
+			t.Fatal("timestamps went backwards")
+		}
+		if frames < 3 && pts != []int64{0, 90000, 99000}[frames] {
+			t.Fatalf("wrong idle or wake time %d at %d", pts, frames)
+		}
+		prev = pts
+		frames++
+		for _, n := range au {
+			if n[0]&31 == 7 {
+				var s h264.SPS
+				if err := s.Unmarshal(n); err != nil || s.VUI != nil && s.VUI.TimingInfo != nil && s.VUI.TimingInfo.FixedFrameRateFlag {
+					t.Fatal("invalid variable timing")
+				}
+			}
+			stream.Write([]byte{0, 0, 0, 1})
+			stream.Write(n)
+		}
+		if got := int(p.Stats().LiveFrames); got > live {
+			if live > 0 && pts-lastLive != 18000 {
+				t.Fatalf("expected 5 fps on 10 fps output, got delta %d at %d", pts-lastLive, got)
+			}
+			if h264.IsRandomAccess(au) {
+				lastKey = pts
+			}
+			if lastKey == 0 || pts-lastKey >= 90000 {
+				t.Fatal("missed live keyframe deadline")
+			}
+			lastLive, live = pts, got
+			if live == 8 {
+				p.Submit(rc.Update{State: rc.Sleeping})
+			}
+		} else if live > 0 {
+			if !h264.IsRandomAccess(au) {
+				t.Fatal("unexpected inter picture in static stream")
+			}
+			if slept == 0 && pts-lastLive != 9000 {
+				t.Fatal("sleep transition was delayed")
+			}
+			slept++
+			if slept == 3 {
+				return done
+			}
+		}
+		return nil
+	})
+	if !errors.Is(err, done) || sent != 8 || live != 8 || p.Stats().Starts != 1 {
+		t.Fatalf("input=%d live=%d %v %+v", sent, live, err, p.Stats())
+	}
+	decode := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1", "-f", "h264", "-i", "pipe:0", "-fps_mode", "passthrough", "-pix_fmt", "gray", "-threads", "1", "-f", "rawvideo", "pipe:1")
+	decode.Stdin = &stream
+	out, err := decode.Output()
+	if err != nil || len(out) != frames*small.Width*small.Height {
+		t.Fatalf("one decoder could not follow %d frames: %v", frames, err)
+	}
+}

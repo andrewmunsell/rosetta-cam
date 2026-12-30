@@ -200,19 +200,19 @@ func TestReplayBounds(t *testing.T) {
 	if p.bytes != 3 || len(p.pending[0].JPEG) != 0 || string(p.Snapshot()) != "preview" {
 		t.Fatal("unexpected preview retention")
 	}
-	s := session{jobs: make(chan []rc.Frame, 1), results: make(chan result, 1), deadline: time.Now().Add(time.Minute)}
-	s.step(p, time.Now(), true)
+	s := session{jobs: make(chan job, 1), results: make(chan result, 1), deadline: time.Now().Add(time.Minute)}
+	s.step(p, time.Now(), true, false)
 	<-s.jobs
 	if len(s.initial) != 1 {
 		t.Fatal("missing initial keyframe")
 	}
 	p.pending = make([]rc.Frame, maxQueued)
 	s.results <- result{}
-	s.step(p, time.Now(), true)
+	s.step(p, time.Now(), true, false)
 	<-s.jobs
 	p.pending = []rc.Frame{{Video: &rc.VideoPacket{Data: []byte("delta")}}}
 	s.results <- result{}
-	s.step(p, time.Now(), true)
+	s.step(p, time.Now(), true, false)
 	if len(s.initial) != 0 || s.canReplay(p) {
 		t.Fatal("replay allowed after loss of a reference")
 	}
@@ -241,7 +241,7 @@ func TestStatusSnapshotsFollowOutput(t *testing.T) {
 func TestInterruptedSnapshotUsesCurrentProfile(t *testing.T) {
 	p := NewPipeline(small, Acceleration{}, nil)
 	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &rc.VideoPacket{}}})
-	s := &session{snapshot: make(chan struct{}, 1), jobs: make(chan []rc.Frame, 1)}
+	s := &session{snapshot: make(chan struct{}, 1), jobs: make(chan job, 1)}
 	p.active = s
 	result := make(chan []byte, 1)
 	go func() { result <- p.Snapshot() }()

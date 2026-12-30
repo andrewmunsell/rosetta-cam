@@ -196,8 +196,15 @@ func (p *Pipeline) Snapshot() []byte {
 }
 
 type result struct {
-	au  h264.AnnexB
-	err error
+	au     h264.AnnexB
+	err    error
+	sample time.Duration
+	timed  bool
+}
+
+type job struct {
+	frames  []rc.Frame
+	refresh bool
 }
 
 type session struct {
@@ -207,7 +214,8 @@ type session struct {
 	initialBytes int
 	replayClosed bool
 	cancel       context.CancelFunc
-	jobs         chan []rc.Frame
+	jobs         chan job
+	cadence      liveCadence
 	results      chan result
 	done         chan struct{}
 	inflight     bool
@@ -226,8 +234,9 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &session{
 		epoch: p.epoch, cancel: cancel, snapshot: make(chan struct{}, 1),
-		jobs: make(chan []rc.Frame, 1), results: make(chan result, 1),
-		done: make(chan struct{}), deadline: time.Now().Add(3 * time.Second),
+		jobs: make(chan job, 1), results: make(chan result, 1),
+		cadence: liveCadence{fps: k.FPS},
+		done:    make(chan struct{}), deadline: time.Now().Add(3 * time.Second),
 	}
 	p.active = s
 	go func() {
@@ -291,14 +300,19 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 	return s
 }
 
-func (n *native) process(frames []rc.Frame) result {
+func (n *native) process(j job) result {
 	var r result
-	for _, f := range frames {
+	for _, f := range j.frames {
 		if r.err = n.feed(f); r.err != nil {
 			return r
 		}
+		if v := f.Video; v != nil && v.PTS >= 0 && v.PTS == v.DTS {
+			r.timed, r.sample = true, v.PTS
+		} else {
+			r.timed = false
+		}
 	}
-	r.au, r.err = n.encode()
+	r.au, r.err = n.encodeTick(j.refresh)
 	return r
 }
 
@@ -328,7 +342,7 @@ func (s *session) canReplay(p *Pipeline) bool {
 }
 
 // step runs under the input lock. It never blocks on worker I/O.
-func (s *session) step(p *Pipeline, now time.Time, allowReplay bool) result {
+func (s *session) step(p *Pipeline, now time.Time, allowReplay, dynamic bool) result {
 	var r result
 	select {
 	case r = <-s.results:
@@ -338,6 +352,7 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay bool) result {
 	if len(r.au) > 0 {
 		s.deadline = now.Add(2 * time.Second)
 	}
+	s.cadence.observe(&r, dynamic)
 	// A gap invalidates all subsequent deltas. Never replay a partial
 	// prediction chain or restart buffering after a successful output.
 	if len(r.au) > 0 || !s.canReplay(p) {
@@ -359,12 +374,12 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay bool) result {
 		}
 		return r
 	}
-	if !s.inflight {
+	if !s.inflight && s.cadence.due(len(p.pending) != 0) {
 		if allowReplay && !s.replayClosed {
 			s.initial = append(s.initial, p.pending...)
 			s.initialBytes += p.bytes
 		}
-		s.jobs <- p.pending
+		s.jobs <- job{frames: p.pending, refresh: s.cadence.refresh()}
 		p.pending, p.bytes = nil, 0
 		s.inflight = true
 	}
@@ -374,6 +389,12 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay bool) result {
 // Run keeps a single monotonically increasing 90 kHz timeline. Idle playback
 // loops an immutable closed GOP. Every new source begins with an IDR.
 func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error) error {
+	return p.RunAdaptive(ctx, nil, publish)
+}
+
+// RunAdaptive checks the authenticated downstream capability independently
+// for this profile. A nil callback preserves fixed-rate operation.
+func (p *Pipeline) RunAdaptive(ctx context.Context, dynamicFPS func() bool, publish func([][]byte, int64) error) error {
 	cfg, err := p.cfg.Normalize()
 	if err != nil {
 		return err
@@ -451,7 +472,7 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 	}()
 	var previous rc.State
 	var previousCard *sleepCard
-	var index int
+	var status statusCadence
 	var retry time.Time
 	ticker := time.NewTicker(time.Second / time.Duration(cfg.FPS))
 	defer ticker.Stop()
@@ -464,6 +485,8 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 			}
 		}
 		now := time.Now()
+		dynamic := cfg.FPS > 1 && dynamicFPS != nil && dynamicFPS()
+		pts := i * 90000 / int64(cfg.FPS)
 		p.mu.Lock()
 		if child != nil && child.epoch != p.epoch {
 			// A closing decoder may finish its bounded readback while
@@ -488,7 +511,7 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 				child = p.admit(ctx, k)
 			}
 			if child != nil {
-				r = child.step(p, now, k.backend == "intel" && a.Fallback == "software")
+				r = child.step(p, now, k.backend == "intel" && a.Fallback == "software", dynamic)
 				if r.err != nil {
 					p.mu.Unlock()
 					stop()
@@ -519,19 +542,21 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 			if state == rc.Sleeping && p.sleeping != nil {
 				loop = p.sleeping.loop
 			}
-			if state != previous || state == rc.Sleeping && previousCard != p.sleeping {
-				index = 0 // each swap must start with the new loop's IDR
-			}
+			changed := state != previous || state == rc.Sleeping && previousCard != p.sleeping
 			previousCard = p.sleeping
-			r.au = loop[index]
-			index = (index + 1) % cfg.FPS
+			r.au = status.next(loop, changed, dynamic)
+			if len(r.au) == 0 {
+				p.mu.Unlock()
+				continue
+			}
 			p.stats.CachedFrames++
 		} else {
+			pts = child.cadence.timestamp(pts, r)
 			p.stats.LiveFrames++
 		}
 		p.mu.Unlock()
 		previous = state
-		if err := publish(r.au, i*90000/int64(cfg.FPS)); err != nil {
+		if err := publish(r.au, pts); err != nil {
 			return err
 		}
 	}
