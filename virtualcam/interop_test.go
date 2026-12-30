@@ -84,6 +84,7 @@ type soapResult struct {
 	Profile struct {
 		Token    string `xml:"token,attr"`
 		Encoding string `xml:"VideoEncoderConfiguration>Encoding"`
+		FPS      int    `xml:"VideoEncoderConfiguration>RateControl>FrameRateLimit"`
 	} `xml:"Body>GetProfilesResponse>Profiles"`
 	URI         string `xml:"Body>GetStreamUriResponse>MediaUri>Uri"`
 	SnapshotURI string `xml:"Body>GetSnapshotUriResponse>MediaUri>Uri"`
