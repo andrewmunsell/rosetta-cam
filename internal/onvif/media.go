@@ -3,7 +3,9 @@ package onvif
 import (
 	"crypto/sha256"
 	"fmt"
+	"log"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 )
@@ -118,6 +120,23 @@ func encoderOptions(profiles []Profile, v2 bool) string {
 	return `<trt:Options><tt:QualityRange><tt:Min>5</tt:Min><tt:Max>5</tt:Max></tt:QualityRange><tt:H264>` + b.String() + `<tt:GovLengthRange>` + rates + `</tt:GovLengthRange><tt:FrameRateRange>` + rates + `</tt:FrameRateRange><tt:EncodingIntervalRange><tt:Min>1</tt:Min><tt:Max>1</tt:Max></tt:EncodingIntervalRange><tt:H264ProfilesSupported>Baseline</tt:H264ProfilesSupported></tt:H264></trt:Options>`
 }
 
+// Trace only authenticated, resolved profile selections. Never log SOAP
+// envelopes, raw selectors, account details or stream URLs.
+func traceProfiles(v2 bool, operation string, profiles []Profile) {
+	if os.Getenv("ROSETTA_CAM_TRACE_PROFILES") != "1" {
+		return
+	}
+	version := 1
+	if v2 {
+		version = 2
+	}
+	tokens := make([]string, len(profiles))
+	for i, p := range profiles {
+		tokens[i] = p.Token
+	}
+	log.Printf("profile trace ONVIF SOAP1.2 Media%d %s profiles=%q", version, operation, tokens)
+}
+
 func (h *Handler) media(op operation, v2 bool) (string, string) {
 	prefix := "trt"
 	if v2 {
@@ -165,6 +184,7 @@ func (h *Handler) media(op operation, v2 bool) (string, string) {
 			tag = prefix + ":Profile"
 			profiles = profiles[:1]
 		}
+		traceProfiles(v2, name, profiles)
 		var b strings.Builder
 		for _, p := range profiles {
 			b.WriteString(p.profileXML(tag, source, v2, op.Type))
@@ -198,6 +218,8 @@ func (h *Handler) media(op operation, v2 bool) (string, string) {
 			if p.Token != h.cfg.Profiles[0].Token {
 				uri += "?profile=" + url.QueryEscape(p.Token)
 			}
+		} else {
+			traceProfiles(v2, "GetStreamUri", profiles[:1])
 		}
 		if v2 {
 			value = "<tr2:Uri>" + escape(uri) + "</tr2:Uri>"

@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"net"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -39,6 +41,7 @@ type Server struct {
 // Each profile has its own codec parameters, RTP sequence and clock.
 // Publishing a large keyframe does not hold a lock on any other profile.
 type mount struct {
+	path      string
 	mu        sync.Mutex
 	closed    bool
 	stream    *gortsplib.ServerStream
@@ -78,7 +81,7 @@ func StartMulti(listener net.Listener, paths []string, username, password string
 		if _, ok := s.mounts[name]; ok {
 			return nil, fmt.Errorf("duplicate RTSP mount %q", name)
 		}
-		s.mounts[name] = &mount{timestamp: rand.Uint32()}
+		s.mounts[name] = &mount{path: name, timestamp: rand.Uint32()}
 	}
 	s.pending.Store(int64(len(paths)))
 	s.srv = &gortsplib.Server{
@@ -252,7 +255,12 @@ func (s *Server) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Re
 }
 
 func (s *Server) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
-	return s.lookup(ctx.Conn, ctx.Request, ctx.Path)
+	resp, stream, err := s.lookup(ctx.Conn, ctx.Request, ctx.Path)
+	if stream != nil && os.Getenv("ROSETTA_CAM_TRACE_PROFILES") == "1" {
+		// Use only the configured mount after successful authentication.
+		log.Printf("profile trace RTSP SETUP mount=%q", s.mounts[ctx.Path].path)
+	}
+	return resp, stream, err
 }
 
 func (s *Server) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {

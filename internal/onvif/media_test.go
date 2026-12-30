@@ -2,9 +2,39 @@ package onvif
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"testing"
 )
+
+func TestProfileTrace(t *testing.T) {
+	var out strings.Builder
+	defer log.SetOutput(log.Writer())
+	defer log.SetFlags(log.Flags())
+	log.SetOutput(&out)
+	log.SetFlags(0)
+	const media = "/onvif/media_service"
+	const media2 = "/onvif/media2_service"
+	h := New(multiConfig())
+	t.Setenv("ROSETTA_CAM_TRACE_PROFILES", "")
+	call(t, h, media, "<GetProfiles/>", 200)
+	t.Setenv("ROSETTA_CAM_TRACE_PROFILES", "1")
+	request(h, "POST", media, soap("<GetProfiles/>", ""), "")
+	call(t, h, media, "<GetStreamUri><ProfileToken>untrusted</ProfileToken></GetStreamUri>", 500)
+	call(t, h, media, "<GetSnapshotUri/>", 200)
+	call(t, h, media2, "<GetProfiles><Type>untrusted</Type></GetProfiles>", 200)
+	call(t, h, media, "<GetProfile><ProfileToken>high</ProfileToken></GetProfile>", 200)
+	call(t, h, media2, "<GetStreamUri><ProfileToken>low</ProfileToken></GetStreamUri>", 200)
+	call(t, h, media, "<GetStreamUri/>", 200)
+	const want = `profile trace ONVIF SOAP1.2 Media2 GetProfiles profiles=["main" "high" "low"]
+profile trace ONVIF SOAP1.2 Media1 GetProfile profiles=["high"]
+profile trace ONVIF SOAP1.2 Media2 GetStreamUri profiles=["low"]
+profile trace ONVIF SOAP1.2 Media1 GetStreamUri profiles=["main"]
+`
+	if out.String() != want {
+		t.Fatalf("unexpected trace %q", out.String())
+	}
+}
 
 func multiConfig() Config {
 	cfg := testConfig()

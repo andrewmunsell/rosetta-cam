@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net"
 	"reflect"
 	"strings"
@@ -239,6 +240,34 @@ func playPath(t *testing.T, addr, path string, params [][]byte) <-chan *rtp.Pack
 		t.Fatal(err)
 	}
 	return packets
+}
+
+func TestProfileTrace(t *testing.T) {
+	var out bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	defer log.SetFlags(log.Flags())
+	log.SetOutput(&out)
+	log.SetFlags(0)
+	s, addr := startServer(t)
+	if err := s.Publish(keyframe, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROSETTA_CAM_TRACE_PROFILES", "")
+	play(t, addr)
+	t.Setenv("ROSETTA_CAM_TRACE_PROFILES", "1")
+	c, u := client(t, "reader:pass@"+addr+"/yard")
+	desc, _, err := c.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymous, path := client(t, addr+"/yard/")
+	if _, err := anonymous.Setup(path, desc.Medias[0], 0, 0); err == nil {
+		t.Fatal("anonymous setup succeeded")
+	}
+	play(t, addr)
+	if got := out.String(); got != "profile trace RTSP SETUP mount=\"/yard\"\n" {
+		t.Fatalf("unexpected trace %q", got)
+	}
 }
 
 func TestMultipleMounts(t *testing.T) {
