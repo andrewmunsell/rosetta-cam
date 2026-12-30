@@ -229,10 +229,9 @@ async function listen(client: Push, push: PersistedPush, vault: Vault, signal: A
   }
 }
 
-// SDK 0.8's FCM registration API has no cancellation or fetch deadline.
-// Bound the wait even while the worker is still able to send heartbeats.
-// Late completions can only reach the SDK's in-memory store.
-async function startup<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+// SDK 0.8 can't cancel some HTTP steps (including FCM registration and
+// station key lookup). Bound the wait even while the worker sends heartbeats.
+export async function startup<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
   const interrupted = Promise.withResolvers<never>()
   const abort = () => interrupted.reject(signal.reason)
   signal.addEventListener('abort', abort, { once: true })

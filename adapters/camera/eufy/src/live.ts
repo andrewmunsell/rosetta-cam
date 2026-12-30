@@ -2,6 +2,7 @@ import {
   EufyMega, MemorySessionStore, type LiveStreamConsumer, type LiveVideoFrame, type PersistedSession,
 } from '@mega-yfue/eufy-sdk'
 import { setTimeout as delay } from 'node:timers/promises'
+import { startup } from './sdk.ts'
 import type { Account, Vault } from './state.ts'
 import type { Stream } from './media.ts'
 
@@ -78,8 +79,11 @@ export function videoPackets(emit: Parameters<Stream>[2], now = () => performanc
 // P2P, including unrelated battery cameras. Prime its registry explicitly
 // with the same cloud-only call as its poller. Never proceed on a cache miss.
 export async function cloudInventory(client: EufyMega, signal: AbortSignal) {
+  signal.throwIfAborted()
   const registry = Reflect.get(client, 'registry') as {
-    getDevices(readParams: boolean): Promise<{ sn: string; stationSn?: string; channel?: number }[]>
+    getDevices(readParams: boolean): Promise<{
+      sn: string; stationSn?: string; channel?: number; realtime?: string; p2pDid?: string
+    }[]>
     serialForFrame(station: string, channel: number): string | undefined
   } | undefined
   if (!client.loggedIn || !registry?.getDevices) throw new Error('Camera session unavailable')
@@ -89,12 +93,30 @@ export async function cloudInventory(client: EufyMega, signal: AbortSignal) {
 }
 
 export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal) {
-  const { devices } = await cloudInventory(client, signal)
-  if (!devices.some(d => d.sn === serial)) throw new Error('Paired camera unavailable')
+  const { devices, registry } = await cloudInventory(client, signal)
+  const listed = devices.find(d => d.sn === serial)
+  if (!listed) throw new Error('Paired camera unavailable')
   const device = await client.getDevice(serial)
   signal.throwIfAborted()
   const camera = device.camera?.()
   if (!camera?.live) throw new Error('Live video unavailable')
+
+  // SDK 0.8.0 can route live video over RTC even on a P2P station. Check
+  // the same route as its media provider. Leave unknown routes, standalone
+  // cameras and ambiguous channels to the SDK's normal live path.
+  const { stationSn, channel } = listed
+  const rtcRouteFor: unknown = Reflect.get(client, 'rtcRouteFor')
+  if (listed.realtime === 'p2p' && stationSn && stationSn !== serial &&
+      devices.some(d => d.sn === stationSn && d.p2pDid) &&
+      channel !== undefined && registry.serialForFrame?.(stationSn, channel) === serial &&
+      typeof rtcRouteFor === 'function' && rtcRouteFor.call(client, serial, 'live') === undefined) {
+    // connectStation awaits the connect event instead of polling every
+    // 200 ms. Keep the SDK's 10 s bound, including the initial key lookup.
+    // With sessionPerCamera off, live() uses this pull's existing station.
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+    await startup(client.connectStation(serial, deadline), deadline)
+    deadline.throwIfAborted()
+  }
   return camera.live({ signal, powered: 'battery', lingerMs: 0, preBufferSeconds: 0 })
 }
 
