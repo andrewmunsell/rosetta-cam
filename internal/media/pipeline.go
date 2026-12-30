@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -54,6 +55,7 @@ type Pipeline struct {
 	accel Acceleration
 	limit *Limiter
 	ready chan struct{} // an independent picture can start a decoder between ticks
+	trace bool
 
 	mu          sync.Mutex
 	state       rc.State
@@ -75,10 +77,14 @@ type Pipeline struct {
 	previewTime time.Time
 	wantPreview chan struct{}
 	active      *session
+	startup     startupTiming
 }
 
 func NewPipeline(cfg Config, accel Acceleration, limit *Limiter) *Pipeline {
-	return &Pipeline{cfg: cfg, accel: accel, limit: limit, state: rc.Sleeping, ready: make(chan struct{}, 1)}
+	return &Pipeline{
+		cfg: cfg, accel: accel, limit: limit, state: rc.Sleeping,
+		ready: make(chan struct{}, 1), trace: os.Getenv("ROSETTA_CAM_TRACE_PERFORMANCE") == "1",
+	}
 }
 
 func (p *Pipeline) Stats() Stats { p.mu.Lock(); defer p.mu.Unlock(); return p.stats }
@@ -105,6 +111,9 @@ const (
 func (p *Pipeline) Submit(u rc.Update) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.trace && p.state != u.State {
+		p.startup.transition(u)
+	}
 	if p.state == rc.Live && u.State != rc.Live {
 		p.finishView()
 	}
@@ -214,11 +223,12 @@ func (p *Pipeline) Snapshot() []byte {
 }
 
 type result struct {
-	fps    int
-	au     h264.AnnexB
-	err    error
-	sample time.Duration
-	timed  bool
+	fps     int
+	au      h264.AnnexB
+	err     error
+	sample  time.Duration
+	timed   bool
+	startup *startupTiming
 }
 
 type job struct {
@@ -259,6 +269,12 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 		done:    make(chan struct{}), deadline: time.Now().Add(3 * time.Second),
 	}
 	p.active = s
+	var trace *startupTiming
+	if p.trace && !p.startup.input.IsZero() {
+		t := p.startup
+		t.worker = time.Now()
+		trace = &t
+	}
 	go func() {
 		defer close(s.done)
 		defer p.limit.release()
@@ -310,6 +326,10 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 					return
 				}
 				r := n.process(j)
+				if trace != nil && len(r.au) != 0 {
+					trace.encoded = time.Now()
+					r.startup, trace = trace, nil
+				}
 				s.results <- r // at most one outstanding job
 				if r.err != nil {
 					return
@@ -644,6 +664,9 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 			p.status = statusCadence{}
 			pts = child.cadence.timestamp(pts, r)
 			p.stats.LiveFrames++
+			if r.startup != nil {
+				p.startup = startupTiming{}
+			}
 		}
 		p.mu.Unlock()
 		previous = state
@@ -657,6 +680,9 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		}
 		if err := publish(r.au, pts); err != nil {
 			return err
+		}
+		if r.startup != nil && state == rc.Live {
+			r.startup.report(k.Config, p.Stats())
 		}
 	}
 }

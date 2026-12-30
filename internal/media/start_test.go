@@ -1,8 +1,11 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +14,42 @@ import (
 	"rosettacam/internal/picture"
 	"rosettacam/testkit/encoded"
 )
+
+func TestFirstPictureTrace(t *testing.T) {
+	requireWorker(t)
+	var out bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(original)
+	for _, enabled := range []string{"", "1"} {
+		t.Setenv("ROSETTA_CAM_TRACE_PERFORMANCE", enabled)
+		out.Reset()
+		p := NewPipeline(small, Acceleration{}, nil)
+		at := time.Now()
+		p.Submit(rc.Update{State: rc.Waking, At: at.Add(-2 * time.Second)})
+		p.Submit(rc.Update{Camera: "sensitive-alias", State: rc.Live, At: at, Frame: rc.Frame{JPEG: picture.Live("demo", 1)}})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := p.Run(ctx, func(_ [][]byte, _ int64) error {
+			if p.Stats().LiveFrames == 3 {
+				cancel()
+			}
+			return nil
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		trace := out.String()
+		if enabled == "" && strings.Contains(trace, "perf ") {
+			t.Fatal("traced without opt-in")
+		}
+		if enabled != "" && (strings.Count(trace, "perf output=") != 1 ||
+			!strings.Contains(trace, "source_ms=2000 ") || !strings.Contains(trace, "publish_ms=") ||
+			strings.Contains(trace, "sensitive-alias")) {
+			t.Fatal("expected one anonymous timing per live transition")
+		}
+	}
+}
 
 func TestLiveOnNextTick(t *testing.T) {
 	requireWorker(t)
