@@ -29,7 +29,7 @@ func NewStreaming(program string, args []string, init *wire.Init, capabilities m
 type pull struct {
 	alias   string
 	packets chan *rc.VideoPacket
-	stopped chan error
+	failed  chan error
 }
 
 type mediaLink struct {
@@ -94,7 +94,13 @@ func (a *Account) attachMedia(l *mediaLink, control net.Conn) func() {
 func (l *mediaLink) end(id uint64, err error) {
 	if p := l.streams[id]; p != nil {
 		delete(l.streams, id)
-		p.stopped <- err
+		if err == nil {
+			// Deliver the last pictures before a clean end. A failure
+			// can interrupt the consumer immediately.
+			close(p.packets)
+		} else {
+			p.failed <- err
+		}
 	}
 }
 
@@ -112,10 +118,14 @@ func (a *Account) receivePacket(l *mediaLink, r io.Reader) error {
 		if p := l.streams[h.Session]; p != nil && h.Device != p.alias {
 			return rc.ErrInvalid
 		}
-		l.end(h.Session, rc.ErrUnavailable)
+		if h.Completed {
+			l.end(h.Session, nil)
+		} else {
+			l.end(h.Session, rc.ErrUnavailable)
+		}
 		return nil
 	}
-	if h.Size == 0 || (h.Op != wire.Media_H264 && h.Op != wire.Media_HEVC) {
+	if h.Completed || h.Size == 0 || (h.Op != wire.Media_H264 && h.Op != wire.Media_HEVC) {
 		return rc.ErrInvalid
 	}
 	packet := &rc.VideoPacket{Codec: rc.CodecH264, Data: make([]byte, h.Size), PTS: time.Duration(h.PtsNs), DTS: time.Duration(h.DtsNs)}
@@ -171,7 +181,7 @@ func (c camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Frame
 	}
 	a.nextSession++
 	id := a.nextSession
-	p := &pull{alias: c.alias, packets: make(chan *rc.VideoPacket, 4), stopped: make(chan error, 1)}
+	p := &pull{alias: c.alias, packets: make(chan *rc.VideoPacket, 4), failed: make(chan error, 1)}
 	l.streams[id] = p
 	a.mu.Unlock()
 	defer func() {
@@ -191,9 +201,12 @@ func (c camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Frame
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case err := <-p.stopped:
+		case err := <-p.failed:
 			return err
-		case packet := <-p.packets:
+		case packet, ok := <-p.packets:
+			if !ok {
+				return nil
+			}
 			if ctx.Err() == nil {
 				emit(rc.Frame{Video: packet})
 			}

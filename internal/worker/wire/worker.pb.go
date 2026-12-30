@@ -221,14 +221,15 @@ func (x *Init) GetSettings() map[string]string {
 }
 
 type Event struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Device        string                 `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"`
-	Kind          Kind                   `protobuf:"varint,3,opt,name=kind,proto3,enum=rosetta.worker.v1.Kind" json:"kind,omitempty"`
-	Id            string                 `protobuf:"bytes,4,opt,name=id,proto3" json:"id,omitempty"`
-	AtMs          int64                  `protobuf:"varint,5,opt,name=at_ms,json=atMs,proto3" json:"at_ms,omitempty"` // zero uses receipt time
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Version         uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	Device          string                 `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"`
+	Kind            Kind                   `protobuf:"varint,3,opt,name=kind,proto3,enum=rosetta.worker.v1.Kind" json:"kind,omitempty"`
+	Id              string                 `protobuf:"bytes,4,opt,name=id,proto3" json:"id,omitempty"`
+	AtMs            int64                  `protobuf:"varint,5,opt,name=at_ms,json=atMs,proto3" json:"at_ms,omitempty"`                                  // zero uses receipt time
+	MotionTriggered bool                   `protobuf:"varint,6,opt,name=motion_triggered,json=motionTriggered,proto3" json:"motion_triggered,omitempty"` // AVAILABLE requires a separate MOTION hold
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Event) Reset() {
@@ -296,6 +297,13 @@ func (x *Event) GetAtMs() int64 {
 	return 0
 }
 
+func (x *Event) GetMotionTriggered() bool {
+	if x != nil {
+		return x.MotionTriggered
+	}
+	return false
+}
+
 // Optional full-duplex fd 4 for media-capable workers only. Same framed
 // protobuf headers as fd 3. Each H264/HEVC header is immediately followed
 // by size raw bytes (one complete Annex B AU, <= 8 MiB). Session IDs are
@@ -309,6 +317,7 @@ type Media struct {
 	Size          uint32                 `protobuf:"varint,5,opt,name=size,proto3" json:"size,omitempty"`
 	PtsNs         int64                  `protobuf:"zigzag64,6,opt,name=pts_ns,json=ptsNs,proto3" json:"pts_ns,omitempty"`
 	DtsNs         int64                  `protobuf:"zigzag64,7,opt,name=dts_ns,json=dtsNs,proto3" json:"dts_ns,omitempty"`
+	Completed     bool                   `protobuf:"varint,8,opt,name=completed,proto3" json:"completed,omitempty"` // END only. False preserves retry behavior for failures and older workers.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -392,6 +401,13 @@ func (x *Media) GetDtsNs() int64 {
 	return 0
 }
 
+func (x *Media) GetCompleted() bool {
+	if x != nil {
+		return x.Completed
+	}
+	return false
+}
+
 var File_internal_worker_wire_worker_proto protoreflect.FileDescriptor
 
 const file_internal_worker_wire_worker_proto_rawDesc = "" +
@@ -404,13 +420,14 @@ const file_internal_worker_wire_worker_proto_rawDesc = "" +
 	"\bsettings\x18\x04 \x03(\v2%.rosetta.worker.v1.Init.SettingsEntryR\bsettings\x1a;\n" +
 	"\rSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x8b\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb6\x01\n" +
 	"\x05Event\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12+\n" +
 	"\x04kind\x18\x03 \x01(\x0e2\x17.rosetta.worker.v1.KindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x04 \x01(\tR\x02id\x12\x13\n" +
-	"\x05at_ms\x18\x05 \x01(\x03R\x04atMs\"\x92\x02\n" +
+	"\x05at_ms\x18\x05 \x01(\x03R\x04atMs\x12)\n" +
+	"\x10motion_triggered\x18\x06 \x01(\bR\x0fmotionTriggered\"\xb0\x02\n" +
 	"\x05Media\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x18\n" +
 	"\asession\x18\x02 \x01(\x04R\asession\x12\x16\n" +
@@ -418,7 +435,8 @@ const file_internal_worker_wire_worker_proto_rawDesc = "" +
 	"\x02op\x18\x04 \x01(\x0e2\x1b.rosetta.worker.v1.Media.OpR\x02op\x12\x12\n" +
 	"\x04size\x18\x05 \x01(\rR\x04size\x12\x15\n" +
 	"\x06pts_ns\x18\x06 \x01(\x12R\x05ptsNs\x12\x15\n" +
-	"\x06dts_ns\x18\a \x01(\x12R\x05dtsNs\"N\n" +
+	"\x06dts_ns\x18\a \x01(\x12R\x05dtsNs\x12\x1c\n" +
+	"\tcompleted\x18\b \x01(\bR\tcompleted\"N\n" +
 	"\x02Op\x12\v\n" +
 	"\aINVALID\x10\x00\x12\n" +
 	"\n" +

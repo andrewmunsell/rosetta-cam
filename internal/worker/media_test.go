@@ -23,7 +23,7 @@ func TestStreamingChild(t *testing.T) {
 		os.Exit(1)
 	}
 	send := func(k wire.Kind) {
-		if writeMessage(ctrl, &wire.Event{Version: 1, Kind: k, Device: "yard"}) != nil {
+		if writeMessage(ctrl, &wire.Event{Version: 1, Kind: k, Device: "yard", MotionTriggered: k == wire.Kind_AVAILABLE}) != nil {
 			os.Exit(2)
 		}
 	}
@@ -65,7 +65,9 @@ func TestMediaSessionIsolation(t *testing.T) {
 	w := start(t, c)
 	w.next(t, rc.Offline, true)
 	w.next(t, rc.Offline, false)
-	w.next(t, rc.Available, true)
+	if !w.next(t, rc.Available, true).MotionTriggered {
+		t.Fatal("lost motion attribution")
+	}
 	for i, mode := range []rc.OpenMode{rc.AttachOnly, rc.AllowWake} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		var packet *rc.VideoPacket
@@ -81,11 +83,57 @@ func TestMediaSessionIsolation(t *testing.T) {
 	<-w.done
 }
 
+func TestMediaEnd(t *testing.T) {
+	host, peer := net.Pipe()
+	defer peer.Close()
+	control, child := net.Pipe()
+	defer child.Close()
+	a := NewStreaming("", nil, &wire.Init{Devices: []string{"yard"}}, map[string]rc.Capabilities{"yard": {RemoteWake: true}})
+	a.devices["yard"] = &device{online: true, sub: &subscription{}}
+	defer a.attachMedia(&mediaLink{Conn: host, streams: make(map[uint64]*pull)}, control)()
+	peer.SetDeadline(time.Now().Add(5 * time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, completed := range []bool{false, true} {
+		result := make(chan error, 1)
+		var data []byte
+		go func() {
+			result <- a.Camera("yard").Stream(ctx, rc.AllowWake, func(f rc.Frame) { data = append(data, f.Video.Data...) })
+		}()
+		var cmd wire.Media
+		if err := readMessage(peer, &cmd); err != nil || cmd.Op != wire.Media_WAKE {
+			t.Fatalf("wake: %v %v", cmd.Op, err)
+		}
+		if completed {
+			cmd.Op, cmd.Size = wire.Media_H264, 4
+			if err := writeMessage(peer, &cmd); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := peer.Write([]byte("last")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd.Op, cmd.Size, cmd.Completed = wire.Media_END, 0, completed
+		if err := writeMessage(peer, &cmd); err != nil {
+			t.Fatal(err)
+		}
+		var stop wire.Media
+		if err := readMessage(peer, &stop); err != nil || stop.Op != wire.Media_STOP || stop.Session != cmd.Session {
+			t.Fatalf("stop: %v %v", stop.Op, err)
+		}
+		err := <-result
+		if completed && (err != nil || string(data) != "last") || !completed && !errors.Is(err, rc.ErrUnavailable) {
+			t.Fatalf("completed=%v: got %q, %v", completed, data, err)
+		}
+	}
+}
+
 func TestBadMediaHeader(t *testing.T) {
 	for _, h := range []*wire.Media{
 		{Version: 1, Device: "yard", Session: 1, Op: wire.Media_H264, Size: rc.MaxVideoPacketSize + 1},
 		{Version: 1, Device: "yard", Session: 1, Op: wire.Media_WAKE},
 		{Version: 1, Device: "gate", Session: 1, Op: wire.Media_END},
+		{Version: 1, Device: "yard", Session: 1, Op: wire.Media_H264, Size: 1, Completed: true},
 		{Version: 1, Device: "yard", Session: 1, Op: wire.Media_HEVC, Size: 1},
 	} {
 		var data bytes.Buffer

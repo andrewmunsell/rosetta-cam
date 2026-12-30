@@ -45,10 +45,11 @@ type Account struct {
 }
 
 type device struct {
-	online    bool
-	available bool
-	pulse     rc.Event
-	sub       *subscription
+	online          bool
+	available       bool
+	motionTriggered bool
+	pulse           rc.Event
+	sub             *subscription
 }
 
 type subscription struct {
@@ -177,11 +178,11 @@ func (a *Account) health(d *device) rc.Event {
 
 func (a *Account) availability(d *device) rc.Event {
 	a.seq++
-	return rc.Event{ID: fmt.Sprintf("available-%d", a.seq), Kind: rc.Available, Active: d.available}
+	return rc.Event{ID: fmt.Sprintf("available-%d", a.seq), Kind: rc.Available, Active: d.available, MotionTriggered: d.motionTriggered}
 }
 
 func (a *Account) dispatch(msg *wire.Event) error {
-	if msg.Version != Version {
+	if msg.Version != Version || msg.MotionTriggered && msg.Kind != wire.Kind_AVAILABLE {
 		return rc.ErrInvalid
 	}
 	if msg.Device == "" {
@@ -214,6 +215,7 @@ func (a *Account) dispatch(msg *wire.Event) error {
 			return rc.ErrInvalid
 		}
 		d.available = msg.Kind == wire.Kind_AVAILABLE
+		d.motionTriggered = msg.MotionTriggered
 		d.deliver(a.availability(d))
 	case wire.Kind_MOTION:
 		// Keep vendor IDs distinct from locally generated IDs.

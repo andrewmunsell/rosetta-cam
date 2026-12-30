@@ -31,6 +31,7 @@ message Event {
   Kind kind = 3;
   string id = 4;
   int64 at_ms = 5; // zero uses receipt time
+  bool motion_triggered = 6; // AVAILABLE requires a separate MOTION hold
 }
 
 // Optional full-duplex fd 4 for media-capable workers only. Same framed
@@ -54,4 +55,5 @@ message Media {
   uint32 size = 5;
   sint64 pts_ns = 6;
   sint64 dts_ns = 7;
+  bool completed = 8; // END only. False preserves retry behavior for failures and older workers.
 }
