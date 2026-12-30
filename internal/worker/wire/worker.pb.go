@@ -24,13 +24,15 @@ const (
 type Kind int32
 
 const (
-	Kind_UNKNOWN   Kind = 0
-	Kind_ONLINE    Kind = 1
-	Kind_OFFLINE   Kind = 2
-	Kind_MOTION    Kind = 3
-	Kind_HEARTBEAT Kind = 4
-	Kind_DENIED    Kind = 5
-	Kind_RETRY     Kind = 6
+	Kind_UNKNOWN     Kind = 0
+	Kind_ONLINE      Kind = 1
+	Kind_OFFLINE     Kind = 2
+	Kind_MOTION      Kind = 3
+	Kind_HEARTBEAT   Kind = 4
+	Kind_DENIED      Kind = 5
+	Kind_RETRY       Kind = 6
+	Kind_AVAILABLE   Kind = 7
+	Kind_UNAVAILABLE Kind = 8
 )
 
 // Enum value maps for Kind.
@@ -43,15 +45,19 @@ var (
 		4: "HEARTBEAT",
 		5: "DENIED",
 		6: "RETRY",
+		7: "AVAILABLE",
+		8: "UNAVAILABLE",
 	}
 	Kind_value = map[string]int32{
-		"UNKNOWN":   0,
-		"ONLINE":    1,
-		"OFFLINE":   2,
-		"MOTION":    3,
-		"HEARTBEAT": 4,
-		"DENIED":    5,
-		"RETRY":     6,
+		"UNKNOWN":     0,
+		"ONLINE":      1,
+		"OFFLINE":     2,
+		"MOTION":      3,
+		"HEARTBEAT":   4,
+		"DENIED":      5,
+		"RETRY":       6,
+		"AVAILABLE":   7,
+		"UNAVAILABLE": 8,
 	}
 )
 
@@ -80,6 +86,67 @@ func (x Kind) Number() protoreflect.EnumNumber {
 // Deprecated: Use Kind.Descriptor instead.
 func (Kind) EnumDescriptor() ([]byte, []int) {
 	return file_internal_worker_wire_worker_proto_rawDescGZIP(), []int{0}
+}
+
+type Media_Op int32
+
+const (
+	Media_INVALID Media_Op = 0
+	Media_ATTACH  Media_Op = 1 // passive only
+	Media_WAKE    Media_Op = 2
+	Media_STOP    Media_Op = 3
+	Media_H264    Media_Op = 4
+	Media_HEVC    Media_Op = 5
+	Media_END     Media_Op = 6
+)
+
+// Enum value maps for Media_Op.
+var (
+	Media_Op_name = map[int32]string{
+		0: "INVALID",
+		1: "ATTACH",
+		2: "WAKE",
+		3: "STOP",
+		4: "H264",
+		5: "HEVC",
+		6: "END",
+	}
+	Media_Op_value = map[string]int32{
+		"INVALID": 0,
+		"ATTACH":  1,
+		"WAKE":    2,
+		"STOP":    3,
+		"H264":    4,
+		"HEVC":    5,
+		"END":     6,
+	}
+)
+
+func (x Media_Op) Enum() *Media_Op {
+	p := new(Media_Op)
+	*p = x
+	return p
+}
+
+func (x Media_Op) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Media_Op) Descriptor() protoreflect.EnumDescriptor {
+	return file_internal_worker_wire_worker_proto_enumTypes[1].Descriptor()
+}
+
+func (Media_Op) Type() protoreflect.EnumType {
+	return &file_internal_worker_wire_worker_proto_enumTypes[1]
+}
+
+func (x Media_Op) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Media_Op.Descriptor instead.
+func (Media_Op) EnumDescriptor() ([]byte, []int) {
+	return file_internal_worker_wire_worker_proto_rawDescGZIP(), []int{2, 0}
 }
 
 // An inherited Unix socket (fd 3) carries one Init, then Events in the
@@ -229,6 +296,102 @@ func (x *Event) GetAtMs() int64 {
 	return 0
 }
 
+// Optional full-duplex fd 4 for media-capable workers only. Same framed
+// protobuf headers as fd 3. Each H264/HEVC header is immediately followed
+// by size raw bytes (one complete Annex B AU, <= 8 MiB). Session IDs are
+// assigned by the host. The child must release all resources on EOF.
+type Media struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	Session       uint64                 `protobuf:"varint,2,opt,name=session,proto3" json:"session,omitempty"`
+	Device        string                 `protobuf:"bytes,3,opt,name=device,proto3" json:"device,omitempty"`
+	Op            Media_Op               `protobuf:"varint,4,opt,name=op,proto3,enum=rosetta.worker.v1.Media_Op" json:"op,omitempty"`
+	Size          uint32                 `protobuf:"varint,5,opt,name=size,proto3" json:"size,omitempty"`
+	PtsNs         int64                  `protobuf:"zigzag64,6,opt,name=pts_ns,json=ptsNs,proto3" json:"pts_ns,omitempty"`
+	DtsNs         int64                  `protobuf:"zigzag64,7,opt,name=dts_ns,json=dtsNs,proto3" json:"dts_ns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Media) Reset() {
+	*x = Media{}
+	mi := &file_internal_worker_wire_worker_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Media) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Media) ProtoMessage() {}
+
+func (x *Media) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_worker_wire_worker_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Media.ProtoReflect.Descriptor instead.
+func (*Media) Descriptor() ([]byte, []int) {
+	return file_internal_worker_wire_worker_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Media) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *Media) GetSession() uint64 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *Media) GetDevice() string {
+	if x != nil {
+		return x.Device
+	}
+	return ""
+}
+
+func (x *Media) GetOp() Media_Op {
+	if x != nil {
+		return x.Op
+	}
+	return Media_INVALID
+}
+
+func (x *Media) GetSize() uint32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *Media) GetPtsNs() int64 {
+	if x != nil {
+		return x.PtsNs
+	}
+	return 0
+}
+
+func (x *Media) GetDtsNs() int64 {
+	if x != nil {
+		return x.DtsNs
+	}
+	return 0
+}
+
 var File_internal_worker_wire_worker_proto protoreflect.FileDescriptor
 
 const file_internal_worker_wire_worker_proto_rawDesc = "" +
@@ -247,7 +410,24 @@ const file_internal_worker_wire_worker_proto_rawDesc = "" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12+\n" +
 	"\x04kind\x18\x03 \x01(\x0e2\x17.rosetta.worker.v1.KindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x04 \x01(\tR\x02id\x12\x13\n" +
-	"\x05at_ms\x18\x05 \x01(\x03R\x04atMs*^\n" +
+	"\x05at_ms\x18\x05 \x01(\x03R\x04atMs\"\x92\x02\n" +
+	"\x05Media\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12\x18\n" +
+	"\asession\x18\x02 \x01(\x04R\asession\x12\x16\n" +
+	"\x06device\x18\x03 \x01(\tR\x06device\x12+\n" +
+	"\x02op\x18\x04 \x01(\x0e2\x1b.rosetta.worker.v1.Media.OpR\x02op\x12\x12\n" +
+	"\x04size\x18\x05 \x01(\rR\x04size\x12\x15\n" +
+	"\x06pts_ns\x18\x06 \x01(\x12R\x05ptsNs\x12\x15\n" +
+	"\x06dts_ns\x18\a \x01(\x12R\x05dtsNs\"N\n" +
+	"\x02Op\x12\v\n" +
+	"\aINVALID\x10\x00\x12\n" +
+	"\n" +
+	"\x06ATTACH\x10\x01\x12\b\n" +
+	"\x04WAKE\x10\x02\x12\b\n" +
+	"\x04STOP\x10\x03\x12\b\n" +
+	"\x04H264\x10\x04\x12\b\n" +
+	"\x04HEVC\x10\x05\x12\a\n" +
+	"\x03END\x10\x06*~\n" +
 	"\x04Kind\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\n" +
 	"\n" +
@@ -258,7 +438,9 @@ const file_internal_worker_wire_worker_proto_rawDesc = "" +
 	"\tHEARTBEAT\x10\x04\x12\n" +
 	"\n" +
 	"\x06DENIED\x10\x05\x12\t\n" +
-	"\x05RETRY\x10\x06B!Z\x1frosettacam/internal/worker/wireb\x06proto3"
+	"\x05RETRY\x10\x06\x12\r\n" +
+	"\tAVAILABLE\x10\a\x12\x0f\n" +
+	"\vUNAVAILABLE\x10\bB!Z\x1frosettacam/internal/worker/wireb\x06proto3"
 
 var (
 	file_internal_worker_wire_worker_proto_rawDescOnce sync.Once
@@ -272,22 +454,25 @@ func file_internal_worker_wire_worker_proto_rawDescGZIP() []byte {
 	return file_internal_worker_wire_worker_proto_rawDescData
 }
 
-var file_internal_worker_wire_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_internal_worker_wire_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_internal_worker_wire_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_internal_worker_wire_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_internal_worker_wire_worker_proto_goTypes = []any{
 	(Kind)(0),     // 0: rosetta.worker.v1.Kind
-	(*Init)(nil),  // 1: rosetta.worker.v1.Init
-	(*Event)(nil), // 2: rosetta.worker.v1.Event
-	nil,           // 3: rosetta.worker.v1.Init.SettingsEntry
+	(Media_Op)(0), // 1: rosetta.worker.v1.Media.Op
+	(*Init)(nil),  // 2: rosetta.worker.v1.Init
+	(*Event)(nil), // 3: rosetta.worker.v1.Event
+	(*Media)(nil), // 4: rosetta.worker.v1.Media
+	nil,           // 5: rosetta.worker.v1.Init.SettingsEntry
 }
 var file_internal_worker_wire_worker_proto_depIdxs = []int32{
-	3, // 0: rosetta.worker.v1.Init.settings:type_name -> rosetta.worker.v1.Init.SettingsEntry
+	5, // 0: rosetta.worker.v1.Init.settings:type_name -> rosetta.worker.v1.Init.SettingsEntry
 	0, // 1: rosetta.worker.v1.Event.kind:type_name -> rosetta.worker.v1.Kind
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	1, // 2: rosetta.worker.v1.Media.op:type_name -> rosetta.worker.v1.Media.Op
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_internal_worker_wire_worker_proto_init() }
@@ -300,8 +485,8 @@ func file_internal_worker_wire_worker_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_worker_wire_worker_proto_rawDesc), len(file_internal_worker_wire_worker_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   3,
+			NumEnums:      2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -51,15 +51,35 @@ func (a *Account) run(ctx context.Context) error {
 	cmd := exec.Command(a.program, a.args...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	cmd.ExtraFiles = []*os.File{child}
+	var link *mediaLink
+	if len(a.capabilities) > 0 {
+		sock, fd, err := socketPair()
+		if err != nil {
+			conn.Close()
+			child.Close()
+			return err
+		}
+		defer fd.Close()
+		defer sock.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, fd)
+		link = &mediaLink{Conn: sock, streams: make(map[uint64]*pull)}
+	}
 	err = cmd.Start()
 	child.Close()
 	if err != nil {
 		conn.Close()
 		return err
 	}
+	if link != nil {
+		cmd.ExtraFiles[1].Close()
+		defer a.attachMedia(link, conn)()
+	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer func() {
 		stop()
+		if link != nil {
+			link.Close()
+		}
 		conn.Close() // EOF tells the worker to flush and close its session.
 		kill := time.AfterFunc(2*time.Second, func() { cmd.Process.Kill() })
 		cmd.Wait()

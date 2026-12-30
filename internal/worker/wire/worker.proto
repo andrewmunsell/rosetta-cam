@@ -21,6 +21,8 @@ enum Kind {
   HEARTBEAT = 4;
   DENIED = 5;
   RETRY = 6;
+  AVAILABLE = 7;
+  UNAVAILABLE = 8;
 }
 
 message Event {
@@ -29,4 +31,27 @@ message Event {
   Kind kind = 3;
   string id = 4;
   int64 at_ms = 5; // zero uses receipt time
+}
+
+// Optional full-duplex fd 4 for media-capable workers only. Same framed
+// protobuf headers as fd 3. Each H264/HEVC header is immediately followed
+// by size raw bytes (one complete Annex B AU, <= 8 MiB). Session IDs are
+// assigned by the host. The child must release all resources on EOF.
+message Media {
+  enum Op {
+    INVALID = 0;
+    ATTACH = 1; // passive only
+    WAKE = 2;
+    STOP = 3;
+    H264 = 4;
+    HEVC = 5;
+    END = 6;
+  }
+  uint32 version = 1;
+  uint64 session = 2;
+  string device = 3;
+  Op op = 4;
+  uint32 size = 5;
+  sint64 pts_ns = 6;
+  sint64 dts_ns = 7;
 }

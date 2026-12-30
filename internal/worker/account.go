@@ -1,4 +1,4 @@
-// Package worker supervises passive camera event adapters. One child owns the
+// Package worker supervises camera adapters. One child owns the
 // account session for all its assigned cameras. No media or credentials cross
 // the control socket.
 package worker
@@ -35,16 +35,20 @@ type Account struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu      sync.Mutex
-	devices map[string]*device
-	denied  bool
-	seq     uint64
+	mu           sync.Mutex
+	devices      map[string]*device
+	capabilities map[string]rc.Capabilities
+	media        *mediaLink
+	nextSession  uint64
+	denied       bool
+	seq          uint64
 }
 
 type device struct {
-	online bool
-	pulse  rc.Event
-	sub    *subscription
+	online    bool
+	available bool
+	pulse     rc.Event
+	sub       *subscription
 }
 
 type subscription struct {
@@ -75,11 +79,7 @@ type camera struct {
 
 func (a *Account) Camera(alias string) rc.CameraAdapter { return camera{a, alias} }
 
-func (camera) Capabilities() rc.Capabilities { return rc.Capabilities{} }
-
-func (camera) Stream(context.Context, rc.OpenMode, func(rc.Frame)) error {
-	return rc.ErrUnsupported
-}
+func (c camera) Capabilities() rc.Capabilities { return c.account.capabilities[c.alias] }
 
 func (c camera) Watch(ctx context.Context, emit func(rc.Event)) error {
 	sub, err := c.account.subscribe(ctx, c.alias)
@@ -116,6 +116,9 @@ func (a *Account) subscribe(ctx context.Context, alias string) (*subscription, e
 	}
 	d.sub = &subscription{events: make(chan rc.Event, 64), failed: make(chan error, 1)}
 	d.sub.events <- a.health(d)
+	if d.available {
+		d.sub.events <- a.availability(d)
+	}
 	if d.pulse.ID != "" {
 		// A sibling can start the worker before this Watch is registered.
 		// Preserve receipt time and ID so core expiry/deduplication still work.
@@ -172,6 +175,11 @@ func (a *Account) health(d *device) rc.Event {
 	return rc.Event{ID: fmt.Sprintf("health-%d", a.seq), Kind: rc.Offline, Active: !d.online}
 }
 
+func (a *Account) availability(d *device) rc.Event {
+	a.seq++
+	return rc.Event{ID: fmt.Sprintf("available-%d", a.seq), Kind: rc.Available, Active: d.available}
+}
+
 func (a *Account) dispatch(msg *wire.Event) error {
 	if msg.Version != Version {
 		return rc.ErrInvalid
@@ -197,7 +205,16 @@ func (a *Account) dispatch(msg *wire.Event) error {
 	switch msg.Kind {
 	case wire.Kind_ONLINE, wire.Kind_OFFLINE:
 		d.online = msg.Kind == wire.Kind_ONLINE
+		if !d.online {
+			d.available = false
+		}
 		d.deliver(a.health(d))
+	case wire.Kind_AVAILABLE, wire.Kind_UNAVAILABLE:
+		if _, ok := a.capabilities[msg.Device]; !ok || !d.online {
+			return rc.ErrInvalid
+		}
+		d.available = msg.Kind == wire.Kind_AVAILABLE
+		d.deliver(a.availability(d))
 	case wire.Kind_MOTION:
 		// Keep vendor IDs distinct from locally generated IDs.
 		if len(msg.Id) > 126 {
@@ -225,7 +242,7 @@ func (a *Account) disconnected(denied bool) {
 	defer a.mu.Unlock()
 	a.denied = denied
 	for _, d := range a.devices {
-		d.online = false
+		d.online, d.available = false, false
 		if denied {
 			d.fail(rc.ErrDenied)
 		} else {
