@@ -3,6 +3,7 @@
 package rtsp
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -110,15 +111,8 @@ func (s *Server) Publish(au [][]byte, pts int64) error {
 	if len(au) == 0 {
 		return errors.New("empty H.264 access unit")
 	}
-	for _, nal := range au {
-		if len(nal) == 0 {
-			return errors.New("empty H.264 NAL unit")
-		}
-	}
-	if s.stream == nil {
-		if err := s.initStream(au); err != nil || s.stream == nil {
-			return err
-		}
+	if err := s.updateParameters(au); err != nil || s.stream == nil {
+		return err
 	}
 	packets, err := s.encoder.Encode(au)
 	if err != nil {
@@ -148,11 +142,16 @@ func (s *Server) Publish(au [][]byte, pts int64) error {
 	return nil
 }
 
-// Skip partial groups of pictures until the encoder supplies a complete IDR.
-func (s *Server) initStream(au [][]byte) error {
+// A fallback encoder may signal different parameters for the same output
+// profile. Existing readers receive them in-band. New readers also need the
+// current sets in DESCRIBE, without replacing the stream or RTP clock.
+func (s *Server) updateParameters(au [][]byte) error {
 	var sps, pps []byte
 	var idr bool
 	for _, nal := range au {
+		if len(nal) == 0 {
+			return errors.New("empty H.264 NAL unit")
+		}
 		switch h264.NALUType(nal[0] & 31) {
 		case h264.NALUTypeSPS:
 			sps = nal
@@ -165,9 +164,21 @@ func (s *Server) initStream(au [][]byte) error {
 	if !idr || sps == nil || len(pps) < 2 {
 		return nil
 	}
+	if s.stream != nil {
+		current := s.media.Formats[0].(*format.H264)
+		if bytes.Equal(sps, current.SPS) && bytes.Equal(pps, current.PPS) {
+			return nil
+		}
+	}
 	var params h264.SPS
 	if err := params.Unmarshal(sps); err != nil {
 		return fmt.Errorf("invalid H.264 SPS: %w", err)
+	}
+	if s.stream != nil {
+		current := s.media.Formats[0].(*format.H264)
+		current.SPS, current.PPS = sps, pps
+		s.stream.ReloadDesc()
+		return nil
 	}
 	f := &format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}
 	encoder, err := f.CreateEncoder()

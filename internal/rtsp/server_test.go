@@ -294,3 +294,32 @@ func receive(t *testing.T, ch <-chan *rtp.Packet) *rtp.Packet {
 		return nil
 	}
 }
+
+func TestDescribeTracksEncoderChanges(t *testing.T) {
+	s, addr := startServer(t)
+	if err := s.Publish(keyframe, 0); err != nil {
+		t.Fatal(err)
+	}
+	reader := play(t, addr)
+	changed := [][]byte{bytes.Clone(keyframe[0]), keyframe[1], keyframe[2]}
+	changed[0][3]++ // same geometry, different level
+	for i, frame := range [][][]byte{changed, keyframe} {
+		if err := s.Publish(frame, int64(i+1)*9000); err != nil {
+			t.Fatal(err)
+		}
+		c, u := client(t, "reader:pass@"+addr+"/yard")
+		desc, _, err := c.Describe(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f *format.H264
+		if desc.FindFormat(&f) == nil || !bytes.Equal(f.SPS, frame[0]) {
+			t.Fatal("stale parameters after encoder change")
+		}
+		select {
+		case <-reader:
+		case <-time.After(2 * time.Second):
+			t.Fatal("lost existing reader")
+		}
+	}
+}
