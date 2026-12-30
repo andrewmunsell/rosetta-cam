@@ -320,6 +320,7 @@ func TestResizeRedrawsCachedView(t *testing.T) {
 	photo := picture.Live("gate", 3)
 	p.RefreshBackground(at.Add(time.Minute), photo)
 	want := Config{360, 640, small.FPS, small.BitrateKbps}
+	stop := errors.New("end")
 	var step int
 	err := p.RunAdaptive(ctx, Timing{
 		Calibration: func() (Config, bool) {
@@ -367,12 +368,12 @@ func TestResizeRedrawsCachedView(t *testing.T) {
 		case 2:
 			p.Submit(rc.Update{State: rc.Unavailable})
 		case 3:
-			cancel()
+			return stop
 		}
 		step++
 		return nil
 	})
-	if !errors.Is(err, context.Canceled) || step != 4 || p.Stats().Starts != 0 {
+	if err != stop || step != 3 || p.Stats().Starts != 0 {
 		t.Fatalf("resize during sleep: step=%d err=%v stats=%+v", step, err, p.Stats())
 	}
 }
