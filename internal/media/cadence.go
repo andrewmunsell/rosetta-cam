@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	rc "rosettacam"
 )
 
 // Keep ticking at the profile ceiling so an event never waits for the next
@@ -77,6 +78,22 @@ func (c *liveCadence) due(hasInput bool) bool {
 	return hasInput || !c.variable || c.quietTicks >= c.fps-1
 }
 
+// Two source pictures can arrive on the same tick after a network delay.
+// Save at most one for the next tick if the profile can keep up. Allow for
+// millisecond rounding of source timestamps. Faster sources are downsampled.
+func (c *liveCadence) keepLast(frames []rc.Frame) bool {
+	n := len(frames)
+	if !c.variable || n < 2 {
+		return false
+	}
+	a, b := frames[n-2].Video, frames[n-1].Video
+	if a == nil || b == nil || a.PTS < 0 || b.PTS <= a.PTS || a.PTS != a.DTS || b.PTS != b.DTS {
+		return false
+	}
+	d := b.PTS - a.PTS
+	return d <= time.Second && d >= time.Second/time.Duration(c.fps)-time.Millisecond
+}
+
 // Anchor source-relative timestamps to the profile's 90 kHz timeline.
 // Smooth sub-tick arrival jitter, but never let missing, reordered, faster
 // than configured or discontinuous input take over the output clock.
@@ -88,7 +105,9 @@ func (c *liveCadence) timestamp(tick int64, r result) int64 {
 			elapsed := int64((d*90000 + time.Second/2) / time.Second)
 			period := int64(90000 / c.fps)
 			want := c.pts + elapsed
-			if elapsed >= period && want > tick-period && want < tick+period {
+			// Never borrow time from the next tick. It could be a switch
+			// back to the fixed clock or an immediate sleep transition.
+			if elapsed >= period && want > tick-period && want <= tick {
 				pts = want
 			}
 		}

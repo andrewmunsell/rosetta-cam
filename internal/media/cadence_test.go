@@ -20,7 +20,7 @@ func TestSourceClock(t *testing.T) {
 	}{
 		{90000, 0, 90000},
 		{108000, 160, 104400},
-		{117000, 320, 118800},
+		{117000, 320, 117000},
 		{126000, 330, 126000},  // above profile rate
 		{135000, 6000, 135000}, // discontinuity
 		{144000, 0, 144000},    // source reset
@@ -30,6 +30,47 @@ func TestSourceClock(t *testing.T) {
 		if got := c.timestamp(step.tick, result{timed: true, sample: time.Duration(step.ms) * time.Millisecond}); got != step.want {
 			t.Fatalf("tick %d got %d want %d", step.tick, got, step.want)
 		}
+	}
+}
+
+func TestLiveProfileCeiling(t *testing.T) {
+	for _, fps := range []int{5, 10, 15, 24, 29, 30} {
+		c := liveCadence{fps: fps, variable: true}
+		var last int64
+		for i := range 120 {
+			// A 15 fps input, occasional network bursts and a clock reset.
+			ms := (i%45)*1000/15 + (i%3)*67
+			tick := int64(i * 90000 / fps)
+			got := c.timestamp(tick, result{sample: time.Duration(ms) * time.Millisecond, timed: true})
+			if got > tick || i != 0 && got-last < int64(90000/fps) {
+				t.Fatalf("%d fps tick %d advanced from %d to %d", fps, tick, last, got)
+			}
+			last = got
+		}
+	}
+}
+
+func TestLiveBurst(t *testing.T) {
+	p := NewPipeline(small, Acceleration{}, nil)
+	for i := range 2 {
+		at := time.Duration(i) * 66 * time.Millisecond
+		p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &rc.VideoPacket{
+			Sequence: uint64(i + 1), PTS: at, DTS: at, Data: []byte{1, 2, 3},
+		}}})
+	}
+	s := session{cadence: liveCadence{fps: 10, variable: true}, jobs: make(chan job, 1), results: make(chan result, 1), deadline: time.Now().Add(time.Second)}
+	if s.cadence.keepLast(p.pending) {
+		t.Fatal("buffering an input faster than the profile")
+	}
+	s.cadence.fps = 15
+	s.step(p, time.Now(), false, true)
+	if j := <-s.jobs; len(j.frames) != 1 || j.frames[0].Video.Sequence != 1 || len(p.pending) != 1 || p.bytes != 3 {
+		t.Fatal("lost frames or bytes on burst")
+	}
+	s.results <- result{}
+	s.step(p, time.Now(), false, true)
+	if j := <-s.jobs; len(j.frames) != 1 || j.frames[0].Video.Sequence != 2 || len(p.pending) != 0 || p.bytes != 0 {
+		t.Fatal("burst did not drain in order")
 	}
 }
 

@@ -379,8 +379,16 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay, dynamic bool) re
 			s.initial = append(s.initial, p.pending...)
 			s.initialBytes += p.bytes
 		}
-		s.jobs <- job{frames: p.pending, refresh: s.cadence.refresh()}
+		batch := p.pending
 		p.pending, p.bytes = nil, 0
+		if s.cadence.keepLast(batch) {
+			// A variable IDR has already closed the recovery buffer.
+			last := len(batch) - 1
+			p.pending = []rc.Frame{batch[last]}
+			p.bytes = len(batch[last].Video.Data)
+			batch = batch[:last:last]
+		}
+		s.jobs <- job{frames: batch, refresh: s.cadence.refresh()}
 		s.inflight = true
 	}
 	return r
