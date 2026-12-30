@@ -1,6 +1,9 @@
 package picture
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 // Each byte holds one column, least-significant bit at the top.
 var glyph = map[byte][5]byte{
@@ -50,10 +53,14 @@ func (c canvas) text(s string, y, scale int) {
 }
 
 func (c canvas) textAt(s string, x, y, scale int) {
-	c.textLayer(s, x, y, scale, 0, 0xf6fbff)
+	c.textLayer(s, x, y, float64(scale), 0, 0xf6fbff)
 }
 
-func (c canvas) textLayer(s string, x, y, scale, outline int, ink uint32) {
+func (c canvas) textLayer(s string, x, y int, scale float64, outline int, ink uint32) {
+	// Snap each 5×7 glyph to whole pixels. Fractional scales let small
+	// labels shrink by a few pixels without halving their height.
+	w, h := int(math.Round(5*scale)), int(math.Round(7*scale))
+	advance := int(math.Round(6 * scale))
 	for i := range len(s) {
 		ch := s[i]
 		if 'a' <= ch && ch <= 'z' {
@@ -64,13 +71,15 @@ func (c canvas) textLayer(s string, x, y, scale, outline int, ink uint32) {
 			cols = glyph['?']
 		}
 		for j, bits := range cols {
+			left, right := (j*w+2)/5, ((j+1)*w+2)/5
 			for k := range 7 {
 				if bits&(1<<k) != 0 {
-					c.box(x+j*scale-outline, y+k*scale-outline, scale+2*outline, scale+2*outline, ink)
+					top, bottom := (k*h+3)/7, ((k+1)*h+3)/7
+					c.box(x+left-outline, y+top-outline, right-left+2*outline, bottom-top+2*outline, ink)
 				}
 			}
 		}
-		x += 6 * scale
+		x += advance
 	}
 }
 
@@ -86,7 +95,7 @@ func (c canvas) subtitle(text string, y, cell, margin int) {
 		for _, line := range lines {
 			x := (w - (6*len(line)-1)*cell) / 2
 			// A dark edge preserves contrast on bright footage.
-			c.textLayer(line, x, y, cell, max(1, cell/3), 0x101c2c)
+			c.textLayer(line, x, y, float64(cell), max(1, cell/3), 0x101c2c)
 			c.textAt(line, x, y, cell)
 			y += 10 * cell
 		}

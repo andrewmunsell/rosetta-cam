@@ -42,6 +42,28 @@ func TestCameraName(t *testing.T) {
 	}
 }
 
+func TestCameraNameStyle(t *testing.T) {
+	// At 640×360 the corner ends at pixel 31 on both axes. Measure the
+	// lettering separately from its outline and the rest of the card.
+	art := image.NewRGBA(image.Rect(0, 0, 640, 360))
+	DrawCameraName(art, "Backyard")
+	var ink image.Rectangle
+	for y := range art.Rect.Dy() {
+		for x := range art.Rect.Dx() {
+			p := art.RGBAAt(x, y)
+			if p.G > 100 {
+				ink = ink.Union(image.Rect(x, y, x+1, y+1))
+				if p.G > 205 {
+					t.Fatal("camera name should be dimmer than the status title")
+				}
+			}
+		}
+	}
+	if ink.Min != image.Pt(47, 47) || ink.Dy() != 12 {
+		t.Fatalf("unexpected camera name bounds: %v", ink)
+	}
+}
+
 func TestFrames(t *testing.T) {
 	frames := [][]byte{
 		Slate("Camera sleeping"), Slate("Waking camera"), Slate("Unavailable"),

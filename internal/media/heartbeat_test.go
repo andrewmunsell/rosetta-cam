@@ -154,8 +154,8 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 						left, _, _, _ := snap.At(291, 22).RGBA()
 						right, _, _, _ := snap.At(297, 22).RGBA()
 						checkBlocks(t, side, byte(left>>8), byte(right>>8))
-						light, _, _, _ := snap.At(20, 22).RGBA()
-						dark, _, _, _ := snap.At(21, 22).RGBA()
+						_, light, _, _ := snap.At(23, 25).RGBA()
+						_, dark, _, _ := snap.At(24, 25).RGBA()
 						checkName(t, byte(light>>8), byte(dark>>8))
 					}
 					if len(au) == 0 {
@@ -182,19 +182,20 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 				t.Fatalf("%d fps sparse=%t, decoded %d/%d: %v", fps, sparse, len(decoded)/frameSize, len(sides), err)
 			}
 			for i, side := range sides {
-				row := decoded[i*frameSize+2*300:]
-				checkBlocks(t, side, row[291], row[297])
-				checkName(t, row[20], row[21])
+				strip := decoded[i*frameSize:]
+				checkBlocks(t, side, strip[2*300+291], strip[2*300+297])
+				checkName(t, strip[5*300+23], strip[5*300+24])
 			}
 		}
 	}
 }
 
-// At 320×180, the first stroke of H starts at (20,20) and has a dark edge.
+// At 320×180, the first stroke of H starts at (23,23). Keep it dimmer
+// than the white title but distinct from its dark outline.
 func checkName(t *testing.T, light, dark byte) {
 	t.Helper()
-	if light < 170 || int(light)-int(dark) < 90 {
-		t.Fatalf("missing camera name, stroke=%d edge=%d", light, dark)
+	if light < 135 || light > 225 || int(light)-int(dark) < 90 {
+		t.Fatalf("unexpected camera name contrast, stroke=%d edge=%d", light, dark)
 	}
 }
 

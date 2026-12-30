@@ -28,12 +28,18 @@ func checkSnapshotName(t *testing.T, img image.Image, name string) {
 	var ink, mismatches int
 	for y := range b.Dy() / 5 {
 		for x := range 4 * b.Dx() / 5 {
-			letter := want.RGBAAt(x, y).G > 190
+			pixel := want.RGBAAt(x, y)
+			// A bright scene can match the muted text. Compare the strokes
+			// and outline only, or the entire blue corner for a hidden name.
+			if name != "" && pixel.A == 0 {
+				continue
+			}
+			letter := pixel.G > 110
 			if letter {
 				ink++
 			}
 			_, green, _, _ := img.At(x, y).RGBA()
-			if (green>>8 > 190) != letter {
+			if (green>>8 > 110) != letter {
 				mismatches++
 			}
 		}

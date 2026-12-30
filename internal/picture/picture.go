@@ -102,12 +102,12 @@ func DrawCameraName(art *image.RGBA, name string) {
 	}
 	w, h := art.Rect.Dx(), art.Rect.Dy()
 	scale := min(float64(w)/width, float64(h)/height)
-	inset := int(math.Round(30 * scale))
-	cell := max(1, int(math.Round(1.5*scale)))
-	outline := max(1, cell/3)
+	inset := int(math.Round(35 * scale))
+	cell := max(1, 1.25*scale)
+	outline := max(1, int(cell/3))
 	available := w - 2*inset - max(8, int(math.Round(26*scale)))
-	limit := (available/cell + 1) / 6
-	if inset+7*cell+outline > h/4 || limit < 1 {
+	limit := available / int(math.Round(6*cell))
+	if inset+int(math.Round(7*cell))+outline > h/4 || limit < 1 {
 		return // icon-only thumbnail
 	}
 	if len(name) > limit {
@@ -120,7 +120,7 @@ func DrawCameraName(art *image.RGBA, name string) {
 	}
 	c := canvas{art}
 	c.textLayer(name, inset, inset, cell, outline, statusBlue)
-	c.textAt(name, inset, inset, cell)
+	c.textLayer(name, inset, inset, cell, 0, 0xa4b8cd)
 }
 
 // DrawHeartbeat paints one of the two cached status frames just inside the
