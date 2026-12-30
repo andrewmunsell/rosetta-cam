@@ -33,20 +33,24 @@ const (
 	Kind_RETRY       Kind = 6
 	Kind_AVAILABLE   Kind = 7
 	Kind_UNAVAILABLE Kind = 8
+	Kind_VIEW_START  Kind = 9  // first external viewer, excluding proxy streams
+	Kind_VIEW_END    Kind = 10 // last viewer left or observation was lost
 )
 
 // Enum value maps for Kind.
 var (
 	Kind_name = map[int32]string{
-		0: "UNKNOWN",
-		1: "ONLINE",
-		2: "OFFLINE",
-		3: "MOTION",
-		4: "HEARTBEAT",
-		5: "DENIED",
-		6: "RETRY",
-		7: "AVAILABLE",
-		8: "UNAVAILABLE",
+		0:  "UNKNOWN",
+		1:  "ONLINE",
+		2:  "OFFLINE",
+		3:  "MOTION",
+		4:  "HEARTBEAT",
+		5:  "DENIED",
+		6:  "RETRY",
+		7:  "AVAILABLE",
+		8:  "UNAVAILABLE",
+		9:  "VIEW_START",
+		10: "VIEW_END",
 	}
 	Kind_value = map[string]int32{
 		"UNKNOWN":     0,
@@ -58,6 +62,8 @@ var (
 		"RETRY":       6,
 		"AVAILABLE":   7,
 		"UNAVAILABLE": 8,
+		"VIEW_START":  9,
+		"VIEW_END":    10,
 	}
 )
 
@@ -445,7 +451,7 @@ const file_internal_worker_wire_worker_proto_rawDesc = "" +
 	"\x04STOP\x10\x03\x12\b\n" +
 	"\x04H264\x10\x04\x12\b\n" +
 	"\x04HEVC\x10\x05\x12\a\n" +
-	"\x03END\x10\x06*~\n" +
+	"\x03END\x10\x06*\x9c\x01\n" +
 	"\x04Kind\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\n" +
 	"\n" +
@@ -458,7 +464,11 @@ const file_internal_worker_wire_worker_proto_rawDesc = "" +
 	"\x06DENIED\x10\x05\x12\t\n" +
 	"\x05RETRY\x10\x06\x12\r\n" +
 	"\tAVAILABLE\x10\a\x12\x0f\n" +
-	"\vUNAVAILABLE\x10\bB!Z\x1frosettacam/internal/worker/wireb\x06proto3"
+	"\vUNAVAILABLE\x10\b\x12\x0e\n" +
+	"\n" +
+	"VIEW_START\x10\t\x12\f\n" +
+	"\bVIEW_END\x10\n" +
+	"B!Z\x1frosettacam/internal/worker/wireb\x06proto3"
 
 var (
 	file_internal_worker_wire_worker_proto_rawDescOnce sync.Once

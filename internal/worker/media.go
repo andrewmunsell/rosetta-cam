@@ -3,6 +3,7 @@ package worker
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"maps"
 	"net"
@@ -21,6 +22,15 @@ func NewStreaming(program string, args []string, init *wire.Init, capabilities m
 	for alias := range a.capabilities {
 		if a.devices[alias] == nil {
 			delete(a.capabilities, alias)
+		}
+	}
+	// Verify external-view permissions independently of the child process.
+	// An absent or malformed allowlist grants no permission.
+	var aliases []string
+	if json.Unmarshal([]byte(a.init.Settings["followDevices"]), &aliases) == nil {
+		a.follow = make(map[string]bool, len(aliases))
+		for _, alias := range aliases {
+			a.follow[alias] = true
 		}
 	}
 	return a

@@ -23,6 +23,8 @@ enum Kind {
   RETRY = 6;
   AVAILABLE = 7;
   UNAVAILABLE = 8;
+  VIEW_START = 9; // first external viewer, excluding proxy streams
+  VIEW_END = 10; // last viewer left or observation was lost
 }
 
 message Event {

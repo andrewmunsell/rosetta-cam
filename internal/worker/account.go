@@ -38,6 +38,7 @@ type Account struct {
 	mu           sync.Mutex
 	devices      map[string]*device
 	capabilities map[string]rc.Capabilities
+	follow       map[string]bool
 	media        *mediaLink
 	nextSession  uint64
 	denied       bool
@@ -49,6 +50,7 @@ type device struct {
 	available       bool
 	motionTriggered bool
 	pulse           rc.Event
+	view            rc.Event
 	sub             *subscription
 }
 
@@ -124,6 +126,9 @@ func (a *Account) subscribe(ctx context.Context, alias string) (*subscription, e
 		// A sibling can start the worker before this Watch is registered.
 		// Preserve receipt time and ID so core expiry/deduplication still work.
 		d.sub.events <- d.pulse
+	}
+	if d.view.Active {
+		d.sub.events <- d.view
 	}
 	if a.refs == 0 {
 		runCtx, cancel := context.WithCancel(context.Background())
@@ -208,6 +213,7 @@ func (a *Account) dispatch(msg *wire.Event) error {
 		d.online = msg.Kind == wire.Kind_ONLINE
 		if !d.online {
 			d.available = false
+			d.view = rc.Event{}
 		}
 		d.deliver(a.health(d))
 	case wire.Kind_AVAILABLE, wire.Kind_UNAVAILABLE:
@@ -217,6 +223,17 @@ func (a *Account) dispatch(msg *wire.Event) error {
 		d.available = msg.Kind == wire.Kind_AVAILABLE
 		d.motionTriggered = msg.MotionTriggered
 		d.deliver(a.availability(d))
+	case wire.Kind_VIEW_START, wire.Kind_VIEW_END:
+		if !a.follow[msg.Device] || !a.capabilities[msg.Device].RemoteWake || !d.online {
+			return rc.ErrInvalid
+		}
+		active := msg.Kind == wire.Kind_VIEW_START
+		if d.view.Active == active {
+			return nil
+		}
+		a.seq++
+		d.view = rc.Event{ID: fmt.Sprintf("view-%d", a.seq), Kind: rc.ExternalView, Active: active, At: time.Now()}
+		d.deliver(d.view)
 	case wire.Kind_MOTION:
 		// Keep vendor IDs distinct from locally generated IDs.
 		if len(msg.Id) > 126 {
@@ -245,6 +262,7 @@ func (a *Account) disconnected(denied bool) {
 	a.denied = denied
 	for _, d := range a.devices {
 		d.online, d.available = false, false
+		d.view = rc.Event{}
 		if denied {
 			d.fail(rc.ErrDenied)
 		} else {

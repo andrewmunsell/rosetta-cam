@@ -9,12 +9,21 @@ import (
 	"time"
 )
 
+type viewState uint8
+
+const (
+	viewIdle viewState = iota
+	viewFollowing
+	viewSpent // require an end before another start can wake the camera
+)
+
 // All fields below are protected by Proxy.mu. cancel stays set until Stream
 // actually returns, including during shutdown or hub handoff.
 type source struct {
 	Camera
 	remote, offline, available      bool
 	motionTriggered                 bool
+	view                            viewState
 	leases                          map[session]time.Time
 	latest                          Update
 	alarmUntil, motionUntil         time.Time
@@ -30,7 +39,7 @@ type source struct {
 	retiredCursor                   int
 	recent                          [64]string
 	cursor                          int
-	lastEvent                       [4]time.Time
+	lastEvent                       [ExternalView + 1]time.Time
 }
 
 func (p *Proxy) watch(c *source) {
@@ -62,12 +71,22 @@ func (p *Proxy) watch(c *source) {
 				c.offline = e.Active
 				if c.offline {
 					c.available = false
+					c.view = viewIdle
+				}
+			case ExternalView:
+				if !e.Active {
+					c.view = viewIdle
+				} else if c.remote && !c.offline && c.view == viewIdle {
+					c.view = viewFollowing
+					if now.Before(c.coolUntil) {
+						c.view = viewSpent
+					}
 				}
 			}
 			p.reconcile(now, false)
 		})
 		p.mu.Lock()
-		c.offline, c.available = true, false
+		c.offline, c.available, c.view = true, false, viewIdle
 		if permanent(err) {
 			c.blocked = "watch_denied"
 		}
@@ -85,7 +104,7 @@ func (p *Proxy) watch(c *source) {
 }
 
 func (c *source) accept(e Event, now time.Time, maxAge time.Duration) bool {
-	if e.Kind < Motion || e.Kind > Offline || len(e.ID) > 128 {
+	if e.Kind < Motion || e.Kind > ExternalView || len(e.ID) > 128 {
 		return false
 	}
 	if e.At.IsZero() {
@@ -131,8 +150,7 @@ func (c *source) expire(now time.Time, policy Policy) {
 		for k := range c.leases {
 			c.retire(k)
 		}
-		c.motionUntil = time.Time{}
-		c.available = false
+		c.endAutomaticDemand()
 		c.coolUntil = now.Add(policy.Cooldown)
 	}
 	if !c.wanted(now) {
@@ -155,9 +173,19 @@ func (c *source) expire(now time.Time, policy Policy) {
 	}
 }
 
+// A repeated viewer count can still include the same external viewer after
+// a normal end or a hard stop. Only a fresh viewing session may restart it.
+func (c *source) endAutomaticDemand() {
+	c.motionUntil = time.Time{}
+	c.available = false
+	if c.view == viewFollowing {
+		c.view = viewSpent
+	}
+}
+
 func (c *source) wanted(now time.Time) bool {
 	automatic := (c.available || c.remote) && c.priority(now)
-	viewer := c.remote && len(c.leases) > 0
+	viewer := c.remote && (c.view == viewFollowing || len(c.leases) > 0)
 	return c.blocked == "" && !now.Before(c.coolUntil) && (automatic || viewer)
 }
 
@@ -315,10 +343,8 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 		defer p.mu.Unlock()
 		now := time.Now()
 		if ctx.Err() == nil && err == nil {
-			// The source finished normally. Do not wake it again for the
-			// same motion. An independent viewer may retry after backoff.
-			c.available = false
-			c.motionUntil = time.Time{}
+			// An independent manual or recorder lease may retry after backoff.
+			c.endAutomaticDemand()
 			c.stop()
 			c.retryAt = now.Add(p.policy.RetryDelay)
 		} else if ctx.Err() == nil {

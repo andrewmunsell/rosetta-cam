@@ -32,7 +32,8 @@ func ValidID(s string) bool { return idPattern.MatchString(s) }
 // Watch and Stream must return promptly on cancellation. Each callback is
 // serial and must stop before return. Watch reports initial health (Offline
 // with a fresh ID), current conditions, then changes without opening video.
-// Stream returns nil when the source ends normally, closing the motion hold.
+// Stream returns nil when the source ends normally, ending motion and external
+// view demand. Explicit recorder and manual leases have their own lifetimes.
 // Return an error for an interrupted stream that can be retried. ErrDenied
 // or ErrUnsupported stops automatic reconnects until the proxy is reopened.
 type CameraAdapter interface {
@@ -59,6 +60,11 @@ const (
 	Motion    EventKind = iota + 1
 	Available           // a stream is available for passive attachment
 	Offline
+	// ExternalView reports a verified viewer outside the proxy. An enabled
+	// adapter may request a separate AllowWake pull by reporting true. It
+	// must exclude its own viewers and report false when the last one leaves
+	// or the signal is lost. This does not indicate motion.
+	ExternalView
 )
 
 // Event represents a level change. Use a distinct ID per edge, reusing the

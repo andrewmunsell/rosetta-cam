@@ -224,6 +224,71 @@ func TestProtocolBoundsAndDispatch(t *testing.T) {
 	}
 }
 
+func TestExternalViewPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		allowlist string
+		remote    bool
+		online    bool
+	}{
+		{"", true, true},
+		{`["yard",`, true, true},
+		{`["other"]`, true, true},
+		{`["yard"]`, false, true},
+		{`["yard"]`, true, false},
+	} {
+		init := &wire.Init{Devices: []string{"yard"}, Settings: map[string]string{"followDevices": tc.allowlist}}
+		a := NewStreaming("", nil, init, map[string]rc.Capabilities{"yard": {RemoteWake: tc.remote}})
+		a.devices["yard"].online = tc.online
+		for _, k := range []wire.Kind{wire.Kind_VIEW_START, wire.Kind_VIEW_END} {
+			if err := a.dispatch(&wire.Event{Version: Version, Device: "yard", Kind: k}); !errors.Is(err, rc.ErrInvalid) {
+				t.Fatalf("accepted unauthorized viewer event %v for %+v", k, tc)
+			}
+		}
+	}
+}
+
+func TestExternalViewLevels(t *testing.T) {
+	init := &wire.Init{Devices: []string{"yard"}, Settings: map[string]string{"followDevices": `["yard"]`}}
+	a := NewStreaming("", nil, init, map[string]rc.Capabilities{"yard": {RemoteWake: true}})
+	send := func(k wire.Kind) {
+		t.Helper()
+		if err := a.dispatch(&wire.Event{Version: Version, Device: "yard", Kind: k}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate a sibling camera having started the worker first.
+	a.refs = 1
+	send(wire.Kind_ONLINE)
+	send(wire.Kind_VIEW_START)
+	sub, err := a.subscribe(t.Context(), "yard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.unsubscribe("yard")
+	send(wire.Kind_VIEW_START)
+	send(wire.Kind_VIEW_END)
+	send(wire.Kind_VIEW_END)
+	send(wire.Kind_VIEW_START)
+	send(wire.Kind_OFFLINE)
+	send(wire.Kind_ONLINE)
+	send(wire.Kind_VIEW_START)
+	a.disconnected(false)
+	if a.devices["yard"].view.Active || len(sub.events) != 8 {
+		t.Fatalf("stale or duplicate viewer events: %+v, queued %d", a.devices["yard"].view, len(sub.events))
+	}
+	w := watcher{events: sub.events, done: sub.failed}
+	w.next(t, rc.Offline, false)
+	first := w.next(t, rc.ExternalView, true)
+	w.next(t, rc.ExternalView, false)
+	if e := w.next(t, rc.ExternalView, true); e.ID == first.ID || e.At.IsZero() {
+		t.Fatalf("reused or undated viewer start: %+v", e)
+	}
+	w.next(t, rc.Offline, true)
+	w.next(t, rc.Offline, false)
+	w.next(t, rc.ExternalView, true)
+	w.next(t, rc.Offline, true)
+}
+
 func TestProxyAlarmsWithoutVideoAndReapsWorker(t *testing.T) {
 	a, trace := fake(t, "ok")
 	p, err := rc.Open(t.Context(), rc.Config{
