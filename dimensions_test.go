@@ -37,6 +37,7 @@ func TestSourceDimensions(t *testing.T) {
 		{"missing SPS", packet(CodecH264, "000001419a3b10dffea78f88"), 0, 0},
 		{"truncated AVC", packet(CodecH264, avc[:30]), 0, 0},
 		{"truncated HEVC", packet(CodecH265, uhd[:30]), 0, 0},
+		{"malformed primary SPS", packet(CodecH265, uhd[:30]+uhd), 0, 0},
 		{"truncated JPEG", Frame{JPEG: preview[:10]}, 0, 0},
 		{"oversized input", Frame{JPEG: picture.SlateAt("Wide", 4097, 128)}, 0, 0},
 	} {
