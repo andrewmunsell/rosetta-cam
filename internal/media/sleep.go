@@ -198,7 +198,16 @@ func buildViewCards(ctx context.Context, k profile, data []byte, fallback bool, 
 	if len(data) > 0 {
 		// Bound allocation even if a worker supplied an invalid JPEG.
 		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-		if err != nil || cfg.Width > 640 || cfg.Height > 640 {
+		if err == nil && max(cfg.Width, cfg.Height) > backgroundEdge {
+			// A session that ended before its first output tick can leave
+			// the adapter's full-size JPEG in place of a worker thumbnail.
+			data, err = BackgroundJPEG(ctx, rc.Frame{JPEG: data}, Acceleration{})
+			if err != nil {
+				return nil, err
+			}
+			cfg, err = jpeg.DecodeConfig(bytes.NewReader(data))
+		}
+		if err != nil || max(cfg.Width, cfg.Height) > backgroundEdge {
 			return nil, fmt.Errorf("invalid background dimensions")
 		}
 		src, err = jpeg.Decode(bytes.NewReader(data))

@@ -8,14 +8,15 @@ import (
 	"testing"
 
 	rc "rosettacam"
+	"rosettacam/internal/picture"
 	"rosettacam/testkit/encoded"
 )
 
 func TestBackgroundJPEG(t *testing.T) {
-	photo := solidJPEG(t, 150)
+	photo := picture.SlateAt("Driveway", 640, 480)
 	t.Setenv("PATH", "")
 	got, err := BackgroundJPEG(t.Context(), rc.Frame{JPEG: photo}, Acceleration{})
-	if err != nil || !bytes.Equal(got, photo) {
+	if err != nil || len(got) != len(photo) || &got[0] != &photo[0] {
 		t.Fatalf("JPEG passthrough: %v", err)
 	}
 	for _, f := range []rc.Frame{
@@ -29,6 +30,34 @@ func TestBackgroundJPEG(t *testing.T) {
 	cancel()
 	if _, err := BackgroundJPEG(ctx, rc.Frame{JPEG: photo}, Acceleration{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ignored cancellation: %v", err)
+	}
+}
+
+func TestBackgroundLargeJPEG(t *testing.T) {
+	requireWorker(t)
+	for _, size := range []struct{ w, h, wantW, wantH int }{
+		{1920, 1080, 640, 360},
+		{900, 1600, 360, 640},
+	} {
+		photo := picture.SlateAt("Yard", size.w, size.h)
+		data, err := BackgroundJPEG(t.Context(), rc.Frame{JPEG: photo}, Acceleration{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(data))
+		if err != nil || img.Bounds().Dx() != size.wantW || img.Bounds().Dy() != size.wantH {
+			t.Fatalf("wrong thumbnail for %d×%d: %v", size.w, size.h, err)
+		}
+		// If a session stops before the live worker supplies a thumbnail,
+		// both cards must still use the camera's last JPEG.
+		k := profile{Config: small, backend: "software"}
+		cards, err := buildViewCards(t.Context(), k, photo, false, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cards.sleeping[0].loop) != small.FPS || len(cards.waking[0].loop) != small.FPS {
+			t.Fatal("incomplete status cards after a short session")
+		}
 	}
 }
 

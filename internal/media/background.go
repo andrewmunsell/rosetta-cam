@@ -1,12 +1,13 @@
 package media
 
 import (
-	"bytes"
 	"context"
-	"image/jpeg"
 
 	rc "rosettacam"
+	"rosettacam/internal/picture"
 )
+
+const backgroundEdge = 640
 
 // BackgroundJPEG extracts a private image for status artwork, without a live
 // encoder or playback clock. A compressed input must be independently decodable.
@@ -15,20 +16,17 @@ func BackgroundJPEG(ctx context.Context, frame rc.Frame, accel Acceleration) ([]
 		return nil, err
 	}
 	if frame.Video == nil {
-		data := frame.JPEG
-		if len(data) > 1<<20 {
+		cfg, ok := picture.ValidateJPEG(frame.JPEG)
+		if !ok {
 			return nil, rc.ErrInvalid
 		}
-		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-		if err != nil || cfg.Width != 480 || cfg.Height != 270 {
-			return nil, rc.ErrInvalid
+		if max(cfg.Width, cfg.Height) <= backgroundEdge {
+			return frame.JPEG, nil
 		}
-		if _, err := jpeg.Decode(bytes.NewReader(data)); err != nil {
-			return nil, rc.ErrInvalid
-		}
-		return data, nil
-	}
-	if !frame.Video.Keyframe || len(frame.Video.Data) == 0 || len(frame.Video.Data) > rc.MaxVideoPacketSize {
+		// The worker decodes and scales JPEG stills in software. There is
+		// no video encoder to initialize a hardware device for here.
+		accel = Acceleration{Backend: "software"}
+	} else if !frame.Video.Keyframe || len(frame.Video.Data) == 0 || len(frame.Video.Data) > rc.MaxVideoPacketSize {
 		return nil, rc.ErrInvalid
 	}
 	a, err := accel.Normalize()

@@ -74,13 +74,17 @@ func TestSleepCardIsolation(t *testing.T) {
 	blue := picture.SlateAt("Camera sleeping", small.Width, small.Height)
 	yard := NewPipeline(small, Acceleration{}, nil)
 	other := NewPipeline(small, Acceleration{}, nil)
-	yard.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("yard", 1)}})
+	photo := picture.SlateAt("Yard", 1280, 720)
+	yard.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: photo}})
 	var seen *viewCards
 	ended := false
 	loops := 0
 	err = yard.Run(ctx, func(au [][]byte, pts int64) error {
 		if !ended && yard.Stats().LiveFrames > 0 {
 			ended = true
+			if !bytes.Equal(yard.Snapshot(), photo) {
+				t.Fatal("live snapshot lost the source JPEG")
+			}
 			// White synthetic final picture is distinguishable from the
 			// harbor, and arrives with no intervening encoder tick.
 			yard.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: solidJPEG(t, 230)}})

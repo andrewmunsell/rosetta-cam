@@ -172,8 +172,8 @@ static int encode(Worker *w, unsigned op)
             int x = op == STILL ? source->width : w->width;
             int y = op == STILL ? source->height : w->height;
             int limit = FFMAX(BACKGROUND_EDGE, FFMAX(x, y));
-            width = 2 * av_rescale(x, BACKGROUND_EDGE / 2, limit);
-            height = 2 * av_rescale(y, BACKGROUND_EDGE / 2, limit);
+            width = FFMAX(2, 2 * av_rescale(x, BACKGROUND_EDGE / 2, limit));
+            height = FFMAX(2, 2 * av_rescale(y, BACKGROUND_EDGE / 2, limit));
             // decode() invalidates the scaled surface on every new picture.
             // A final frame can arrive after the last tick, so fall back to
             // scaling it directly without touching the video encoder.

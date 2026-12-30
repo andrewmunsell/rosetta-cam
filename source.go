@@ -1,12 +1,12 @@
 package rosettacam
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image/jpeg"
 	"slices"
 	"time"
+
+	"rosettacam/internal/picture"
 )
 
 type viewState uint8
@@ -417,15 +417,7 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 	})
 }
 
-// Check dimensions before decoding to bound work and reject corrupt images.
 func validFrame(f Frame) bool {
-	if len(f.JPEG) > 1<<20 {
-		return false
-	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(f.JPEG))
-	if err != nil || cfg.Width != 480 || cfg.Height != 270 {
-		return false
-	}
-	_, err = jpeg.Decode(bytes.NewReader(f.JPEG))
-	return err == nil
+	_, ok := picture.ValidateJPEG(f.JPEG)
+	return ok
 }

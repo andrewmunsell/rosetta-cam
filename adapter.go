@@ -126,8 +126,9 @@ type VideoPacket struct {
 	Sequence uint64
 }
 
-// Frame holds a 480×270 JPEG of at most 1 MiB, or compressed video with an
-// optional JPEG preview. For legacy recorders a "Live video" slate substitutes
+// Frame holds a JPEG or compressed video with an optional JPEG preview.
+// JPEGs are limited to 1 MiB, 4096 pixels per edge and 4096×2304 pixels total.
+// For legacy recorders a "Live video" slate substitutes
 // for an omitted preview. The producer must never mutate published byte slices.
 // Each recorder receives its own copy.
 type Frame struct {

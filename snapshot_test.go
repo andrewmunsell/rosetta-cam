@@ -66,7 +66,7 @@ func TestSnapshotCountsIdenticalJPEGCallbacks(t *testing.T) {
 		nextMinute()
 		// The scene never changes. The camera still emits five pictures
 		// per second while the proxy's output clock ticks only once.
-		still := rc.Frame{JPEG: picture.Live("a", 1)}
+		still := rc.Frame{JPEG: picture.SlateAt("Camera", 480, 640)}
 		for range 13 {
 			c.input <- still
 			time.Sleep(200 * time.Millisecond)

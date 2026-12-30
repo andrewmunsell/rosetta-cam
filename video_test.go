@@ -53,6 +53,27 @@ func (c *packetSource) Stream(ctx context.Context, _ rc.OpenMode, emit func(rc.F
 	}
 }
 
+func TestJPEGSourceDimensions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &packetSource{sim.NewCamera("x", sim.CameraConfig{}), make(chan rc.Frame)}
+		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"x": {Adapter: c}}})
+		defer p.Close()
+		must(t, p.Wake("x", 10*sec))
+		photo := picture.SlateAt("Camera", 1280, 960)
+		for _, bad := range [][]byte{
+			photo[:len(photo)/2], append(bytes.Clone(photo), make([]byte, 1<<20)...),
+			picture.SlateAt("Wide", 4097, 64), picture.SlateAt("Large", 3100, 3100),
+		} {
+			c.input <- rc.Frame{JPEG: bad}
+			check(t, p, "x", rc.Waking, false)
+		}
+		c.input <- rc.Frame{JPEG: photo}
+		if u := check(t, p, "x", rc.Live, false); !bytes.Equal(u.Frame.JPEG, photo) {
+			t.Fatal("lost valid full-size JPEG")
+		}
+	})
+}
+
 func TestNormalVideoEndReleasesMotion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &packetSource{sim.NewCamera("x", sim.CameraConfig{}), make(chan rc.Frame)}
