@@ -66,6 +66,7 @@ type Pipeline struct {
 	viewEpoch   uint64
 	hasPicture  bool
 	ending      *lastView
+	sleepSince  time.Time
 	personal    *viewCards
 	standard    clips
 	status      statusCadence
@@ -115,6 +116,7 @@ func (p *Pipeline) Submit(u rc.Update) {
 		if p.ending.since.IsZero() {
 			p.ending.since = time.Now()
 		}
+		p.sleepSince = p.ending.since
 		p.queueIfReady()
 	}
 	v, old := u.Frame.Video, p.last.Video
@@ -474,8 +476,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 	p.mu.Lock()
 	p.standard = cards
 	p.stats.Backend = k.backend
-	views := make(chan lastView, 1)
-	p.views = views
+	views := p.viewQueue()
 	p.queueIfReady() // the first short session may have ended during startup
 	p.mu.Unlock()
 	renderCtx, cancelRender := context.WithCancel(ctx)
@@ -490,6 +491,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		renderer.Wait()
 		p.mu.Lock()
 		p.views, p.personal, p.ending, p.standard = nil, nil, nil, nil
+		p.sleepSince = time.Time{}
 		p.status = statusCadence{}
 		p.viewEpoch, p.hasPicture = 0, false
 		p.state, p.last = rc.Sleeping, rc.Frame{}

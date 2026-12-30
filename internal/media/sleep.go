@@ -89,11 +89,30 @@ func (p *Pipeline) queueIfReady() {
 	p.offerView(*v)
 }
 
+// RefreshBackground queues artwork only. A real view that started while
+// the still was being decoded takes precedence, including its sleep time.
+func (p *Pipeline) RefreshBackground(capturedAt time.Time, data []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(data) == 0 || p.state != rc.Sleeping || p.ending != nil || !p.sleepSince.Before(capturedAt) {
+		return
+	}
+	p.offerView(lastView{epoch: p.epoch, image: data, since: p.sleepSince})
+}
+
+// The first capture can arrive while the initial cards are encoding.
+func (p *Pipeline) viewQueue() chan lastView {
+	if p.views == nil {
+		p.views = make(chan lastView, 1)
+	}
+	return p.views
+}
+
 // The input loop never waits on rendering. A single renderer takes only the
 // newest queued view if the camera cycles faster than a card can be built.
 // Calls are serialized under p.mu.
 func (p *Pipeline) offerView(v lastView) {
-	if p.views == nil || v.epoch < p.viewEpoch {
+	if v.epoch < p.viewEpoch {
 		return
 	}
 	// With no usable picture, preserve a previous capture if one exists.
@@ -101,13 +120,14 @@ func (p *Pipeline) offerView(v lastView) {
 	if len(v.image) == 0 && p.hasPicture {
 		return
 	}
+	views := p.viewQueue()
 	select {
-	case <-p.views:
+	case <-views:
 	default:
 	}
 	p.viewEpoch = v.epoch
 	p.hasPicture = len(v.image) > 0
-	p.views <- v
+	views <- v
 }
 
 func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, calibrate <-chan int, k profile, release func(), fallback bool, clock sleepClock) {

@@ -230,3 +230,71 @@ func TestCaptureOrdering(t *testing.T) {
 		t.Fatal("stale view replaced newer snapshot")
 	}
 }
+
+func TestRefreshPreservesSleepTime(t *testing.T) {
+	requireWorker(t)
+	t.Setenv("TZ", "UTC")
+	t.Setenv(layoutEnv, "%F %T")
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	at := time.Date(2026, 12, 30, 3, 3, 2, 0, time.UTC)
+	const subtitle = "SINCE 2026-12-30 03:03:02"
+	p := NewPipeline(small, Acceleration{}, nil)
+	cold, last, fresh := solidJPEG(t, 220), solidJPEG(t, 40), picture.Live("yard", 7)
+	// A first private capture can arrive during cold card generation.
+	p.RefreshBackground(at.Add(-time.Hour), cold)
+	step := 0
+	var seen *viewCards
+	err := p.Run(ctx, func(_ [][]byte, _ int64) error {
+		p.mu.Lock()
+		card, since, state, playing := p.personal, p.sleepSince, p.state, p.status.card
+		p.mu.Unlock()
+		if state != rc.Sleeping || p.Stats().Starts != 0 || p.Stats().LiveFrames != 0 {
+			t.Fatal("private frame reached live playback")
+		}
+		if card == nil || seen == card || playing != &card.sleeping {
+			return nil
+		}
+		seen = card
+		var wantSince time.Time
+		var text string
+		if step > 0 {
+			wantSince, text = at, subtitle
+		}
+		if !since.Equal(wantSince) {
+			t.Fatalf("step %d: stored sleep time %v, want %v", step, since, wantSince)
+		}
+		src, err := jpeg.Decode(bytes.NewReader([][]byte{cold, last, fresh}[step]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sleep, wake := picture.RenderStatusPair(src, small.Width, small.Height, text)
+		for i, art := range []*image.RGBA{sleep, wake} {
+			picture.DrawHeartbeat(art, false)
+			var want bytes.Buffer
+			if err := jpeg.Encode(&want, art, &jpeg.Options{Quality: 88}); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(want.Bytes(), []statusCard{card.sleeping, card.waking}[i][0].jpeg) {
+				t.Fatalf("step %d: card %d has incorrect image or subtitle", step, i)
+			}
+		}
+		switch step {
+		case 0:
+			// A genuine view ends between encoder ticks.
+			p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: last}})
+			p.RefreshBackground(at.Add(-time.Second), fresh)
+			p.Submit(rc.Update{State: rc.Sleeping, At: at})
+			p.RefreshBackground(at.Add(-time.Second), cold) // delayed stale capture
+		case 1:
+			p.RefreshBackground(at.Add(time.Hour), fresh)
+		case 2:
+			cancel()
+		}
+		step++
+		return nil
+	})
+	if step != 3 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("step %d: %v", step, err)
+	}
+}

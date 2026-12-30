@@ -18,7 +18,28 @@ import (
 	"rosettacam/internal/rtsp"
 )
 
-var _ rc.RecorderAdapter = (*Device)(nil)
+var _ rc.BackgroundRecorder = (*Device)(nil)
+
+// RefreshBackground decodes once for all profiles. This private input
+// bypasses live submission, rate measurement and ONVIF motion completely.
+func (d *Device) RefreshBackground(ctx context.Context, camera string, capturedAt time.Time, still rc.Frame) error {
+	if camera != d.camera {
+		return rc.ErrDenied
+	}
+	select {
+	case <-d.ready:
+	default:
+		return rc.ErrUnavailable
+	}
+	data, err := media.BackgroundJPEG(ctx, still, d.cfg.Acceleration)
+	if err != nil {
+		return err
+	}
+	for _, pipeline := range d.pipelines {
+		pipeline.RefreshBackground(capturedAt, data)
+	}
+	return nil
+}
 
 // Run binds both ports before serving either. Credentials are read only at
 // startup and are never placed in endpoint URLs or encoder arguments.
@@ -169,6 +190,7 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			advertise := discovery.Device{UUID: d.uuid, Name: cfg.Name, DeviceURL: d.DeviceURL()}
 			start(func() error { return advertise.Run(ctx, cfg.DiscoveryInterface) })
 		}
+		d.pipelines = pipelines
 		close(d.ready)
 	}
 	<-ctx.Done()

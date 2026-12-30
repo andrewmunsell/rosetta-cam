@@ -92,6 +92,7 @@ type Device struct {
 	uuid, mac string
 	ready     chan struct{}
 	profiles  []profile
+	pipelines []*media.Pipeline // published by closing ready
 }
 
 func (cfg Config) profiles() ([]profile, error) {

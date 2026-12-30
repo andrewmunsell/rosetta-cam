@@ -185,6 +185,23 @@ func TestSimultaneousProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(104*65/100, 216*65/100, true)
+	// A private keyframe must update every profile using status artwork,
+	// even when neither profile uses the adapter's default input for live.
+	clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 10, 168)
+	if err != nil {
+		t.Fatal(err)
+	}
+	still := rc.Frame{Video: &clip[0]}
+	if err := d.RefreshBackground(ctx, "other", time.Now(), still); err != rc.ErrDenied {
+		t.Fatalf("wrong camera accepted: %v", err)
+	}
+	if err := d.RefreshBackground(ctx, "yard", time.Now(), still); err != nil {
+		t.Fatal(err)
+	}
+	expect(168*65/100, 168*65/100, true)
+	if u, err := p.Snapshot("yard"); err != nil || u.State != rc.Sleeping || u.Motion {
+		t.Fatalf("background changed proxy state: %s, motion=%t, %v", u.State, u.Motion, err)
+	}
 	if s := c.Stats(); s.Starts != 1 || s.Stops != 1 || s.Wakes != 1 || d.video.accepts.Load() != 3 {
 		t.Fatalf("unexpected pulls or reconnects: %+v connections=%d", s, d.video.accepts.Load())
 	}
