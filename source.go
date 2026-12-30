@@ -23,6 +23,7 @@ type source struct {
 	Camera
 	snapshots                       snapshotSchedule
 	remote, offline, available      bool
+	detached                        bool // lost its last recorder; standalone sources remain enabled
 	motionTriggered                 bool
 	view                            viewState
 	leases                          map[session]time.Time
@@ -205,6 +206,9 @@ func (c *source) endAutomaticDemand() {
 }
 
 func (c *source) wanted(now time.Time) bool {
+	if c.detached && len(c.leases) == 0 {
+		return false
+	}
 	automatic := (c.available || c.remote) && c.priority(now)
 	viewer := c.remote && (c.view == viewFollowing || len(c.leases) > 0)
 	return c.blocked == "" && !now.Before(c.coolUntil) && (automatic || viewer)

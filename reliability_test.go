@@ -39,6 +39,11 @@ func TestRecorderFailureRevokesItsLease(t *testing.T) {
 		check(t, p, "a", rc.Live, false)
 		close(fail)
 		check(t, p, "a", rc.Sleeping, false)
+		// The application can still request a snapshot via a manual wake.
+		must(t, p.Wake("a", sec))
+		check(t, p, "a", rc.Live, false)
+		must(t, p.Release("a"))
+		check(t, p, "a", rc.Sleeping, false)
 		if err := p.Close(); !errors.Is(err, broken) {
 			t.Fatal(err)
 		}
@@ -72,6 +77,11 @@ func TestQueueOverflowIsLocal(t *testing.T) {
 		synctest.Wait()
 		if probe.Frames("a") != 31 {
 			t.Fatalf("other reader only got %d updates", probe.Frames("a"))
+		}
+		must(t, c.Available(true))
+		check(t, p, "a", rc.Live, false)
+		if u, ok := probe.Latest("a"); !ok || u.State != rc.Live {
+			t.Fatal("other reader lost automatic video after overflow")
 		}
 		if err := p.Close(); !errors.Is(err, rc.ErrOverflow) {
 			t.Fatal(err)

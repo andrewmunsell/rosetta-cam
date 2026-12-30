@@ -232,10 +232,11 @@ func TestConfiguredRecorderFailureIsolation(t *testing.T) {
 		// Wrap the observer so it goes through the same service as a real device.
 		healthy := struct{ *sim.Recorder }{input}
 		camera := sim.NewCamera("gate", sim.CameraConfig{})
+		yard := sim.NewCamera("yard", sim.CameraConfig{})
 		plan := &config.Plan{Config: rc.Config{
 			Cameras: map[string]rc.Camera{
-				"yard": {Adapter: sim.NewCamera("yard", sim.CameraConfig{})},
-				"gate": {Adapter: camera},
+				"yard": {Adapter: yard, Group: "hub"},
+				"gate": {Adapter: camera, Group: "hub"},
 			},
 			Recorders: map[string]rc.Recorder{
 				"first":  {Adapter: broken, Cameras: []string{"yard"}},
@@ -248,10 +249,24 @@ func TestConfiguredRecorderFailureIsolation(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- runPlan(ctx, &out, plan, "") }()
 		synctest.Wait()
+		if err := yard.Motion(true); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !yard.Stats().Active {
+			t.Fatal("failed to occupy shared hub before recorder failure")
+		}
 		close(broken.fail)
 		synctest.Wait()
 		if !strings.Contains(out.String(), "recorder=first unavailable") {
 			t.Fatalf("no failure report: %s", &out)
+		}
+		if err := yard.Motion(true); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if s := yard.Stats(); s.Active || s.Starts != 1 {
+			t.Fatalf("failed output still consumes the shared hub: %+v", s)
 		}
 		if err := camera.Motion(true); err != nil {
 			t.Fatal(err)

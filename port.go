@@ -111,6 +111,17 @@ func (p *Proxy) detach(a *port) {
 				delete(c.leases, k)
 			}
 		}
+		// Release the hub when there is nobody left to receive this camera.
+		c.detached = true
+		for _, other := range p.ports {
+			if other.cameras[id] != nil {
+				c.detached = false
+				break
+			}
+		}
+		if c.detached && c.snapshots.cancel != nil {
+			c.snapshots.cancel()
+		}
 	}
 }
 
