@@ -1,0 +1,86 @@
+import { Socket } from 'node:net'
+import { fileURLToPath } from 'node:url'
+import protobuf from 'protobufjs'
+import { openVault, VaultError, type Account, type Vault } from './state.ts'
+import { PairingRequired, watch, type Notification } from './sdk.ts'
+
+// Read the exact schema used by the Go host. No dynamic imports, ports or
+// files chosen by the configuration are used to locate executable code.
+const schema = protobuf.loadSync(fileURLToPath(
+  new URL('../../../../internal/worker/wire/worker.proto', import.meta.url)))
+const Init = schema.lookupType('rosetta.worker.v1.Init')
+const Event = schema.lookupType('rosetta.worker.v1.Event')
+const Kind = schema.lookupEnum('rosetta.worker.v1.Kind').values
+const version = 1
+const limit = 64 * 1024
+
+type InitMessage = { version: number; account: string; devices: string[]; settings: Record<string, string> }
+
+async function initialize(socket: Socket) {
+  let buffer = Buffer.alloc(0)
+  for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
+    if (buffer.length + chunk.length > limit + 4) break
+    buffer = Buffer.concat([buffer, chunk])
+    if (buffer.length < 4) continue
+    const length = buffer.readUInt32BE()
+    if (length === 0 || length > limit || buffer.length > length + 4) break
+    if (buffer.length < length + 4) continue
+    const init = Init.toObject(Init.decode(buffer.subarray(4))) as InitMessage
+    if (init.version !== version || !init.account || !init.devices?.length) break
+    const { country, stateDir, encryptionKeyFile } = init.settings
+    if (!country || !stateDir || !encryptionKeyFile) break
+    return { account: { name: init.account, country, stateDir, encryptionKeyFile }, devices: init.devices }
+  }
+  throw new PairingRequired()
+}
+
+type Watch = (account: Account, vault: Vault, signal: AbortSignal,
+  emit: (notification: Notification) => void) => Promise<void>
+
+export async function runWorker(listen: Watch = watch) {
+  const socket = new Socket({ fd: 3, readable: true, writable: true })
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  socket.on('error', cancel).once('end', cancel).once('close', cancel)
+  process.once('SIGTERM', cancel)
+  let vault: Vault | undefined
+  const send = (kind: string, device?: string, id?: string, atMs?: number) => {
+    if (controller.signal.aborted) return
+    const data = Event.encode({ version, device, kind: Kind[kind], id, atMs }).finish()
+    if (data.length > limit || socket.writableLength + data.length > limit) {
+      // Resubscribe with backoff instead of accumulating an unbounded backlog.
+      socket.destroy()
+      cancel()
+      return
+    }
+    const frame = Buffer.allocUnsafe(4 + data.length)
+    frame.writeUInt32BE(data.length)
+    frame.set(data, 4)
+    socket.write(frame)
+  }
+  const heartbeat = setInterval(() => send('HEARTBEAT'), 10_000)
+  try {
+    const { account, devices } = await initialize(socket)
+    socket.on('data', () => socket.destroy()).resume() // only EOF is expected now
+    vault = await openVault(account, false)
+    const bySerial = new Map<string, string>()
+    for (const alias of devices) {
+      const serial = vault.state.devices[alias]
+      if (!serial || bySerial.has(serial)) throw new PairingRequired()
+      bySerial.set(serial, alias)
+    }
+    await listen(account, vault, controller.signal, event => {
+      const alias = bySerial.get(event.serial)
+      if (alias) send(event.kind.toUpperCase(), alias, event.id, event.at)
+    })
+  } catch (error) {
+    const denied = error instanceof PairingRequired ||
+      (error instanceof VaultError && error.code !== 'locked' && error.code !== 'storage')
+    send(denied ? 'DENIED' : 'RETRY')
+  } finally {
+    clearInterval(heartbeat)
+    process.off('SIGTERM', cancel)
+    socket.end()
+    await vault?.close()
+  }
+}
