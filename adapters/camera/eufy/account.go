@@ -30,9 +30,10 @@ type Account struct {
 	DevicesFile       string            `json:"-"`
 	DeviceIDs         map[string]string `json:"-"`
 	Devices           []string          `json:"-"`
-	// LiveDevices is the subset of assigned aliases allowed to wake and stream.
-	// An empty list keeps the account event-only.
-	LiveDevices []string `json:"-"`
+	// LiveDevices and SnapshotDevices authorize independent uses of the
+	// same private SDK media socket. Leave both empty for events only.
+	LiveDevices     []string `json:"-"`
+	SnapshotDevices []string `json:"-"`
 	// FollowDevices opts a subset of LiveDevices into following external viewers.
 	FollowDevices []string `json:"-"`
 }
@@ -66,18 +67,22 @@ func (a Account) workerInit() (*wire.Init, map[string]rc.Capabilities) {
 		init.Settings["deviceIds"] = string(ids)
 	}
 	caps := make(map[string]rc.Capabilities)
-	for _, alias := range a.LiveDevices {
-		if slices.Contains(a.Devices, alias) {
-			caps[alias] = rc.Capabilities{RemoteWake: true}
+	for _, alias := range a.Devices {
+		permissions := rc.Capabilities{
+			RemoteWake:   slices.Contains(a.LiveDevices, alias),
+			SnapshotWake: slices.Contains(a.SnapshotDevices, alias),
+		}
+		if permissions.RemoteWake || permissions.SnapshotWake {
+			caps[alias] = permissions
 		}
 	}
 	if len(caps) > 0 {
-		live := slices.Sorted(maps.Keys(caps))
-		aliases, _ := json.Marshal(live) // []string always encodes
+		media := slices.Sorted(maps.Keys(caps))
+		aliases, _ := json.Marshal(media) // []string always encodes
 		init.Settings["liveDevices"] = string(aliases)
 		var follow []string
-		for _, alias := range live {
-			if slices.Contains(a.FollowDevices, alias) {
+		for _, alias := range media {
+			if caps[alias].RemoteWake && slices.Contains(a.FollowDevices, alias) {
 				follow = append(follow, alias)
 			}
 		}

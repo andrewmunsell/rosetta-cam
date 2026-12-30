@@ -239,7 +239,7 @@ func (a *Account) dispatch(msg *wire.Event) error {
 		}
 		d.deliver(a.health(d))
 	case wire.Kind_AVAILABLE, wire.Kind_UNAVAILABLE:
-		if _, ok := a.capabilities[msg.Device]; !ok || !d.online {
+		if !a.canAttach(msg.Device) || !d.online {
 			return rc.ErrInvalid
 		}
 		d.available = msg.Kind == wire.Kind_AVAILABLE

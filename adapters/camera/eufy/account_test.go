@@ -24,6 +24,27 @@ func TestLiveDeviceAllowlist(t *testing.T) {
 	}
 }
 
+func TestSnapshotDeviceAllowlist(t *testing.T) {
+	a := Account{
+		Devices:         []string{"events", "live", "both", "snapshot"},
+		LiveDevices:     []string{"both", "live"},
+		SnapshotDevices: []string{"both", "snapshot", "snapshot", "unassigned"},
+		FollowDevices:   []string{"both", "snapshot", "events"},
+	}
+	init, caps := a.workerInit()
+	want := map[string]rc.Capabilities{
+		"both":     {RemoteWake: true, SnapshotWake: true},
+		"live":     {RemoteWake: true},
+		"snapshot": {SnapshotWake: true},
+	}
+	if !maps.Equal(caps, want) || init.Settings["liveDevices"] != `["both","live","snapshot"]` {
+		t.Fatalf("inconsistent snapshot permissions: %v, %q", caps, init.Settings["liveDevices"])
+	}
+	if got := init.Settings["followDevices"]; got != `["both"]` {
+		t.Fatalf("unexpected viewer permissions: %q", got)
+	}
+}
+
 func TestFollowDeviceAllowlist(t *testing.T) {
 	a := Account{Devices: []string{"yard", "gate", "garage"}, FollowDevices: []string{"yard"}}
 	init, caps := a.workerInit()

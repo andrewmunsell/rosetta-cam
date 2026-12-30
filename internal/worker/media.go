@@ -160,19 +160,35 @@ func (a *Account) receivePacket(l *mediaLink, r io.Reader) error {
 	return nil
 }
 
+// An empty capability entry supports passive attachment. An entry granted
+// only for private snapshots must never enable live attachment.
+func (a *Account) canAttach(alias string) bool {
+	caps, ok := a.capabilities[alias]
+	return ok && (caps.RemoteWake || !caps.SnapshotWake)
+}
+
 func (c camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Frame)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	a := c.account
-	caps, ok := a.capabilities[c.alias]
-	if !ok || mode == rc.AllowWake && !caps.RemoteWake {
-		return rc.ErrUnsupported
-	}
-	op := wire.Media_ATTACH
-	if mode == rc.AllowWake {
-		op = wire.Media_WAKE
-	} else if mode != rc.AttachOnly {
+	caps := a.capabilities[c.alias]
+	op := wire.Media_WAKE
+	switch mode {
+	case rc.SnapshotOnly:
+		if !caps.SnapshotWake {
+			return rc.ErrUnsupported
+		}
+	case rc.AllowWake:
+		if !caps.RemoteWake {
+			return rc.ErrUnsupported
+		}
+	case rc.AttachOnly:
+		if !a.canAttach(c.alias) {
+			return rc.ErrUnsupported
+		}
+		op = wire.Media_ATTACH
+	default:
 		return rc.ErrInvalid
 	}
 	a.mu.Lock()
