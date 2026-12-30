@@ -17,6 +17,46 @@ function nal(...bytes: number[]) {
   return Buffer.from([0, 0, 0, 1, ...bytes])
 }
 
+function packetTimes(samples: [arrival: number, stamp?: number][]) {
+  const times: number[] = []
+  let now = 0
+  const send = videoPackets(({ ptsMs }) => {
+    assert(ptsMs !== undefined)
+    times.push(ptsMs)
+  }, () => now)
+  for (const [arrival, sourceTimestamp] of samples) {
+    now = arrival
+    send({ codec: 'h265', data: nal(38, 1, 0x80), sourceTimestamp })
+  }
+  return times
+}
+
+test('each pull starts at zero and preserves device cadence through bursty delivery', () => {
+  const base = 1798574400000
+  assert.deepEqual(packetTimes([
+    [2500, base], [2800, base + 66], [2800, base + 133], [2801, base + 200],
+  ]), [0, 66, 133, 200])
+  assert.deepEqual(packetTimes([[8000, base + 300], [8001, base + 1300]]), [0, 1000])
+})
+
+test('device clock discontinuities use bounded arrival deltas and resume from the new epoch', () => {
+  const base = 1798574400000
+  assert.deepEqual(packetTimes([
+    [100, base], [100, base], [130, base - 6000], [132, base - 5900],
+    [140, base + 5000], [142, base + 5050], [5000], [5000], [5050.5],
+  ]), [0, 1, 31, 131, 139, 189, 1189, 1190, 1240.5])
+})
+
+test('missing and malformed device stamps do not interpolate across the gap', () => {
+  const base = 1798574400000
+  for (const bad of [undefined, 0, -1, NaN, Infinity, base + 0.5, base / 1000, base * 1000, 2 ** 64]) {
+    assert.deepEqual(packetTimes([
+      [1, base], [10, bad], [14, bad === undefined ? undefined : bad + 50],
+      [32, base + 200], [36, base + 300],
+    ]), [0, 9, 13, 31, 131])
+  }
+})
+
 test('only missing random access headers need a copy, without carrying stale sets across codecs', () => {
   const frames: Buffer[] = []
   const send = videoPackets(({ data }) => frames.push(data))

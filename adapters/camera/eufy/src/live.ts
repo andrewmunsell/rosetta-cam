@@ -8,14 +8,38 @@ import type { Stream } from './media.ts'
 const prefix = Buffer.from([0, 0, 1])
 const startCode = Buffer.from([0, 0, 0, 1])
 
+// The SDK exposes unchecked device Unix milliseconds. Use only differences
+// between adjacent valid stamps, never an absolute camera clock on the wire.
+// A gap longer than a second is outside the supported live cadence. Rebase
+// there, across clock resets, and on either side of a missing stamp.
+function relativeClock(now: () => number) {
+  const maxStepMs = 1000
+  let previous: number | undefined
+  let lastArrival: number | undefined
+  let elapsed = 0
+  return (source?: number) => {
+    const arrival = now()
+    // Reject timestamps in seconds or microseconds as well as invalid u64s.
+    const stamp = source !== undefined && Number.isSafeInteger(source) && source >= 1e12 && source < 1e13
+      ? source : undefined
+    if (lastArrival !== undefined) {
+      const step = stamp !== undefined && previous !== undefined ? stamp - previous : 0
+      elapsed += step > 0 && step <= maxStepMs ? step : Math.max(1, Math.min(maxStepMs, arrival - lastArrival))
+    }
+    previous = stamp
+    lastArrival = arrival
+    return elapsed
+  }
+}
+
 // A station may send parameter sets only on the first random access point.
 // Keep a bounded copy per kind in this pull only. Derive IDR from the NALs,
 // since the station's keyframe flag is not authoritative.
-export function videoPackets(emit: Parameters<Stream>[2]) {
+export function videoPackets(emit: Parameters<Stream>[2], now = () => performance.now()) {
   let current: string | undefined
   const sets = new Map<number, Buffer[]>()
-  const origin = performance.now()
-  return ({ data, codec }: Pick<LiveVideoFrame, 'data' | 'codec'>) => {
+  const relativeTime = relativeClock(now)
+  return ({ data, codec, sourceTimestamp }: Pick<LiveVideoFrame, 'data' | 'codec' | 'sourceTimestamp'>) => {
     if (codec !== 'h264' && codec !== 'h265') throw new Error('Unsupported camera codec')
     if (codec !== current) {
       sets.clear()
@@ -46,7 +70,7 @@ export function videoPackets(emit: Parameters<Stream>[2]) {
       const headers = required.flatMap(t => sets.get(t)!.flatMap(nal => [startCode, nal]))
       data = Buffer.concat([...headers, data])
     }
-    emit({ codec, data, ptsMs: performance.now() - origin })
+    emit({ codec, data, ptsMs: relativeTime(sourceTimestamp) })
   }
 }
 
