@@ -15,7 +15,7 @@ import unittest
 
 WORKER = Path(__file__).with_name("rosetta-media").resolve()
 DEVICE = os.environ.get("ROSETTA_INTEL_TEST")
-JPEG, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND = range(1, 8)
+JPEG, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK = range(1, 9)
 
 
 def message(op, data=b""):
@@ -63,7 +63,7 @@ class Protocol(unittest.TestCase):
         for data in [b"\x01", message(0), message(TICK, b"bad"), message(H264),
                      pack(">BI", JPEG, 9 << 20), message(JPEG, b"corrupt"), message(PNG, b"bad"),
                      message(HEVC, b"oops"), message(H264, b"malformed"),
-                     message(BACKGROUND, b"bad"), message(BACKGROUND + 1)]:
+                     message(BACKGROUND, b"bad"), message(IDR_TICK, b"bad"), message(IDR_TICK + 1)]:
             result = launch("software", "-", data)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
@@ -88,6 +88,20 @@ class Protocol(unittest.TestCase):
             offset += n
         self.assertEqual(len(result.stdout), offset)
         return replies
+
+    def test_request_keyframe(self):
+        for backend, device in [("software", "-")] + ([("intel", DEVICE)] if DEVICE else []):
+            with self.subTest(backend=backend):
+                req = [message(H264, fixture(H264, "320x180")[0])]
+                req += [message(op) for op in (TICK, TICK, IDR_TICK, TICK)]
+                frames = self.exchange(req, backend, device)[1:]
+                for i, frame in enumerate(frames):
+                    nals = {nal[0] & 31 for nal in re.split(b"\\x00\\x00\\x00?\\x01", frame) if nal}
+                    if i in (0, 2):
+                        self.assertTrue({5, 7, 8}.issubset(nals), nals)
+                    else:
+                        self.assertIn(1, nals)
+                self.assertEqual(len(grayscale("h264", b"".join(frames[2:]))), 320 * 180 * 2)
 
     def test_background(self):
         # Exercise both the scaled video surface and a new picture delivered

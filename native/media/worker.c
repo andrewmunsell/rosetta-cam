@@ -12,7 +12,7 @@
 #include <libavutil/opt.h>
 #include "scale.h"
 
-enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND };
+enum { JPEG = 1, H264, HEVC, TICK, SNAPSHOT, PNG, BACKGROUND, IDR_TICK };
 enum { MAX_PACKET = 8 << 20, BACKGROUND_EDGE = 640 };
 
 typedef struct {
@@ -138,6 +138,7 @@ static int init_encoder(Worker *w, AVFrame *f, int snapshot)
             if (av_opt_set(ctx->priv_data, "preset", "veryfast", 0) < 0 ||
                 av_opt_set(ctx->priv_data, "profile", "baseline", 0) < 0 ||
                 av_opt_set(ctx->priv_data, "tune", "zerolatency", 0) < 0 ||
+                av_opt_set_int(ctx->priv_data, "forced-idr", 1, 0) < 0 ||
                 av_opt_set(ctx->priv_data, "x264-params", "aud=1:repeat-headers=1:scenecut=0", 0) < 0)
                 return AVERROR_OPTION_NOT_FOUND;
         }
@@ -149,7 +150,7 @@ static int encode(Worker *w, unsigned op)
 {
     if (!w->latest->buf[0])
         return 0;
-    int snapshot = op != TICK;
+    int snapshot = op == SNAPSHOT || op == BACKGROUND;
     AVFrame *f = snapshot ? w->thumbnail : w->surface;
     int ret = 0;
     if (snapshot) {
@@ -184,7 +185,9 @@ static int encode(Worker *w, unsigned op)
     AVCodecContext *enc = snapshot ? w->mjpeg : w->encoder;
     f->pts = snapshot ? enc->frame_num : w->pts++;
     f->sample_aspect_ratio = (AVRational){1, 1};
-    f->pict_type = AV_PICTURE_TYPE_NONE;
+    // A sparse live stream may take many seconds to fill a frame-count GOP.
+    // Let the media clock request a random access point on the next picture.
+    f->pict_type = op == IDR_TICK ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
     f->flags &= ~AV_FRAME_FLAG_KEY;
     ret = avcodec_send_frame(enc, f);
     if (ret < 0)
@@ -195,7 +198,7 @@ static int encode(Worker *w, unsigned op)
 
 static int run(Worker *w)
 {
-    static const enum AVCodecID codecs[BACKGROUND + 1] = {
+    static const enum AVCodecID codecs[IDR_TICK + 1] = {
         [JPEG] = AV_CODEC_ID_MJPEG, [H264] = AV_CODEC_ID_H264,
         [HEVC] = AV_CODEC_ID_HEVC, [PNG] = AV_CODEC_ID_PNG
     };
@@ -207,7 +210,7 @@ static int run(Worker *w)
         if (count != sizeof(header))
             return AVERROR_INVALIDDATA;
         unsigned op = header[0], size = AV_RB32(header + 1);
-        if (op < JPEG || op > BACKGROUND || size > MAX_PACKET ||
+        if (op < JPEG || op > IDR_TICK || size > MAX_PACKET ||
             ((codecs[op] != AV_CODEC_ID_NONE) != (size > 0)))
             return AVERROR_INVALIDDATA;
         int ret;
@@ -223,7 +226,7 @@ static int run(Worker *w)
             ret = encode(w, op);
             // Snapshot support is optional. A failed readback must not tear
             // down a working live encoder or invalidate its reference frames.
-            if (ret < 0 && op != TICK) {
+            if (ret < 0 && (op == SNAPSHOT || op == BACKGROUND)) {
                 av_packet_unref(w->packet);
                 av_frame_unref(w->thumbnail);
                 avcodec_free_context(&w->mjpeg);

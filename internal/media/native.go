@@ -68,6 +68,7 @@ const (
 	snapshot
 	feedPNG
 	background
+	idrTick
 )
 
 // A child owns all decoded surfaces. Only encoded bytes cross its pipes.
@@ -167,7 +168,15 @@ func (n *native) feed(f rc.Frame) error {
 }
 
 func (n *native) encode() (h264.AnnexB, error) {
-	data, err := n.exchange(tick, nil)
+	return n.encodeTick(false)
+}
+
+func (n *native) encodeTick(refresh bool) (h264.AnnexB, error) {
+	op := tick
+	if refresh {
+		op = idrTick
+	}
+	data, err := n.exchange(op, nil)
 	if err != nil || len(data) == 0 {
 		return nil, err
 	}
@@ -188,7 +197,7 @@ func (n *native) encode() (h264.AnnexB, error) {
 			picture = true
 		}
 	}
-	if !idr && (n.first || !picture) || idr && (!sps || !pps) {
+	if !idr && (n.first || refresh || !picture) || idr && (!sps || !pps) {
 		return nil, errors.New("missing H.264 picture or parameter sets")
 	}
 	n.first = false
