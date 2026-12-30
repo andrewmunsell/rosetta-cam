@@ -11,6 +11,11 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	rc "rosettacam"
+	"rosettacam/config"
+	"rosettacam/testkit/sim"
+	"rosettacam/virtualcam"
 )
 
 func useConfig(t *testing.T, data string) string {
@@ -131,6 +136,51 @@ func TestConfigUntilStopped(t *testing.T) {
 			t.Fatal(out.String())
 		}
 	})
+}
+
+func TestConfiguredONVIFPreferences(t *testing.T) {
+	dir := useConfig(t, `apiVersion: rosettacam/v1
+cameras: {yard: {type: sim, sim: {interval: 50ms}}}
+recorders:
+  device:
+    type: onvif
+    cameras: [yard]
+    onvif: {advertisedHost: 127.0.0.1, username: test, passwordFile: camera.password, video: {fps: auto}}
+simulation:
+  duration: 3s
+  events:
+    - {at: 1s, camera: yard, action: motion, active: true}
+`)
+	plan, err := config.Load(filepath.Join(dir, "example file.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the actual device's optional interfaces. Observe its input
+	// instead of opening sockets so the CLI runs under the test clock.
+	binding := plan.Config.Recorders["device"]
+	device := binding.Adapter.(*virtualcam.Device)
+	input := sim.NewRecorder(64)
+	binding.Adapter = struct {
+		*sim.Recorder
+		rc.AutoFrameRate
+		rc.StatusPreference
+		rc.BackgroundRenderer
+	}{input, device, device, device}
+	plan.Config.Recorders["device"] = binding
+	synctest.Test(t, func(t *testing.T) {
+		if err := runPlan(t.Context(), io.Discard, plan, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	sleeping := 0
+	for _, u := range input.History("yard") {
+		if u.State == rc.Sleeping {
+			sleeping++
+		}
+	}
+	if u, ok := input.Latest("yard"); !ok || u.SourceFPS != 20 || sleeping != 1 {
+		t.Fatalf("got %d fps and %d sleeping updates, want 20 fps and one sleeping update", u.SourceFPS, sleeping)
+	}
 }
 
 func TestONVIFStartupFailure(t *testing.T) {

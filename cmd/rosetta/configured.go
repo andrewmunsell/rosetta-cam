@@ -31,6 +31,18 @@ func (r service) Ready() <-chan struct{} {
 	return nil
 }
 
+// The proxy checks these preferences on the configured service at startup.
+// A recorder without a preference keeps the default delivery behavior.
+func (r service) MeasureFrameRate(camera, quality string) bool {
+	adapter, ok := r.RecorderAdapter.(rc.AutoFrameRate)
+	return ok && adapter.MeasureFrameRate(camera, quality)
+}
+
+func (r service) StatusChangesOnly() bool {
+	adapter, ok := r.RecorderAdapter.(rc.StatusPreference)
+	return ok && adapter.StatusChangesOnly()
+}
+
 func (r service) Run(ctx context.Context, port rc.RecorderPort) error {
 	err := r.RecorderAdapter.Run(ctx, port)
 	if err != nil {
