@@ -97,7 +97,11 @@ func (p *Proxy) publish(c *source, state State, fault string, now time.Time, tic
 	u := c.latest
 	alarm := now.Before(c.alarmUntil)
 	edge := u.State != state || u.Motion != alarm || u.Fault != fault
-	if !edge && !tick {
+	// Clock JPEGs, publish compressed video once on receipt, and always
+	// deliver alarm and state edges, including during a video stall.
+	newPacket := c.frame.Video != u.Frame.Video
+	jpegTick := tick && c.frame.Video == nil
+	if !edge && !newPacket && !jpegTick {
 		return
 	}
 	u.Sequence++

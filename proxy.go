@@ -32,6 +32,7 @@ var slates = sync.OnceValue(func() map[State]Frame {
 		Sleeping:    {JPEG: picture.Slate("Camera sleeping")},
 		Waking:      {JPEG: picture.Slate("Waking camera")},
 		Unavailable: {JPEG: picture.Slate("Unavailable")},
+		Live:        {JPEG: picture.Slate("Live video")},
 	}
 })
 
@@ -125,6 +126,11 @@ func (p *Proxy) snapshot(camera string) (Update, error) {
 
 func clone(u Update) Update {
 	u.Frame.JPEG = bytes.Clone(u.Frame.JPEG)
+	if u.Frame.Video != nil {
+		v := *u.Frame.Video
+		v.Data = bytes.Clone(v.Data)
+		u.Frame.Video = &v
+	}
 	return u
 }
 

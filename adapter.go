@@ -69,9 +69,35 @@ type Event struct {
 	At     time.Time
 }
 
-// Frame holds a complete 480×270 JPEG of at most 1 MiB. The producer must not change the bytes after
-// publishing. Each recorder receives its own copy.
-type Frame struct{ JPEG []byte }
+type Codec string
+
+const (
+	CodecH264 Codec = "h264"
+	CodecH265 Codec = "h265"
+)
+
+// VideoPacket carries one complete Annex B access unit in decode order, up to
+// 8 MiB. Every random access point must include its parameter sets in-band.
+// PTS and DTS are source-relative, or zero when unavailable. The proxy derives
+// Keyframe from the bitstream and assigns Sequence per camera across streams.
+// A gap means a lost packet. Resume decoding only at a keyframe. Alarm edges
+// can repeat the latest packet with the same Sequence.
+type VideoPacket struct {
+	Codec    Codec
+	Data     []byte
+	PTS, DTS time.Duration
+	Keyframe bool
+	Sequence uint64
+}
+
+// Frame holds a 480×270 JPEG of at most 1 MiB, or compressed video with an
+// optional JPEG preview. For legacy recorders a "Live video" slate substitutes
+// for an omitted preview. The producer must never mutate published byte slices.
+// Each recorder receives its own copy.
+type Frame struct {
+	JPEG  []byte
+	Video *VideoPacket
+}
 
 // RecorderAdapter represents a recorder integration. Run owns its scoped port
 // until it returns and must respond to cancellation. A failure disconnects only

@@ -20,6 +20,7 @@ type source struct {
 	coolUntil, retryAt              time.Time
 	sessionStart, opened, lastFrame time.Time
 	frame                           Frame
+	videoSequence                   uint64
 	cancel                          context.CancelFunc
 	stopping                        bool
 	fault                           string
@@ -240,9 +241,33 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 	}
 	p.wg.Go(func() {
 		defer cancel()
+		// Adapter callbacks are serial. A new stream or a damaged access unit
+		// invalidates the decoder's reference chain until a random access point.
+		var synced Codec
+		var discontinuity bool
 		err := c.Adapter.Stream(ctx, mode, func(frame Frame) {
-			if ctx.Err() != nil || !validFrame(frame) {
+			if ctx.Err() != nil {
 				return
+			}
+			if frame.Video != nil {
+				key, valid := inspectVideo(frame.Video)
+				if !valid || !key && synced != frame.Video.Codec {
+					discontinuity = true
+					synced = ""
+					return
+				}
+				synced = frame.Video.Codec
+				v := *frame.Video
+				v.Keyframe = key
+				frame.Video = &v
+				if len(frame.JPEG) == 0 || !validFrame(frame) {
+					frame.JPEG = slates()[Live].JPEG
+				}
+			} else {
+				synced = ""
+				if !validFrame(frame) {
+					return
+				}
 			}
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -250,9 +275,21 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 				return
 			}
 			first := c.lastFrame.IsZero()
+			if frame.Video != nil {
+				if discontinuity && c.videoSequence != 0 {
+					c.videoSequence++ // signal a broken prediction chain
+				}
+				discontinuity = false
+				c.videoSequence++
+				frame.Video.Sequence = c.videoSequence
+			}
 			c.frame, c.lastFrame = frame, time.Now()
 			if first {
 				p.reconcile(c.lastFrame, false)
+			} else if frame.Video != nil || c.latest.Frame.Video != nil {
+				// Inter pictures depend on earlier packets, even when the
+				// adapter produces them faster than the proxy's JPEG clock.
+				p.publish(c, Live, "", c.lastFrame, false)
 			}
 		})
 		p.mu.Lock()
