@@ -221,6 +221,12 @@ func play(t *testing.T, addr string) <-chan *rtp.Packet {
 
 func playPath(t *testing.T, addr, path string, params [][]byte) <-chan *rtp.Packet {
 	t.Helper()
+	_, packets := openReader(t, addr, path, params)
+	return packets
+}
+
+func openReader(t *testing.T, addr, path string, params [][]byte) (*gortsplib.Client, <-chan *rtp.Packet) {
+	t.Helper()
 	c, u := client(t, "reader:pass@"+addr+path)
 	desc, _, err := c.Describe(u)
 	if err != nil {
@@ -239,7 +245,7 @@ func playPath(t *testing.T, addr, path string, params [][]byte) <-chan *rtp.Pack
 	if _, err := c.Play(nil); err != nil {
 		t.Fatal(err)
 	}
-	return packets
+	return c, packets
 }
 
 func TestProfileTrace(t *testing.T) {

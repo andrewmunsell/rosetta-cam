@@ -132,6 +132,31 @@ func (s *Server) Close() {
 	})
 }
 
+// RestartPath disconnects just this profile's readers and requires fresh
+// SPS/PPS and an IDR before the next DESCRIBE or SETUP. Keep the RTP clock
+// and first-publication marker so the server's readiness never resets.
+func (s *Server) RestartPath(path string) error {
+	m := s.mounts[path]
+	if m == nil {
+		return fmt.Errorf("unknown RTSP mount %q", path)
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return net.ErrClosed
+	}
+	old := m.stream
+	m.stream, m.media, m.encoder = nil, nil, nil
+	clear(m.readers)
+	m.mu.Unlock()
+
+	// Session callbacks also take the mount lock.
+	if old != nil {
+		old.Close()
+	}
+	return nil
+}
+
 // Publish accepts a complete access unit of immutable NAL units without
 // start codes. PTS uses a 90 kHz clock. The encoder must repeat SPS/PPS on
 // each IDR and keep the same profile for the life of the server.
@@ -262,9 +287,14 @@ func (s *Server) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Re
 func (s *Server) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
 	resp, stream, err := s.lookup(ctx.Conn, ctx.Request, ctx.Path)
 	if stream != nil {
+		// A second track request racing a restart cannot switch the
+		// existing gortsplib session to a different stream.
+		if bound := ctx.Session.Stream(); bound != nil && bound != stream {
+			return &base.Response{StatusCode: base.StatusServiceUnavailable}, nil, nil
+		}
 		// gortsplib checks the requested track after OnSetup. Stage only the
-		// capability until we know whether the SETUP actually succeeded.
-		ctx.Conn.SetUserData(setupRequest{dynamic: requestsDynamicFPS(ctx.Query)})
+		// stream and capability until the SETUP actually succeeds.
+		ctx.Conn.SetUserData(setupRequest{stream: stream, dynamic: requestsDynamicFPS(ctx.Query)})
 	}
 	return resp, stream, err
 }
@@ -294,7 +324,10 @@ func requestsDynamicFPS(query string) bool {
 	return true
 }
 
-type setupRequest struct{ dynamic bool }
+type setupRequest struct {
+	stream  *gortsplib.ServerStream
+	dynamic bool
+}
 
 // OnResponse runs before the reply is sent. Requests are serialized on
 // each connection, and a successful SETUP has now bound its session.
@@ -310,6 +343,11 @@ func (s *Server) OnResponse(conn *gortsplib.ServerConn, res *base.Response) {
 	}
 	m := s.mounts[session.Path()]
 	m.mu.Lock()
+	if m.closed || req.stream != m.stream {
+		// Ignore late responses from the previous stream.
+		m.mu.Unlock()
+		return
+	}
 	m.readers[session] = req.dynamic
 	m.mu.Unlock()
 	if os.Getenv("ROSETTA_CAM_TRACE_PROFILES") == "1" {
