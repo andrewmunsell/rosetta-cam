@@ -28,52 +28,67 @@ func TestTimelineAcrossRates(t *testing.T) {
 	}
 }
 
-func TestMeasuredEncoderChanges(t *testing.T) {
+func TestFixedCalibration(t *testing.T) {
 	requireWorker(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
 	defer cancel()
 	p := NewPipeline(small, Acceleration{}, nil)
 	frame := rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("yard", 1)}}
-	measurement := 0
-	dynamic := true
+	p.Submit(frame)
+	measured, changed := 0, 0
 	stop := errors.New("end")
 	var last int64
-	want := []int{30, 15, 6, 10}
+	steady := 0
 	err := p.RunAdaptive(ctx, Timing{
-		Dynamic:   func() bool { p.Submit(frame); return dynamic },
-		SourceFPS: func() int { return measurement },
+		SourceFPS: func() int {
+			if changed != 0 {
+				t.Fatal("repeated calibration")
+			}
+			return measured
+		},
+		OnCalibration: func(fps int) error {
+			if fps != 15 || changed != 0 {
+				t.Fatalf("unexpected calibration to %d", fps)
+			}
+			changed++
+			return nil
+		},
 	}, func(au [][]byte, pts int64) error {
-		if p.Stats().LiveFrames == 0 {
+		if changed == 0 {
+			if p.Stats().LiveFrames > 0 {
+				measured = 15
+			}
 			return nil
 		}
-		if pts <= last {
-			t.Fatal("RTP clock reset")
+		if steady == 0 && !h264.IsRandomAccess(au) {
+			t.Fatal("calibration split a GOP")
+		}
+		if steady > 0 && pts-last != 6000 {
+			t.Fatalf("expected steady 15 fps, got %d ticks", pts-last)
 		}
 		last = pts
 		for _, n := range au {
-			if n[0]&31 != 7 {
-				continue
+			if n[0]&31 == 7 {
+				var s h264.SPS
+				if s.Unmarshal(n) != nil || int(s.FPS()) != 15 {
+					t.Fatalf("wrong SPS after calibration %v", s.FPS())
+				}
 			}
-			var s h264.SPS
-			if err := s.Unmarshal(n); err != nil {
-				t.Fatal(err)
-			}
-			if int(s.FPS()) != want[0] {
-				continue
-			}
-			want = want[1:]
-			if len(want) == 0 {
-				return stop
-			}
-			measurement = want[0]
-			if measurement == 10 {
-				dynamic = false
-			}
+		}
+		steady++
+		if steady == 8 {
+			p.Submit(rc.Update{State: rc.Sleeping})
+		}
+		if steady == 30 {
+			p.Submit(rc.Update{State: rc.Waking})
+		}
+		if steady == 35 {
+			return stop
 		}
 		return nil
 	})
-	if err != stop || p.Stats().Starts != 1 || len(want) != 0 {
-		t.Fatalf("unseen rates %v stats %+v error %v", want, p.Stats(), err)
+	if err != stop || p.Stats().Starts != 1 || changed != 1 {
+		t.Fatalf("fixed calibration stats %+v error %v", p.Stats(), err)
 	}
 }
 

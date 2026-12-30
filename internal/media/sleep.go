@@ -115,11 +115,44 @@ func (p *Pipeline) offerView(v lastView) {
 	p.views <- v
 }
 
-func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, k profile, fallback bool, clock sleepClock) {
+func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, calibrate <-chan int, k profile, release func(), fallback bool, clock sleepClock) {
+	defer func() { release() }()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case fps := <-calibrate:
+			next := k
+			next.FPS = fps
+			cards, drop, err := acquire(ctx, next)
+			if err != nil && ctx.Err() == nil && next.backend == "intel" && fallback {
+				next.backend, next.device = "software", ""
+				cards, drop, err = acquire(ctx, next)
+			}
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("could not prepare measured %d fps cards: %v", fps, err)
+				}
+				continue
+			}
+			// A short previous session may have left a personalized scene.
+			// Retain that artwork without retaining or requesting the raw frame.
+			p.mu.Lock()
+			old := p.personal
+			p.mu.Unlock()
+			personal, err := old.retime(ctx, next, fallback)
+			if err != nil {
+				drop()
+				if ctx.Err() == nil {
+					log.Printf("could not retime status cards: %v", err)
+				}
+				continue
+			}
+			p.mu.Lock()
+			p.standard, p.personal = cards, personal
+			p.mu.Unlock()
+			release()
+			k, release = next, drop
 		case view := <-views:
 			card, err := buildViewCards(ctx, k, view.image, fallback, clock.subtitle(view.since))
 			if ctx.Err() != nil {
@@ -136,6 +169,25 @@ func (p *Pipeline) renderViews(ctx context.Context, views <-chan lastView, k pro
 			p.mu.Unlock()
 		}
 	}
+}
+
+func (c *viewCards) retime(ctx context.Context, k profile, fallback bool) (*viewCards, error) {
+	if c == nil {
+		return nil, nil
+	}
+	out := *c
+	for _, card := range []*statusCard{&out.sleeping, &out.waking} {
+		art, err := jpeg.Decode(bytes.NewReader(card.jpeg))
+		if err != nil {
+			return nil, err
+		}
+		updated, err := encodeStatus(ctx, k, art, fallback)
+		if err != nil {
+			return nil, err
+		}
+		card.loop = updated.loop
+	}
+	return &out, nil
 }
 
 func buildViewCards(ctx context.Context, k profile, data []byte, fallback bool, subtitle string) (*viewCards, error) {

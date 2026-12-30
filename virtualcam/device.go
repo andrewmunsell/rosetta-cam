@@ -57,6 +57,7 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	// share the same compressed pictures. Only the estimate crosses goroutines.
 	type input struct {
 		meter   rateMeter
+		measure bool
 		fps     atomic.Int32
 		outputs []*media.Pipeline
 	}
@@ -71,13 +72,10 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			byQuality[p.SourceQuality] = source
 		}
 		source.outputs = append(source.outputs, pipeline)
-		limit := p.FPS
-		if p.measureFPS && cfg.DynamicTiming != TimingNever {
-			limit = media.MaxFPS
-		}
+		source.measure = source.measure || p.measureFPS
 		profiles[i] = onvif.Profile{
 			Token: p.token, Name: p.name, StreamURL: d.StreamURL() + p.suffix,
-			Width: p.Width, Height: p.Height, FPS: limit, BitrateKbps: p.BitrateKbps,
+			Width: p.Width, Height: p.Height, FPS: p.FPS, BitrateKbps: p.BitrateKbps,
 			Snapshot: pipeline.Snapshot,
 		}
 	}
@@ -92,9 +90,12 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 		if source == nil {
 			return
 		}
-		if fps := source.meter.observe(u); fps > 0 && int(source.fps.Load()) != fps {
-			source.fps.Store(int32(fps))
-			log.Printf("camera=%s sourceQuality=%s measuredFPS=%d", d.camera, quality, fps)
+		if source.measure {
+			if fps := source.meter.observe(u); fps > 0 {
+				source.measure = false
+				source.fps.Store(int32(fps))
+				log.Printf("camera=%s sourceQuality=%s measuredFPS=%d", d.camera, quality, fps)
+			}
 		}
 		for _, pipeline := range source.outputs {
 			pipeline.Submit(u)
@@ -146,9 +147,14 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 				dynamic = nil
 			}
 			timing := media.Timing{Dynamic: dynamic}
-			if profile := d.profiles[i]; profile.measureFPS && dynamic != nil {
+			if profile := d.profiles[i]; profile.measureFPS {
 				source := byQuality[profile.SourceQuality]
 				timing.SourceFPS = func() int { return int(source.fps.Load()) }
+				timing.OnCalibration = func(fps int) error {
+					log.Printf("camera=%s profile=%s restarting RTSP at %d fps", d.camera, profile.token, fps)
+					handler.SetFrameRate(profile.token, fps)
+					return server.RestartPath(paths[i])
+				}
 			}
 			return pipeline.RunAdaptive(ctx, timing, func(au [][]byte, pts int64) error {
 				return server.PublishPath(paths[i], au, pts)

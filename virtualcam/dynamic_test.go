@@ -22,11 +22,15 @@ import (
 // real transcode. Measure the RTP timeline rather than local arrival jitter.
 func TestDynamicRTSPCadence(t *testing.T) {
 	for _, policy := range []DynamicTiming{TimingAuto, TimingAlways, TimingNever} {
-		t.Run(string(policy), func(t *testing.T) { checkDynamicTiming(t, policy) })
+		t.Run(string(policy), func(t *testing.T) { checkDynamicTiming(t, policy, policy == TimingAlways) })
 	}
 }
 
-func checkDynamicTiming(t *testing.T, policy DynamicTiming) {
+func TestCalibrateFixedRTSP(t *testing.T) {
+	checkDynamicTiming(t, TimingNever, true)
+}
+
+func checkDynamicTiming(t *testing.T, policy DynamicTiming, calibrate bool) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil && os.Getenv("ROSETTA_MEDIA_TEST") != "1" {
 		t.Skip("requires ffmpeg with libx264")
 	}
@@ -37,7 +41,7 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming) {
 	device.cfg.DynamicTiming = policy
 	camera := encoded.NewCamera("yard")
 	sourceFPS := 10
-	if policy == TimingAlways {
+	if calibrate {
 		cfg := device.cfg
 		cfg.Video = Video{}
 		cfg.MainStream = "detail"
@@ -147,21 +151,42 @@ func checkDynamicTiming(t *testing.T, policy DynamicTiming) {
 
 	const query = "?videozfpsmode=dynamic&videozminfps=1"
 	step := uint32(90000 / device.cfg.Video.FPS)
-	switch policy {
-	case TimingAlways:
-		_, plain := play("")
+	if calibrate {
+		plain, before := play("")
 		_, low := play("/preview")
-		expect("forced dynamic for plain reader", plain, 90000, 2)
+		if policy == TimingNever {
+			expect("initial fixed", before, 9000, 3)
+		} else {
+			expect("forced dynamic for plain reader", before, 90000, 2)
+		}
 		if err := camera.Play(clip); err != nil {
 			t.Fatal(err)
 		}
-		expect("auto-measured main", plain, uint32(90000/sourceFPS), 15)
+		disconnected := make(chan struct{})
+		go func() { _ = plain.Wait(); close(disconnected) }()
+		select {
+		case <-disconnected:
+		case <-time.After(5 * time.Second):
+			t.Fatal("automatic profile did not restart")
+		}
+		_, main := play("")
+		expect("auto-measured main", main, uint32(90000/sourceFPS), 7)
 		expect("fixed preview ceiling", low, 18000, 5)
 		if err := camera.Sleep(); err != nil {
 			t.Fatal(err)
 		}
-		expect("auto-measured return to sleep", plain, 90000, 1)
+		if policy == TimingNever {
+			expect("calibrated fixed sleep", main, 6000, 22)
+			expect("calibrated preview sleep", low, 18000, 6)
+		} else {
+			expect("auto-measured return to sleep", main, 90000, 1)
+		}
+		if n := device.video.accepts.Load(); n != 3 {
+			t.Fatalf("unexpected connection count %d", n)
+		}
 		return
+	}
+	switch policy {
 	case TimingNever:
 		_, requested := play(query)
 		expect("forced fixed despite request", requested, step, 4)
