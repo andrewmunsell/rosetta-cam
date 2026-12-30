@@ -47,7 +47,7 @@ func (w *traceWriter) report(line string) {
 	case "wake", "warm", "cold", "inventory-ready", "connect-start", "lookup-channels",
 		"station-ready", "session-connected", "live-request", "media-command",
 		"first-video-command", "first-video-unit", "first-keyframe", "first-packet",
-		"stopped", "ended", "failed":
+		"battery-budget", "stopped", "ended", "failed":
 		w.logger.Printf("perf adapter=eufy session=%d stage=%s elapsed_ms=%d", session, stage, elapsed)
 	}
 }

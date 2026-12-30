@@ -100,6 +100,18 @@ export function usesP2P(client: EufyMega, serial: string, purpose?: 'live') {
   return typeof rtcRouteFor === 'function' && rtcRouteFor.call(client, serial, purpose) === undefined
 }
 
+// SDK 0.8 can infer wired power from a missing battery capability. Require
+// affirmative evidence from this camera, never from its parent station.
+// 6445 must have been reported before trusting the supply mode default.
+function livePower(client: EufyMega, device: Awaited<ReturnType<EufyMega['getDevice']>>, listed: EufyDevice) {
+  const battery = device.thingValue?.('device_is_battery_device')
+  const supply = device.thingValue?.('device_power_supply_mode')
+  const mains = battery === 'false' || battery === '0' ||
+    (listed.params?.[6445] !== undefined && (supply === '2' || supply === '5')) ||
+    (supply === undefined && device.thingValue?.('power_source_mode') === '3')
+  return mains && client.powerTierOf(listed.sn) === 'wired' ? 'wired' : 'battery'
+}
+
 export async function resolveCamera(client: EufyMega, serial: string, signal: AbortSignal,
                                     { devices, registry }: Awaited<ReturnType<typeof cloudInventory>>, trace?: Trace) {
   signal.throwIfAborted()
@@ -127,7 +139,7 @@ export async function resolveCamera(client: EufyMega, serial: string, signal: Ab
     trace?.('station-ready')
   }
   trace?.('live-request')
-  return camera.live({ signal, powered: 'battery', lingerMs: 0, preBufferSeconds: 0 })
+  return camera.live({ signal, powered: livePower(client, device, listed), lingerMs: 0, preBufferSeconds: 0 })
 }
 
 type Pull = {
@@ -182,6 +194,7 @@ export function liveStream(create: (trace?: Trace) => Pull): Stream {
         handle = consumer
         let delivered = false
         consumer.on('error', done.reject)
+        consumer.on('budget', () => trace?.('battery-budget'))
         consumer.on('stop', reason => {
           // A station can end a working stream with no reason or a peer END.
           // Neither proves sleep. Keep failed starts and transport loss retryable.

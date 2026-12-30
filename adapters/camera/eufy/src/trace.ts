@@ -5,7 +5,7 @@ const sdkStages = ['lookup-channels', 'session-connected', 'media-command',
   'first-video-command', 'first-video-unit', 'first-keyframe'] as const
 
 type Stage = typeof sdkStages[number] | 'wake' | 'warm' | 'cold' | 'inventory-ready' | 'connect-start' |
-  'station-ready' | 'live-request' | 'first-packet' | 'stopped' | 'ended' | 'failed'
+  'station-ready' | 'live-request' | 'first-packet' | 'battery-budget' | 'stopped' | 'ended' | 'failed'
 export type Trace = (stage: Stage) => void
 
 // Epochs are local to one pull. The only ID is Go's ephemeral session

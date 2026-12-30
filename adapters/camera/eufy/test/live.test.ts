@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import type { EufyMega, LiveStreamConsumer, P2PFrame } from '@mega-yfue/eufy-sdk'
+import { SharedLiveSource, type EufyMega, type LiveStreamConsumer, type P2PFrame } from '@mega-yfue/eufy-sdk'
 import { cloudInventory, liveStream, releasePull, resolveCamera as resolve, stationClient, videoPackets } from '../src/live.ts'
 import { Viewers } from '../src/viewers.ts'
 import type { Vault } from '../src/state.ts'
@@ -128,6 +128,66 @@ test('only the requested serial can open live media, with no P2P inventory reads
     assert.equal(refreshes, 0)
   } finally {
     await client.disconnect()
+  }
+})
+
+test('only confirmed mains power bypasses the SDK battery cutoff', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
+  for (const [name, tier, battery, supply, reported, ac, wired] of [
+    ['sparse', 'wired', undefined, undefined, false, undefined, false],
+    ['battery', 'battery', 'true', undefined, false, undefined, false],
+    ['unreported mode', 'wired', 'true', '2', false, undefined, false],
+    ['conflict', 'battery', 'false', undefined, false, undefined, false],
+    ['mains', 'wired', 'false', undefined, false, undefined, true],
+    ['wired supply', 'wired', 'true', '2', true, undefined, true],
+    ['charger', 'wired', 'true', '5', true, undefined, true],
+    ['AC', 'wired', undefined, undefined, false, '3', true],
+  ] as const) {
+    const camera = 'camera'
+    const properties: Record<string, string | undefined> = {
+      device_is_battery_device: battery, device_power_supply_mode: supply, power_source_mode: ac,
+    }
+    const stream = new class extends EventEmitter {
+      start() { return this }
+      stop() {}
+    }()
+    const client = stationClient(account, vault)
+    Object.assign(Reflect.get(client, 'mega'), {
+      async post(_: string, path: string) {
+        return path.endsWith('/get_devs_list') ? { devices: [{ device_sn: camera, category: 'eufy_security',
+          params: reported ? [{ param_type: 6445, param_value: supply }] : [] }] } : {}
+      },
+    })
+    Object.assign(client, {
+      powerTierOf(sn: string) { assert.equal(sn, camera); return tier },
+      async getDevice() {
+        return { thingValue: (key: string) => properties[key], camera: () => ({
+          live: (opts: { powered: 'wired' | 'battery' }) =>
+            new SharedLiveSource({ ...opts, makeStream: () => stream }).attach(),
+        }) }
+      },
+    })
+    const ctrl = new AbortController()
+    const trace: string[] = []
+    let closed = false
+    const pull = liveStream(() => ({
+      open: (sn, signal) => resolveCamera(client, sn, signal),
+      async close() { closed = true; await client.disconnect() },
+    }))
+    const done = pull(camera, ctrl.signal, () => {}, stage => trace.push(stage))
+    try {
+      await setImmediate()
+      stream.emit('video', { codec: 'h264', keyframe: true, data: nal(0x65, 0x80) })
+      t.mock.timers.tick(45_000)
+      assert.equal(trace.includes('battery-budget'), !wired, name)
+      t.mock.timers.tick(10_000)
+      await setImmediate()
+      assert.equal(closed, !wired, name)
+    } finally {
+      ctrl.abort()
+      await done
+      t.mock.timers.tick(1)
+    }
   }
 })
 
