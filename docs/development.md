@@ -26,7 +26,7 @@ The built-in scenario runs for about six seconds. It starts no network listeners
 | Yard | Snapshots leave the camera asleep. Motion wakes it once. A simulated viewer wakes it again and the proxy restores the session after an outage. |
 | Gate | The camera rejects remote wake. When it starts streaming on its own, the proxy attaches to the stream. |
 
-A successful run ends with `PASS  yard 3 remote wakes, gate 1 passive attachment and 0 remote wakes`. The viewer is a test input. [Opening an NVR app](support-matrix.md#does-opening-the-nvr-app-wake-the-camera) cannot send that request.
+A successful run ends with `PASS  yard 3 remote wakes, gate 1 passive attachment and 0 remote wakes`. The viewer is a test input. [Opening an NVR app](support-matrix.md#recorder-compatibility) cannot send that request.
 
 To test a local image build, run the same check in Docker.
 

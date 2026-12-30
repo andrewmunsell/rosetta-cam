@@ -140,7 +140,7 @@ cameras:
 | Value | Behavior |
 | --- | --- |
 | `auto` or omitted | Only switch a profile when every connected reader of that profile [explicitly requests dynamic timing](media.md#automatic-frame-rate-selection). An ordinary reader restores the normal rate. |
-| `always` | Use dynamic timing for all readers, including clients that make no request. Choose this after checking live view and recorded playback on every downstream recorder. [Our Protect test](support-matrix.md#variable-frame-rate) used this behavior. |
+| `always` | Use dynamic timing for all readers, including clients that make no request. Choose this after checking live view and recorded playback on every downstream recorder. [Our Protect test](compatibility-tests.md#variable-frame-rate) used this behavior. |
 | `never` | Keep the measured or manually selected frame rate through sleep, wake and live video, even when a reader requests dynamic timing. |
 
 In dynamic mode, stable status cards run at **1 fps**. A change of picture can arrive sooner. Live video follows available frames up to the [rate selected for each stream](#frame-rate-per-stream). For example, a 15 fps camera can supply an automatic main profile and a preview capped at 5 fps. Encoder metadata that cannot safely support variable timing keeps the regular rate.

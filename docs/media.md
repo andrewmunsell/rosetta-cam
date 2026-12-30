@@ -85,7 +85,7 @@ Readers on the same profile share one H.264 stream. In `auto` mode an ordinary r
 - The Eufy adapter uses differences between valid device timestamps, falling back to arrival intervals. The media pipeline bounds clock corrections to less than one output tick. Missing, reordered or discontinuous timestamps fall back to the local clock. JPEG simulators use the proxy's JPEG update clock.
 - The output keeps a continuous 90 kHz RTP timeline. Dynamic mode starts on an independent frame with compatible H.264 timing. Incompatible encoder timing keeps regular output. Reduced frame count does not imply a proportional reduction in bandwidth. A full keyframe still travels each second.
 
-[ONVIF streaming](https://www.onvif.org/specs/stream/ONVIF-Streaming-Spec.pdf) uses RTP. [H.264 timestamps](https://www.rfc-editor.org/rfc/rfc6184.html#section-5.1) can express uneven intervals. [SDP frame rate](https://www.rfc-editor.org/rfc/rfc8866.html#section-6.13) describes a maximum. Neither an advertised camera rate nor a successful RTSP session demonstrates a recorder's ability to replay timing changes. See the [NVR support matrix](support-matrix.md#variable-frame-rate).
+[ONVIF streaming](https://www.onvif.org/specs/stream/ONVIF-Streaming-Spec.pdf) uses RTP. [H.264 timestamps](https://www.rfc-editor.org/rfc/rfc6184.html#section-5.1) can express uneven intervals. [SDP frame rate](https://www.rfc-editor.org/rfc/rfc8866.html#section-6.13) describes a maximum. Neither an advertised camera rate nor a successful RTSP session demonstrates a recorder's ability to replay timing changes. See the [recorder frame rate tests](compatibility-tests.md#variable-frame-rate).
 
 ## What runs while the camera sleeps
 

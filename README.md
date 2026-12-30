@@ -22,8 +22,8 @@ For unattended installations, see the [Docker Compose and Kubernetes guide](docs
 
 | Component | Current support |
 | --- | --- |
-| Cameras | Eufy, tested with eufyCam 3 and HomeBase 3 |
-| Recorders | Tested with UniFi Protect |
+| Cameras | [Eufy and the built-in simulator](docs/support-matrix.md#camera-platforms) |
+| Recorders | Tested with [UniFi Protect](docs/support-matrix.md#recorder-compatibility) |
 | Platforms | Linux on AMD64 and ARM64, with optional Intel graphics acceleration on AMD64 |
 
 Opening live view in your recorder doesn’t wake a sleeping camera. See the [support matrix](docs/support-matrix.md) for details on each pairing.

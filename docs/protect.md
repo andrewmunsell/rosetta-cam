@@ -76,7 +76,7 @@ For diagnostics, set `ROSETTA_CAM_TRACE_PROFILES=1` on the Rosetta Cam container
 
 Choose the [live rate per stream](configuration.md#frame-rate-per-stream) separately. With `fps: auto`, look for `measuredFPS` in the log when Rosetta first receives enough video. This can happen during a private scheduled refresh, even while Protect shows the sleeping card. If the rate differs from the initial 10 fps, the affected profile reconnects once. Protect reconnected automatically in the Yard test. A numeric `fps` avoids this initial interruption.
 
-On our [tested UNVR](support-matrix.md#variable-frame-rate), Protect could play and record the variable frame rate but did not request it. To enable it, add `dynamicTiming: always` under `cameras.yard` in the YAML and restart Rosetta. Check both live view and playback through a motion event. This affects all readers on this camera. Remove the setting to return to automatic selection, or choose `never` to require fixed timing.
+On our [tested UNVR](compatibility-tests.md#variable-frame-rate), Protect could play and record the variable frame rate but did not request it. To enable it, add `dynamicTiming: always` under `cameras.yard` in the YAML and restart Rosetta. Check both live view and playback through a motion event. This affects all readers on this camera. Remove the setting to return to automatic selection, or choose `never` to require fixed timing.
 
 The trace's `dynamicFPS` flag shows the authenticated reader's request. It can remain `false` when the [camera policy](configuration.md#dynamic-timing-per-camera) is `always`. The startup log shows the configured policy.
 
