@@ -49,6 +49,18 @@ func TestSharedClips(t *testing.T) {
 			t.Fatalf("missing shared GOP for %s", state)
 		}
 	}
+	named := k
+	named.status.CameraName = "Porch"
+	porch, drop, err := acquire(ctx, named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	for state, card := range porch {
+		if bytes.Equal(card[0].jpeg, a[state][0].jpeg) {
+			t.Fatalf("named %s reused unnamed artwork", state)
+		}
+	}
 	releaseB()
 	cache.Lock()
 	defer cache.Unlock()

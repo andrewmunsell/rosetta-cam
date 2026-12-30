@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"image"
 	"image/color"
 	"io"
 	"net/url"
@@ -12,9 +13,35 @@ import (
 	"time"
 
 	rc "rosettacam"
+	"rosettacam/internal/picture"
 	"rosettacam/testkit/encoded"
 	"rosettacam/testkit/sim"
 )
+
+// Compare the lettering in the upper left, ignoring the scene, indicator
+// and small differences from JPEG compression.
+func checkSnapshotName(t *testing.T, img image.Image, name string) {
+	t.Helper()
+	b := img.Bounds()
+	want := image.NewRGBA(b)
+	picture.DrawCameraName(want, name)
+	var ink, mismatches int
+	for y := range b.Dy() / 5 {
+		for x := range 4 * b.Dx() / 5 {
+			letter := want.RGBAAt(x, y).G > 190
+			if letter {
+				ink++
+			}
+			_, green, _, _ := img.At(x, y).RGBA()
+			if (green>>8 > 190) != letter {
+				mismatches++
+			}
+		}
+	}
+	if name != "" && ink == 0 || mismatches > ink/10 {
+		t.Fatalf("%v snapshot name %q: %d mismatches for %d lettering pixels", b.Size(), name, mismatches, ink)
+	}
+}
 
 func TestProfileSelection(t *testing.T) {
 	cfg := exampleConfig()
@@ -63,6 +90,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 	secret := rand.Text()
 	d := newLoopbackDevice(t, "yard", secret)
 	cfg := d.cfg
+	cfg.Name = "North Garden"
 	cfg.AdvertisedHost = "localhost" // Discover and play the advertised DNS URLs on an IPv4 listener.
 	cfg.Video = Video{}
 	cfg.MainStream = "preview"
@@ -165,6 +193,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 				}
 				v := int(color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y)
 				if v >= target-12 && v <= target+12 {
+					checkSnapshotName(t, img, cfg.Name)
 					break
 				}
 				if time.Now().After(deadline) {

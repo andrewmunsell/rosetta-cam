@@ -40,13 +40,14 @@ Use one YAML document up to 1 MiB with `apiVersion: rosettacam/v1`. Unknown fiel
 
 ## Adapter settings
 
-`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `activityIndicator`, `dynamicTiming` and `snapshotSchedule`. Place adapter-specific settings in the section matching `type`. The same convention applies to recorders. For example, a camera with `type: sim` can set `sim: {latency: 200ms}`. A camera with `type: eufy` uses an `eufy` section, as shown below.
+`cameras` is a map with at least one entry. Choose `type: sim` or `type: eufy` for each source. Both accept `group`, `showCameraName`, `activityIndicator`, `dynamicTiming` and `snapshotSchedule`. Place adapter-specific settings in the section matching `type`. The same convention applies to recorders. For example, a camera with `type: sim` can set `sim: {latency: 200ms}`. A camera with `type: eufy` uses an `eufy` section, as shown below.
 
 Adapter options must be nested under the matching type. Rosetta rejects flat adapter fields and mismatched sections. A YAML `null` section is treated as omitted. An empty mapping (`{}`) is a supplied section and must match the type.
 
 | Camera field | Default | Meaning |
 | --- | --- | --- |
 | `group` | Independent | Cameras in the same named group share one upstream slot. |
+| `showCameraName` | `true` | Show the [camera name](#camera-name-on-status-cards) on sleeping, waking and unavailable screens. |
 | `activityIndicator` | `true` | Show [alternating blocks](#activity-indicator-per-camera) on every status card for this camera. |
 | `dynamicTiming` | `auto` | [Frame rate policy](#dynamic-timing-per-camera) for all ONVIF profiles of this camera. Choose `auto`, `always` or `never`. |
 | `snapshotSchedule` | `[]` (off) | [Cron expressions](#scheduled-background-refresh) for refreshing the blurred background. |
@@ -104,6 +105,19 @@ Each quoted expression has five fields in order — minute, hour, day of month, 
 **Frame rate.** If the adapter uses video and the input still needs [automatic calibration](#frame-rate-per-stream), the private pull can continue briefly after the first picture. Once the rate is locked or all profiles for that input use numeric rates, the pull stops at the first usable picture. A native still request needs no video and leaves the rate unchanged.
 
 Live demand takes priority. Rosetta skips unavailable or busy cameras. Scheduled cameras on one hub take turns within the matching minute. A genuine motion event or authorized view can interrupt a refresh and start a normal live session. A failed pull leaves the previous background in place. The deadline is the shorter of `policy.firstFrameTimeout` and `policy.maxLive`. The next attempt waits for the next matching minute.
+
+### Camera name on status cards
+
+Rosetta shows the ONVIF display name in the upper left of every sleeping, waking and unavailable card. Set `recorders.<id>.onvif.name` to choose the name. If you omit it, Rosetta uses the camera ID. The same name appears on all stream qualities and ONVIF snapshots. Live video stays unchanged.
+
+To hide the name for one camera, set `showCameraName: false` and restart Rosetta. This leaves the ONVIF device name and activity indicator unchanged.
+
+```yaml
+cameras:
+  yard: {type: sim, showCameraName: false}
+```
+
+The cards use uppercase lettering. Long names are shortened in the middle to keep camera numbers visible. If the name contains characters outside the built-in ASCII font, the card uses the camera ID. Very small thumbnails omit the name if there isn’t room.
 
 ### Activity indicator per camera
 

@@ -20,6 +20,18 @@ func TestValidateSleepClock(t *testing.T) {
 	}
 }
 
+func TestStatusNamePreservesONVIFMetadata(t *testing.T) {
+	cfg := exampleConfig()
+	cfg.Name = "玄関"
+	d, err := New("entry", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.StatusCameraName() != "entry" || d.profiles[0].name != cfg.Name {
+		t.Fatal("unsupported lettering should fall back to the ID only on status cards")
+	}
+}
+
 func TestIdentityAndRoutes(t *testing.T) {
 	cfg := exampleConfig()
 	a, err := New("yard", cfg)

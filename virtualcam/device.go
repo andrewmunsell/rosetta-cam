@@ -84,6 +84,7 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 	byQuality := make(map[string]*input)
 	for i, p := range d.profiles {
 		pipeline := media.NewPipeline(p.Video, cfg.Acceleration, cfg.Limiter)
+		pipeline.Status = media.StatusOptions{CameraName: d.StatusCameraName(), DisableActivityIndicator: cfg.DisableActivityIndicator}
 		paths[i] = "/" + d.camera + p.suffix
 		pipelines[i] = pipeline
 		source := byQuality[p.SourceQuality]
@@ -163,7 +164,7 @@ func (d *Device) serve(parent context.Context, port rc.RecorderPort, secret stri
 			case TimingNever:
 				dynamic = nil
 			}
-			timing := media.Timing{Dynamic: dynamic, DisableActivityIndicator: cfg.DisableActivityIndicator}
+			timing := media.Timing{Dynamic: dynamic}
 			if profile := d.profiles[i]; profile.measureFPS {
 				source := byQuality[profile.SourceQuality]
 				timing.SourceFPS = func() int { return int(source.fps.Load()) }

@@ -51,7 +51,7 @@ func TestStatusHeartbeatClock(t *testing.T) {
 
 func TestDisabledActivityIndicator(t *testing.T) {
 	requireWorker(t)
-	k := profile{Config: small, backend: "software", hideIndicator: true}
+	k := profile{Config: small, backend: "software", status: StatusOptions{DisableActivityIndicator: true}}
 	cards, err := prepare(t.Context(), k)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 		t.Skip("requires ffmpeg")
 	}
 	for _, fps := range []int{1, 5, 15, 29, 30, 60} {
-		k := profile{Config: small, backend: "software"}
+		k := profile{Config: small, backend: "software", status: StatusOptions{CameraName: "Hall"}}
 		k.FPS = fps
 		if device := os.Getenv("ROSETTA_INTEL_TEST"); device != "" {
 			k.backend, k.device = "intel", device
@@ -154,6 +154,9 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 						left, _, _, _ := snap.At(291, 22).RGBA()
 						right, _, _, _ := snap.At(297, 22).RGBA()
 						checkBlocks(t, side, byte(left>>8), byte(right>>8))
+						light, _, _, _ := snap.At(20, 22).RGBA()
+						dark, _, _, _ := snap.At(21, 22).RGBA()
+						checkName(t, byte(light>>8), byte(dark>>8))
 					}
 					if len(au) == 0 {
 						if !sparse || tick%fps == 0 {
@@ -170,18 +173,28 @@ func TestStatusHeartbeatPictures(t *testing.T) {
 				}
 			}
 			cmd := exec.CommandContext(t.Context(), "ffmpeg", "-nostdin", "-v", "error", "-xerror",
-				"-threads", "1", "-f", "h264", "-i", "pipe:0", "-vf", "crop=12:6:288:20",
+				"-threads", "1", "-f", "h264", "-i", "pipe:0", "-vf", "crop=300:8:0:20",
 				"-fps_mode", "passthrough", "-threads", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1")
 			cmd.Stdin = &video
 			decoded, err := cmd.Output()
-			if err != nil || len(decoded) != 72*len(sides) {
-				t.Fatalf("%d fps sparse=%t, decoded %d/%d: %v", fps, sparse, len(decoded)/72, len(sides), err)
+			const frameSize = 300 * 8
+			if err != nil || len(decoded) != frameSize*len(sides) {
+				t.Fatalf("%d fps sparse=%t, decoded %d/%d: %v", fps, sparse, len(decoded)/frameSize, len(sides), err)
 			}
 			for i, side := range sides {
-				row := decoded[i*72+24:]
-				checkBlocks(t, side, row[3], row[9])
+				row := decoded[i*frameSize+2*300:]
+				checkBlocks(t, side, row[291], row[297])
+				checkName(t, row[20], row[21])
 			}
 		}
+	}
+}
+
+// At 320×180, the first stroke of H starts at (20,20) and has a dark edge.
+func checkName(t *testing.T, light, dark byte) {
+	t.Helper()
+	if light < 170 || int(light)-int(dark) < 90 {
+		t.Fatalf("missing camera name, stroke=%d edge=%d", light, dark)
 	}
 }
 

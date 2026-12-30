@@ -70,6 +70,7 @@ type Config struct {
 	Acceleration             Acceleration      `yaml:"-"`
 	DynamicTiming            DynamicTiming     `yaml:"-"`
 	DisableActivityIndicator bool              `yaml:"-"`
+	HideCameraName           bool              `yaml:"-"`
 	Name                     string            `yaml:"name"`
 	Identity                 string            `yaml:"identity"`
 	ListenHost               string            `yaml:"listenHost"`
@@ -287,6 +288,20 @@ func (d *Device) DynamicTiming() DynamicTiming { return d.cfg.DynamicTiming }
 
 // ActivityIndicator reports whether all status views show alternating blocks.
 func (d *Device) ActivityIndicator() bool { return !d.cfg.DisableActivityIndicator }
+
+// StatusCameraName returns the label shared by all profiles of this device.
+// The pixel font covers printable ASCII. Use the ID for other scripts and
+// preserve the full display name in ONVIF metadata.
+func (d *Device) StatusCameraName() string {
+	if d.cfg.HideCameraName {
+		return ""
+	}
+	name := strings.TrimSpace(d.cfg.Name)
+	if strings.IndexFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 {
+		return d.camera
+	}
+	return name
+}
 
 // Ready closes after the first complete keyframe can be described to clients.
 func (d *Device) Ready() <-chan struct{} { return d.ready }

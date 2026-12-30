@@ -40,6 +40,7 @@ func TestTwoCamerasOneHost(t *testing.T) {
 	}
 	yard := add("yard", sim.CameraConfig{})
 	gate := add("gate", sim.CameraConfig{SelfWakeOnly: true})
+	yard.device.cfg.HideCameraName = true
 	gate.device.cfg.DisableActivityIndicator = true
 	if yard.device.Conflicts(gate.device.Device) || yard.device.uuid == gate.device.uuid || yard.device.mac == gate.device.mac {
 		t.Fatal("shared host must allow independent endpoints and identities")
@@ -97,10 +98,11 @@ func TestTwoCamerasOneHost(t *testing.T) {
 	check(yard, gate)
 	check(gate, yard)
 
-	// The two cameras share encoder settings. Their status artwork must
-	// still respect the individual indicator choice in the shared cache.
-	for _, e := range []*endpoint{yard, gate} {
+	// Opposite choices for the name and indicator must remain independent
+	// even when the two cameras share encoder settings.
+	for e, name := range map[*endpoint]string{yard: "", gate: "gate"} {
 		img := digestSnapshot(t, ctx, e.device, e.secret, "/snapshot.jpg")
+		checkSnapshotName(t, img, name)
 		left, _, _, _ := img.At(291, 22).RGBA()
 		right, _, _, _ := img.At(297, 22).RGBA()
 		diff := int(left>>8) - int(right>>8)

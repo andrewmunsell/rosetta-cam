@@ -27,10 +27,18 @@ type statusCard [2]statusPhase
 func (c *statusCard) fps() int { return len(c[0].loop) }
 
 type clips map[rc.State]*statusCard
+
+// StatusOptions are part of the cache key. Two cameras can only share
+// encoded cards when the visible name and indicator settings match.
+type StatusOptions struct {
+	CameraName               string
+	DisableActivityIndicator bool
+}
+
 type profile struct {
 	Config
 	backend, device string
-	hideIndicator   bool
+	status          StatusOptions
 }
 
 type entry struct {
@@ -116,9 +124,9 @@ func prepare(ctx context.Context, k profile) (clips, error) {
 // starts with a forced IDR so the cached loops can play in any order.
 type cardEncoder struct {
 	*native
-	hideIndicator bool
-	pngData       bytes.Buffer
-	scratch       *png.EncoderBuffer
+	status  StatusOptions
+	pngData bytes.Buffer
+	scratch *png.EncoderBuffer
 }
 
 // Each batch encodes serially. Its PNG scratch space can reference the last
@@ -134,7 +142,7 @@ func withCardEncoder(ctx context.Context, k profile, build func(*cardEncoder) er
 	if err != nil {
 		return err
 	}
-	err = build(&cardEncoder{native: n, hideIndicator: k.hideIndicator})
+	err = build(&cardEncoder{native: n, status: k.status})
 	diagnostic := n.close()
 	if err != nil {
 		return fmt.Errorf("encode %s status cards: %w %s", k.backend, err, diagnostic)
@@ -145,8 +153,11 @@ func withCardEncoder(ctx context.Context, k profile, build func(*cardEncoder) er
 // New artwork goes through lossless PNG. When only the frame rate changes,
 // pass nil to rebuild the loops directly from the cached phase JPEGs.
 func (e *cardEncoder) encode(card *statusCard, art *image.RGBA) error {
+	if art != nil {
+		picture.DrawCameraName(art, e.status.CameraName)
+	}
 	for side := range card {
-		if art != nil && !e.hideIndicator {
+		if art != nil && !e.status.DisableActivityIndicator {
 			picture.DrawHeartbeat(art, side == 1)
 		}
 		phase, err := e.encodePhase(art, card[side].jpeg)
@@ -154,7 +165,7 @@ func (e *cardEncoder) encode(card *statusCard, art *image.RGBA) error {
 			return err
 		}
 		card[side] = phase
-		if e.hideIndicator {
+		if e.status.DisableActivityIndicator {
 			// Both positions share the same immutable video and snapshot.
 			card[1] = card[0]
 			break

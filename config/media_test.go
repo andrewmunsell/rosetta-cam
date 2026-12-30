@@ -79,6 +79,32 @@ func TestActivityIndicatorPerCamera(t *testing.T) {
 	}
 }
 
+func TestShowCameraName(t *testing.T) {
+	t.Setenv("PATH", "")
+	doc := strings.Replace(twoCameraDevices, "onvif: {", "onvif: {name: 'Yard & Garden', ", 1)
+	for _, tc := range []struct{ option, want string }{
+		{"", "Yard & Garden"},
+		{", showCameraName: true", "Yard & Garden"},
+		{", showCameraName: false", ""},
+	} {
+		input := strings.Replace(doc, "garden: {type: eufy", "garden: {type: eufy"+tc.option, 1)
+		plan, err := config.Load(writeConfig(t, input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]string{"main": tc.want, "other": "side"} {
+			device := plan.Config.Recorders[id].Adapter.(*virtualcam.Device)
+			if got := device.StatusCameraName(); got != want {
+				t.Errorf("%s%s: camera name %q, want %q", id, tc.option, got, want)
+			}
+		}
+	}
+	bad := strings.Replace(doc, "side: {type: sim}", "side: {type: sim, showCameraName: sometimes}", 1)
+	if _, err := config.Load(writeConfig(t, bad)); err == nil {
+		t.Fatal("accepted a non-boolean camera name setting")
+	}
+}
+
 func TestDynamicTimingPerCamera(t *testing.T) {
 	t.Setenv("PATH", "")
 	doc := twoCameraDevices

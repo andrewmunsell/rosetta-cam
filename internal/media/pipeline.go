@@ -51,6 +51,9 @@ type Stats struct {
 // Pipeline keeps an output clock independent of camera PTS and child restarts.
 // Submit takes ownership of immutable inputs and never waits for a decoder.
 type Pipeline struct {
+	// Status customizes the cached artwork. Set it before first use.
+	Status StatusOptions
+
 	cfg   Config
 	accel Acceleration
 	limit *Limiter
@@ -208,7 +211,7 @@ func (p *Pipeline) Snapshot() []byte {
 				return nil
 			}
 			p.cardJPEG = sync.OnceValue(func() []byte {
-				return picture.SlateAt(label, cfg.Width, cfg.Height)
+				return picture.NamedSlateAt(label, p.Status.CameraName, cfg.Width, cfg.Height)
 			})
 		}
 		render := p.cardJPEG
@@ -456,12 +459,11 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 	return p.RunAdaptive(ctx, Timing{}, publish)
 }
 
-// Timing controls the status indicator, downstream pacing and upstream measurement.
+// Timing controls downstream pacing and upstream measurement.
 // A nil SourceFPS means the profile has an explicit numeric rate.
 type Timing struct {
-	DisableActivityIndicator bool
-	Dynamic                  func() bool
-	SourceFPS                func() int
+	Dynamic   func() bool
+	SourceFPS func() int
 	// OnCalibration runs immediately before publishing the new rate's
 	// first independent picture. Unchanged and explicit rates never call it.
 	OnCalibration func(int) error
@@ -484,7 +486,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 	}
 	k := profile{
 		Config: cfg, backend: a.preferred(), device: a.Device,
-		hideIndicator: timing.DisableActivityIndicator,
+		status: p.Status,
 	}
 	if k.backend == "software" {
 		k.device = ""

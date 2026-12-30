@@ -55,6 +55,7 @@ type adapters struct {
 
 type camera struct {
 	ActivityIndicator *bool                    `yaml:"activityIndicator"`
+	ShowCameraName    *bool                    `yaml:"showCameraName"`
 	DynamicTiming     virtualcam.DynamicTiming `yaml:"dynamicTiming"`
 	SnapshotSchedule  []string                 `yaml:"snapshotSchedule"`
 	Type              string                   `yaml:"type"`
@@ -235,6 +236,7 @@ func (d document) build(base string) (*Plan, error) {
 			c := d.Cameras[r.Cameras[0]]
 			opts.DynamicTiming = c.DynamicTiming
 			opts.DisableActivityIndicator = c.ActivityIndicator != nil && !*c.ActivityIndicator
+			opts.HideCameraName = c.ShowCameraName != nil && !*c.ShowCameraName
 			if inputs := defaults[r.Cameras[0]]; inputs != nil {
 				for id, stream := range opts.Streams {
 					if tier, ok := inputs[stream.SourceQuality]; ok {
