@@ -130,6 +130,38 @@ streams:
 
 The [complete simulator example](../examples/streams.yaml) uses three distinct H.264 sources. Simulated H.264 and H.265 cameras offer `high` (1280×720, 1500 kbps), `medium` (640×360, 650 kbps) and `low` (320×180, 250 kbps) as output defaults at 10 fps. The JPEG simulator and [Eufy](eufy.md#stream-quality) offer only `default`. Rosetta Cam does not impose a fixed profile count. Each live output needs a transcode slot, even when several outputs share one input. Size `media.limits.maxConcurrentTranscodes` for the total number of profiles that should be live together.
 
+## Sleeping timestamp
+
+After live video ends, each profile shows a smaller line such as **SINCE 2026-12-29 19:03:02** under **CAMERA SLEEPING**. It marks the first time Rosetta observed the stream return to sleep. This can differ from when the physical camera powered down. The time stays fixed during playback. At startup the time is unknown, so the first blue card has no subtitle.
+
+Set these environment variables on the Rosetta Cam process or container. They apply to all profiles and take effect on restart.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TZ` | System local time, typically UTC in Docker | An IANA time zone such as `America/Los_Angeles`, `Europe/Berlin` or `UTC`. The images include time zone data. Daylight saving follows the selected zone at the sleep instant. |
+| `ROSETTA_CAM_DATETIME_FORMAT` | `%Y-%m-%d %H:%M:%S` | A date or time format using the directives below. Rosetta adds `SINCE` automatically. |
+
+For a 12-hour clock such as **SINCE 12/29/2026 07:03:02 PM PST**, add these flags before the image name in `docker run`.
+
+```sh
+-e TZ=America/Los_Angeles \
+-e 'ROSETTA_CAM_DATETIME_FORMAT=%m/%d/%Y %I:%M:%S %p %Z' \
+```
+
+In Kubernetes, set the same names and values in the container's `env` list. For Intel image tests under Apple's amd64 emulation, use `RCAM_DATETIME_FORMAT` with `-config FILE` because the emulator reserves `ROSETTA_` variables. A nonempty `ROSETTA_CAM_DATETIME_FORMAT` takes precedence over the shorter alias.
+
+The display supports these `strftime` directives.
+
+| Directives | Meaning |
+| --- | --- |
+| `%Y`, `%y`, `%m`, `%d`, `%e` | Four- or two-digit year, month, day, space-padded day |
+| `%a`, `%A`, `%b`, `%B` | Short and full weekday and month names in English |
+| `%H`, `%I`, `%M`, `%S`, `%p` | 24- or 12-hour clock, minutes, seconds, AM or PM |
+| `%F`, `%T`, `%R`, `%r` | Shortcuts for `%Y-%m-%d`, `%H:%M:%S`, `%H:%M`, `%I:%M:%S %p` |
+| `%Z`, `%z`, `%%` | Zone abbreviation, numeric UTC offset, literal percent |
+
+Use at most 96 bytes of ASCII with at least one date or time directive. The display uses uppercase lettering. Long captions can wrap at spaces. If a caption cannot fit in two lines on a small profile, Rosetta omits it. Run `rosetta validate` with your ONVIF configuration to catch unknown zones, directives and unsupported characters.
+
 ## Media settings
 
 The optional top-level `media` map applies to all ONVIF devices. Individual output settings remain under each recorder's `onvif.video` or `onvif.streams`. See the [two-camera example](../examples/encoded.yaml) and [Intel Docker instructions](media.md#intel-preview).
