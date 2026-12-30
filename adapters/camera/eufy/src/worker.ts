@@ -5,7 +5,7 @@ import { stationClient } from './live.ts'
 import { preparePulls } from './inventory.ts'
 import { startTrace } from './trace.ts'
 import { Viewers } from './viewers.ts'
-import { serveMedia } from './media.ts'
+import { serveMedia, type Stream } from './media.ts'
 import { openVault, VaultError, type Vault } from './state.ts'
 import { CredentialsError } from '../../shared/credentials.mts'
 import { PairingRequired, prepareAccount, watch, type Transport } from './sdk.ts'
@@ -73,8 +73,12 @@ export async function runWorker(transport?: Transport, createClient = stationCli
     const session = vault = await openVault(account, hasLogin)
     const configured = hasLogin || source.devicesFile !== undefined || source.deviceIds !== undefined
     const cached = configured && await prepareAccount(account, session, source, devices, controller.signal, transport)
-    const renew = cached && hasLogin ? async () => {
-      await prepareAccount(account, session, source, devices, controller.signal, transport, true)
+    const renewal = hasLogin ? {
+      cached,
+      async renew() {
+        await observer
+        await prepareAccount(account, session, source, devices, controller.signal, transport, true)
+      },
     } : undefined
     const bySerial = new Map<string, string>()
     const byAlias = new Map<string, string>()
@@ -87,22 +91,32 @@ export async function runWorker(transport?: Transport, createClient = stationCli
     const viewers = follow.length ? new Viewers(follow.map(alias => session.state.devices[alias]),
       (serial, active) => send(active ? 'VIEW_START' : 'VIEW_END', bySerial.get(serial))) : undefined
     const link = new Socket({ fd: 4, readable: true, writable: true })
-    const inventory = preparePulls(account, session, controller.signal, createClient)
-    const pull = inventory.stream
+    // Keep the host link open across renewals. A wake during a renewal
+    // fails immediately, leaving any retry to the host's existing hold.
+    let inventory: ReturnType<typeof preparePulls> | undefined
+    const pull: Stream = async (...args) => {
+      if (!inventory) throw new Error('Camera session unavailable')
+      return inventory.stream(...args)
+    }
     const trace = source.tracePerformance === '1' ? startTrace : undefined
     media = serveMedia(link, byAlias, controller.signal, viewers?.track(pull) ?? pull, trace).then(cancel, cancel)
-    await watch(account, vault, controller.signal, event => {
+    await watch(account, vault, controller.signal, (event, access) => {
       const alias = bySerial.get(event.serial)
-      if (!alias) return
+      if (!alias || access.signal.aborted) return
       send(event.kind.toUpperCase(), alias, event.id, event.at)
-      if (event.kind === 'online') inventory.start()
-      if (viewers && event.kind !== 'motion') {
-        viewers.health(event.serial, event.kind === 'online')
-        if (event.kind === 'online') {
-          observer ??= viewers.watch(account, session, controller.signal, createObserver).catch(() => {})
+      if (event.kind !== 'motion') viewers?.health(event.serial, event.kind === 'online')
+      if (event.kind !== 'online' || inventory) return
+      inventory = preparePulls(account, session, access, createClient)
+      access.signal.addEventListener('abort', () => {
+        inventory = undefined
+        for (const [serial, alias] of bySerial) {
+          viewers?.health(serial, false)
+          send('OFFLINE', alias)
         }
-      }
-    }, transport, renew)
+      }, { once: true })
+      inventory.start()
+      observer = viewers?.watch(account, session, access.signal, createObserver, access.expired).catch(() => {})
+    }, transport, renewal)
   } catch (error) {
     const reason = error instanceof CredentialsError ? error.code : undefined
     const denied = reason || error instanceof PairingRequired ||

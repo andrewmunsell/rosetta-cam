@@ -149,11 +149,18 @@ export async function prepareAccount(account: Account, vault: Vault, source: Acc
     if (signal.aborted) throw signal.reason
     throw new CredentialsError('credentials_rejected')
   })
-  await bindDevices(vault, devices, result.cameras.map(c => c.serial), result.session, login.email)
+  // Re-register the same FCM installation after renewal, including its
+  // replay cursor. A new account must never inherit the old push state.
+  const session = renew ? { ...result.session, push: saved?.push } : result.session
+  await bindDevices(vault, devices, result.cameras.map(c => c.serial), session, login.email)
   return false
 }
 
 class ExpiredSession extends PairingRequired {}
+
+function expiry(error?: SessionExpiredError) {
+  return error?.contended || error?.retryAfterMs ? new PairingRequired() : new ExpiredSession()
+}
 
 // Restrict decoding to push notifications from paired cameras. A HomeBase
 // station identifier on its own is insufficient to attribute an alarm.
@@ -243,14 +250,35 @@ export async function startup<T>(task: Promise<T>, signal: AbortSignal): Promise
   }
 }
 
+// All token-only clients for one account share a lifetime. Expiry revokes
+// their access synchronously. Only the account supervisor can log in again.
+export type SessionAccess = { signal: AbortSignal; expired(error?: SessionExpiredError): void }
+type Renewal = { cached: boolean; renew(): Promise<void> }
+
 export async function watch(account: Account, vault: Vault, signal: AbortSignal,
-                            emit: (event: Notification) => void, transport = sdk, renew?: () => Promise<void>): Promise<void> {
-  try {
-    await watchSession(account, vault, signal, emit, transport)
-  } catch (error) {
-    if (!(error instanceof ExpiredSession) || !renew || signal.aborted) throw error
-    await renew()
-    await watchSession(account, vault, signal, emit, transport)
+                            emit: (event: Notification, access: SessionAccess) => void,
+                            transport = sdk, renewal?: Renewal): Promise<void> {
+  // SDK 0.8.0 treats a session as stable after ten minutes. Its individual
+  // clients cannot track contention across a replacement of the whole set.
+  const stableMs = 10 * 60_000
+  let renewAfter = renewal?.cached ? 0 : Date.now() + stableMs
+  while (!signal.aborted) {
+    const end = new AbortController()
+    const access: SessionAccess = {
+      signal: AbortSignal.any([signal, end.signal]),
+      expired: error => end.abort(expiry(error)),
+    }
+    try {
+      await watchSession(account, vault, access.signal, event => emit(event, access), transport)
+      if (signal.aborted || !end.signal.aborted) return
+      throw end.signal.reason
+    } catch (error) {
+      if (!(error instanceof ExpiredSession) || !renewal || Date.now() < renewAfter || signal.aborted) throw error
+    } finally {
+      end.abort()
+    }
+    await renewal.renew()
+    renewAfter = Date.now() + stableMs
   }
 }
 
@@ -281,10 +309,7 @@ async function watchSession(account: Account, vault: Vault, signal: AbortSignal,
     await startup(cloud.registerPushToken(push.creds.fcmToken), deadline)
   } catch (err) {
     if (signal.aborted) return
-    if (err instanceof SessionExpiredError) {
-      if (err.contended || err.retryAfterMs > 0) throw new PairingRequired()
-      throw new ExpiredSession()
-    }
+    if (err instanceof SessionExpiredError) throw expiry(err)
     throw err
   }
   if (signal.aborted) return

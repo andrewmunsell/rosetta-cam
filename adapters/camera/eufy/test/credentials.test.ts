@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { MegaHttpClient, PushClient, SessionExpiredError } from '@mega-yfue/eufy-sdk'
+import { setImmediate } from 'node:timers/promises'
+import { MegaHttpClient, PushClient, SessionExpiredError, type PersistedSession } from '@mega-yfue/eufy-sdk'
 import { readCredentials } from '../../shared/credentials.mts'
-import { pair, PairingRequired, prepareAccount, watch, type Transport } from '../src/sdk.ts'
+import { preparePulls } from '../src/inventory.ts'
+import { stationClient } from '../src/live.ts'
+import { pair, PairingRequired, prepareAccount, watch, type SessionAccess, type Transport } from '../src/sdk.ts'
 import { openVault } from '../src/state.ts'
 
 const credentials = { email: 'user@example.org', password: '  preserve whitespace  ' }
@@ -195,6 +199,111 @@ test('startup renews an expired token just once, even on repeated rejection', as
     return client
   }
   await assert.rejects(watch(account, vault, controller.signal, () => assert.fail(), transport,
-    async () => { await prepare(true) }), PairingRequired)
+    { cached: true, async renew() { await prepare(true) } }), PairingRequired)
   assert.equal(calls.filter(c => c === 'login').length, 2)
+})
+
+test('an idle file-backed account renews during healthy push and prepares video with the replacement token', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
+  const { prepare, transport, calls, account, vault, controller } = await fixture(t)
+  const cached = await prepare() // Even a fresh login can expire during a long run.
+  const { cloud } = vault.state.session as { cloud: PersistedSession }
+  cloud.authToken = 'old'
+  cloud.tokenExpiresAt = Date.now() / 1000 + 17 * 60
+
+  const pushes: PushClient[] = []
+  const push = transport.push
+  transport.push = creds => {
+    const client = push(creds) as PushClient
+    pushes.push(client)
+    return client
+  }
+  const access: SessionAccess[] = []
+  const scans: string[] = [], opened: string[] = []
+  let inventory: ReturnType<typeof preparePulls>
+  const watching = watch(account, vault, controller.signal, (event, current) => {
+    if (event.kind !== 'online' || event.serial !== devices.yard) return
+    access.push(current)
+    inventory = preparePulls(account, vault, current, (account, vault) => {
+      const client = stationClient(account, vault)
+      const cloud = Reflect.get(client, 'mega')
+      Object.assign(cloud, {
+        async post(_: string, path: string) {
+          if (!path.endsWith('/get_devs_list')) return {}
+          scans.push(cloud.auth.authToken)
+          return { devices: [{ device_sn: devices.yard, category: 'eufy_security', device_model: 'T8160' }] }
+        },
+      })
+      Object.assign(client, {
+        async getDevice() {
+          opened.push(cloud.auth.authToken)
+          return { camera: () => ({ live: () => Object.assign(new EventEmitter(), { stop() {} }) }) }
+        },
+      })
+      return client
+    })
+    inventory.start()
+  }, transport, { cached, async renew() { await prepare(true) } })
+
+  try {
+    await setImmediate()
+    pushes[0].setPersistentIds(['already-seen'])
+    pushes[0].emit('push', { eventType: 3101, payload: {}, raw: {} })
+    await setImmediate()
+    // Refresh at 10 min as usual. The token leaves the SDK's five-minute
+    // validity window at 12 min, well before the following inventory scan.
+    t.mock.timers.tick(10 * 60_000)
+    await setImmediate()
+    assert.deepEqual(scans, ['old', 'old'])
+    t.mock.timers.tick(2 * 60_000)
+    await setImmediate()
+    assert.deepEqual(scans, ['old', 'old', 'token'])
+    assert.deepEqual(opened, [])
+    assert.equal(access.length, 2)
+    assert.ok(access[0].signal.aborted)
+    assert.deepEqual(pushes[1].getPersistentIds(), ['already-seen'])
+    const pull = new AbortController()
+    const done = inventory!.stream(devices.yard, pull.signal, () => {})
+    await setImmediate()
+    assert.deepEqual(opened, ['token'])
+    pull.abort()
+    await setImmediate()
+    t.mock.timers.tick(0)
+    await done
+    assert.equal(calls.filter(c => c === 'login').length, 2)
+  } finally {
+    controller.abort()
+    await watching
+  }
+})
+
+test('overlapping rejection reports trigger one login, then immediate rejection stops the account', async t => {
+  const { prepare, transport, calls, account, vault, controller } = await fixture(t)
+  await prepare()
+  const reports: SessionAccess[] = []
+  const watching = watch(account, vault, controller.signal, (_, access) => reports.push(access), transport,
+    { cached: true, async renew() { await prepare(true) } })
+  await setImmediate()
+  assert.equal(reports.length, 2)
+  reports[0].expired(new SessionExpiredError('first camera'))
+  reports[1].expired(new SessionExpiredError('second camera'))
+  await setImmediate()
+  assert.equal(reports.length, 4)
+  reports[0].expired(new SessionExpiredError('late report'))
+  assert.ok(!reports[2].signal.aborted)
+  reports[2].expired(new SessionExpiredError('replacement rejected'))
+  await assert.rejects(watching, PairingRequired)
+  assert.equal(calls.filter(c => c === 'login').length, 2)
+})
+
+test('provider hold-off and missing login files never trigger an automatic login', async t => {
+  const { prepare, transport, calls, account, vault, controller } = await fixture(t)
+  await prepare()
+  for (const refusal of [{ contended: true }, { retryAfterMs: 60_000 }, undefined]) {
+    const renewal = refusal && { cached: true, async renew() { await prepare(true) } }
+    await assert.rejects(watch(account, vault, controller.signal, (_, access) => {
+      access.expired(new SessionExpiredError('denied', refusal))
+    }, transport, renewal), PairingRequired)
+  }
+  assert.equal(calls.filter(c => c === 'login').length, 1)
 })

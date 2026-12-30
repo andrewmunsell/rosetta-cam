@@ -26,7 +26,7 @@ function fixture(t: TestContext) {
   const scans: number[] = [], closed: number[] = [], opened: [number, string][] = []
   const cloud = { scan: async () => ['camera', 'other'] }
   const calls = preparePulls(account, { state, async save() { assert.fail() }, async close() {} },
-    parent.signal, (account, vault) => {
+    { signal: parent.signal, expired: error => parent.abort(error) }, (account, vault) => {
       const client = stationClient(account, vault)
       const id = clients.push(client)
       Object.assign(Reflect.get(client, 'mega'), {
@@ -166,4 +166,36 @@ test('station authorization rejection invalidates any prepared successor', async
   await f.tick()
   await Promise.all([first.done, denied])
   assert.deepEqual(f.opened, [[1, 'camera']])
+})
+
+test('one cloud expiry revokes concurrent wakes before either can reach a camera', async t => {
+  const f = fixture(t)
+  const waiting = Promise.withResolvers<string[]>()
+  f.cloud.scan = () => waiting.promise
+  f.start()
+  const first = assert.rejects(f.pull().done)
+  const second = assert.rejects(f.pull('other').done)
+  await setImmediate()
+  assert.deepEqual(f.scans, [1, 2])
+  const rejection = new SessionExpiredError('rejected', { retryAfterMs: 30_000 })
+  waiting.reject(rejection)
+  await f.tick()
+  await Promise.all([first, second])
+  assert.equal(f.parent.signal.reason, rejection)
+  assert.deepEqual(f.opened, [])
+  await f.tick(10 * minute)
+  assert.deepEqual(f.scans, [1, 2])
+})
+
+test('fractional token expiry schedules one invalidation at the first invalid SDK second', async t => {
+  const f = fixture(t)
+  f.state.session.cloud.tokenExpiresAt = Date.now() / 1000 + 300.25
+  f.start()
+  await f.tick(999)
+  assert.deepEqual(f.scans, [1])
+  assert.ok(!f.parent.signal.aborted)
+  await f.tick(1)
+  assert.ok(f.parent.signal.aborted)
+  assert.deepEqual(f.closed, [1])
+  assert.deepEqual(f.scans, [1])
 })
