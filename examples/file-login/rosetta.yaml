@@ -1,0 +1,32 @@
+apiVersion: rosettacam/v1
+adapters:
+  eufy:
+    accounts:
+      home:
+        country: US
+        stateDir: /data/home
+        encryptionKeyFile: /run/secrets/eufy.key
+        credentialsFile: /run/secrets/home.credentials.json
+cameras:
+  yard:
+    type: eufy
+    account: home
+    device: yard
+    group: homebase
+    liveVideo: true # Set false for motion events only.
+    followLiveView: false # T8160 on T8030 only. Requires liveVideo.
+recorders:
+  monitor: {type: sim, cameras: [yard]}
+  yard-device:
+    type: onvif
+    cameras: [yard]
+    onvif:
+      name: Rosetta Yard
+      identity: eufy-yard
+      listenHost: 0.0.0.0
+      advertisedHost: 192.0.2.10 # Replace with an IPv4 address the NVR can reach.
+      onvifPort: 8081
+      rtspPort: 8555
+      username: rosetta
+      passwordFile: /run/secrets/yard.password
+      video: {width: 1280, height: 720, fps: auto, bitrateKbps: 1500}

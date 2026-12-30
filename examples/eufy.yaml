@@ -6,6 +6,7 @@ adapters:
         country: US
         stateDir: /data/home
         encryptionKeyFile: /run/secrets/eufy.key
+        # credentialsFile: /run/secrets/home.credentials.json # Optional unattended pairing
 cameras:
   yard:
     type: eufy

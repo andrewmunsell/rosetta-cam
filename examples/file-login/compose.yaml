@@ -1,0 +1,18 @@
+services:
+  rosetta:
+    image: ${RC_IMAGE:-ghcr.io/andrewmunsell/rosetta-cam:latest}
+    command: ["run"]
+    user: "${RC_USER:?set RC_USER to uid:gid}"
+    environment:
+      ROSETTA_CAM_CONFIG: /config/rosetta.yaml
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    ports:
+      - "${RC_IP:?set RC_IP}:8081:8081/tcp"
+      - "${RC_IP:?set RC_IP}:8555:8555/tcp"
+    volumes:
+      - "${RC_DIR:?set RC_DIR}/rosetta.yaml:/config/rosetta.yaml:ro"
+      - "${RC_DIR:?set RC_DIR}/secrets:/run/secrets:ro"
+      - "${RC_DIR:?set RC_DIR}/data:/data"

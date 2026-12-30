@@ -4,6 +4,8 @@
 
 Pair a Eufy Security account and expose each mapped camera as a separate ONVIF device in one container. By default, motion raises an ONVIF alarm while the picture stays on **Camera sleeping**. Enable live video for individual cameras to switch the same RTSP stream to real footage on motion.
 
+For automated setup, use a [mounted credentials file](account-files.md) with Docker, Compose or Kubernetes. For a private terminal, follow [Pair in Docker](#pair-in-docker).
+
 ## Enable motion video
 
 For an existing installation, keep the account name, aliases, encryption key, state directory, ONVIF identity and ports. Change the camera entry in the mounted YAML and restart the service. No new pairing is needed for a valid saved session.
@@ -82,7 +84,7 @@ docker restart rosetta-cam
 docker logs --tail 20 rosetta-cam
 ```
 
-An unpaired account initially reports denied access. Pairing prompts for an email, hidden password, any CAPTCHA or verification code and a camera number for each configured alias. Choose distinct cameras. The session is saved only after all selections succeed. Restarting restores the session without a password. A rejected or expired session requires pairing again.
+An unpaired account initially reports denied access. Pairing prompts for an email, hidden password, any CAPTCHA or verification code and a camera number for each configured alias. Choose distinct cameras. The session is saved only after all selections succeed. Restarting restores the session without a password. With interactive-only setup, a rejected or expired session requires pairing again.
 
 For the sample, manually adopt `$RC_IP:8081` with username `rosetta` and the separate password in `yard.password`. The stream is `rtsp://<host>:8555/yard`. The [Protect guide](protect.md#adopt-the-virtual-camera) shows where to find Advanced Adoption. Use **Basic** or **All** for motion events.
 
@@ -99,7 +101,7 @@ The worker accepts visual detections recognized by the pinned SDK, including mot
 - One Node.js worker shares one push connection across the cameras of each referenced Eufy account. Unused accounts start no worker. The Go supervisor uses a private inherited Unix socket, a versioned [Protobuf schema](../internal/worker/wire/worker.proto), bounded messages and queues, a heartbeat and capped retry backoff.
 - Use one writable directory and one separately mounted **32-byte binary key** per account. The private SQLite file contains an AES-256-GCM encrypted payload with a stable client identity, camera mappings, cloud session and push credentials. The account name and country are authenticated. Preserve the original name, region and key across restarts. Keep the key outside the data volume and back it up separately. A running worker necessarily has access to both.
 - Only one writer can use a state directory. After an authentication denial the worker exits, so repeat the pairing command and restart. To change mappings while a healthy worker holds the lock, stop that instance and run the same image with the same mounts and user in the foreground using `-it` and `pair eufy home` in place of `run`. Restart the original service afterwards. Never replace a key to fix an access error. Preserve corrupt or unreadable state. If the key is lost, revoke the old session in Eufy and pair in a fresh directory with a new key.
-- Kubernetes uses the same image, one replica and one container. Mount the YAML from a ConfigMap, separate keys and ONVIF passwords from Secrets, and a writable volume with SQLite file locking for `/data`. Set `ROSETTA_CAM_CONFIG`, use a single-writer rollout strategy such as Recreate and match Service ports to advertised ports. Initially run `kubectl exec -it <pod> -- /rosetta pair eufy home` and restart the workload after pairing.
+- Kubernetes uses the same image, one replica and one container. Mount the YAML from a ConfigMap, separate keys and ONVIF passwords from Secrets, and a writable volume with SQLite file locking for `/data`. Set `ROSETTA_CAM_CONFIG`, use a single-writer rollout strategy such as Recreate and match Service ports to advertised ports. For [unattended startup](account-files.md#kubernetes-and-gitops), mount the account credentials file too. For interactive setup, run `kubectl exec -it <pod> -- /rosetta pair eufy home` and restart the workload after pairing.
 
 ## Development and tests
 
