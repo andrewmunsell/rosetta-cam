@@ -103,11 +103,12 @@ func TestSnapshotKeepsStillIfSamplingStalls(t *testing.T) {
 	})
 }
 
-func TestSnapshotLearnsRateOnlyOnce(t *testing.T) {
+func TestScheduledVideoCalibration(t *testing.T) {
+	const interval = time.Second / 15
 	for _, liveFirst := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			c := sim.NewCamera("a", sim.CameraConfig{
-				Interval: time.Second / 15,
+				Interval: interval,
 				Clip: func(context.Context) ([]rc.VideoPacket, error) {
 					key := *packet(rc.CodecH264, avcHeader+avcIDR).Video
 					key.Keyframe = true
@@ -122,25 +123,38 @@ func TestSnapshotLearnsRateOnlyOnce(t *testing.T) {
 				must(t, p.Wake("a", 2*sec))
 				time.Sleep(3 * sec)
 			}
+			before := check(t, p, "a", rc.Sleeping, false)
+			want := rc.StreamMeasurements{Width: 64, Height: 64, FPS: 15}
 			for i := range 2 {
-				before := c.Stats().Frames
-				nextMinute()
-				time.Sleep(2 * sec)
-				synctest.Wait()
-				u := check(t, p, "a", rc.Sleeping, false)
-				want := 1
+				start := c.Stats()
+				nextMinute() // The first picture arrives at the scheduled instant.
+				frames := 1
 				if !liveFirst && i == 0 {
-					want = 13
+					// One picture short of a stable estimate, nothing can be
+					// published and the video pull must still be active.
+					time.Sleep(11 * interval)
+					u := check(t, p, "a", rc.Sleeping, false)
+					if u.Measured != (rc.StreamMeasurements{}) || !c.Stats().Active || len(sink.photos) != 0 {
+						t.Fatal("committed an incomplete sample")
+					}
+					time.Sleep(interval)
+					frames = 13
 				}
-				if got := c.Stats().Frames - before; got != want || u.Measured.FPS != 15 || u.Measured.Width != 64 || u.Measured.Height != 64 || len(sink.photos) != i+1 {
-					t.Fatalf("live first %t refresh %d: got %d frames, want %d, FPS %d", liveFirst, i, got, want, u.Measured.FPS)
+				u := check(t, p, "a", rc.Sleeping, false)
+				s := c.Stats()
+				if s.Active || s.Stops != start.Stops+1 || s.Frames-start.Frames != frames {
+					t.Fatalf("live first %t, refresh %d: expected one pull of %d frames, got %+v -> %+v", liveFirst, i, frames, start, s)
+				}
+				if u.Measured != want || len(sink.photos) != i+1 {
+					t.Fatalf("refresh %d: measured %+v, got %d photos", i, u.Measured, len(sink.photos))
 				}
 			}
-			if !liveFirst {
-				for _, u := range sink.History("a") {
-					if u.State != rc.Sleeping || u.Motion || u.Frame.Video != nil {
-						t.Fatal("FPS sampling exposed a private frame or wake")
-					}
+			for _, u := range sink.History("a") {
+				if u.Sequence <= before.Sequence {
+					continue
+				}
+				if u.State != rc.Sleeping || u.Motion || u.Frame.Video != nil || !bytes.Equal(u.Frame.JPEG, before.Frame.JPEG) {
+					t.Fatal("snapshot sampling exposed a private frame or wake")
 				}
 			}
 		})

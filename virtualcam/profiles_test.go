@@ -163,6 +163,15 @@ func TestSimultaneousProfiles(t *testing.T) {
 		}
 		snapshots[i] = u.RequestURI()
 	}
+	// A raw private frame must never appear, even briefly while waiting for
+	// the new background. Its marker differs from every public test scene.
+	const privateMarker = 168
+	checkPrivate := func(token string, value int) {
+		t.Helper()
+		if value >= privateMarker-10 && value <= privateMarker+10 {
+			t.Fatalf("unblurred private frame on %s", token)
+		}
+	}
 	// Sample inside the test patch, to the left of the status icon. A
 	// generic sleeping card can appear briefly while the new loop is built.
 	expect := func(low, high int, sleeping bool) {
@@ -183,6 +192,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 					t.Fatalf("RTSP %s expected marker %d, last %d: %v", profile.token, target, value, err)
 				}
 				value = int(pixels[y*profile.Width+x])
+				checkPrivate(profile.token, value)
 				if value >= target-12 && value <= target+12 {
 					consecutive++
 				} else {
@@ -198,6 +208,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 					t.Fatalf("JPEG %s expected %dx%d, got %v", profile.token, profile.Width, profile.Height, b)
 				}
 				v := int(color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y)
+				checkPrivate(profile.token, v)
 				if v >= target-12 && v <= target+12 {
 					checkSnapshotName(t, img, cfg.Name)
 					break
@@ -223,7 +234,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 	expect(104*65/100, 216*65/100, true)
 	// A private keyframe must update every profile using status artwork,
 	// even when neither profile uses the adapter's default input for live.
-	clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 10, 168)
+	clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 10, privateMarker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +245,7 @@ func TestSimultaneousProfiles(t *testing.T) {
 	if err := d.RefreshBackground(ctx, "yard", time.Now(), still); err != nil {
 		t.Fatal(err)
 	}
-	expect(168*65/100, 168*65/100, true)
+	expect(privateMarker*65/100, privateMarker*65/100, true)
 	if u, err := p.Snapshot("yard"); err != nil || u.State != rc.Sleeping || u.Motion {
 		t.Fatalf("background changed proxy state: %s, motion=%t, %v", u.State, u.Motion, err)
 	}

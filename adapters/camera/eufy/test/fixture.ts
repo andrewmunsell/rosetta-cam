@@ -135,18 +135,25 @@ function live() {
   appendFileSync(log, 'start\n')
   if (mode === 'viewer') viewers(2)
   let count = 0
+  let timer: NodeJS.Timeout | undefined
   const consumer = Object.assign(new EventEmitter(), {
     stop() {
       clearInterval(timer)
-      appendFileSync(log, mode === 'snapshot' ? `stop ${count}\n` : 'stop\n')
+      appendFileSync(log, 'stop\n')
       if (mode === 'viewer') viewers(0)
     },
   })
-  // Clock the snapshot at 15 fps while delivering at 10 fps so only the
-  // actual SDK timestamp path can produce the expected calibration.
-  const fps = mode === 'snapshot' ? 15 : 10
-  const timer = setInterval(() => {
-    const sourceTimestamp = 1_800_000_000_000 + Math.round(count++ * 1000 / fps)
+  if (mode === 'snapshot') {
+    // Join mid-stream, then wait for the host to stop the pull after the IDR.
+    const delta = readFileSync(join(stateDir, '..', 'delta.hevc'))
+    setImmediate(() => {
+      consumer.emit('video', { codec: 'h265', data: delta, sourceTimestamp: 1_800_000_000_000 })
+      consumer.emit('video', { codec: 'h265', data, sourceTimestamp: 1_800_000_000_067 })
+    })
+    return consumer
+  }
+  timer = setInterval(() => {
+    const sourceTimestamp = 1_800_000_000_000 + count++ * 100
     consumer.emit('video', { codec: 'h265', data, sourceTimestamp })
     if (mode === 'finish' && count === 15) consumer.emit('stop')
     if (mode === 'viewer' && count === 20) {

@@ -27,30 +27,19 @@ import (
 	"rosettacam/virtualcam"
 )
 
-// Only the vendor transport is synthetic. Use a real worker process, encrypted
-// account store, socket, encoder and authenticated ONVIF PullPoint on loopback.
+// Only the vendor transport is synthetic. Use a real worker process,
+// encrypted account store and media socket for every scenario.
 func TestMotionToONVIF(t *testing.T)    { runCamera(t, "motion") }
 func TestMotionEndsEarly(t *testing.T)  { runCamera(t, "finish") }
 func TestExternalLiveView(t *testing.T) { runCamera(t, "viewer") }
-
 func TestFileLoginToONVIF(t *testing.T) { runCamera(t, "bootstrap") }
-
-func TestScheduledVideoCalibration(t *testing.T) {
-	if os.Getenv("ROSETTA_SOAK") != "1" {
-		t.Skip("set ROSETTA_SOAK=1 to exercise two real minute boundaries")
-	}
-	runCamera(t, "snapshot")
-}
+func TestPrivateSnapshot(t *testing.T)  { runCamera(t, "snapshot") }
 
 const marker = 168
 
 func runCamera(t *testing.T, mode string) {
 	t.Helper()
-	timeout := 15 * time.Second
-	if mode == "snapshot" {
-		timeout = 140 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	check := exec.CommandContext(ctx, "node", "--input-type=module", "-e", `
         const [major, minor] = process.versions.node.split('.').map(Number)
@@ -58,7 +47,7 @@ func runCamera(t *testing.T, mode string) {
         import.meta.resolve('protobufjs')
         import.meta.resolve('@mega-yfue/eufy-sdk')`)
 	_, mediaWorker := exec.LookPath("rosetta-media")
-	if err := check.Run(); err != nil || mediaWorker != nil {
+	if err := check.Run(); err != nil || mode != "snapshot" && mediaWorker != nil {
 		const message = "requires Node >=24.5, npm ci in adapters/camera/eufy and rosetta-media"
 		if os.Getenv("ROSETTA_EUFY_TEST") == "1" {
 			t.Fatalf("%s (node: %v, mediaWorker: %v)", message, err, mediaWorker)
@@ -85,7 +74,7 @@ func runCamera(t *testing.T, mode string) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil && os.Getenv("ROSETTA_EUFY_TEST") != "1" {
 		t.Skip("requires FFmpeg with libx265")
 	}
-	clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 1, marker)
+	clip, err := encoded.Generate(ctx, rc.CodecH265, 640, 360, 2, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,14 +115,41 @@ func runCamera(t *testing.T, mode string) {
 	if !camera.Capabilities().RemoteWake {
 		t.Fatal("incorrect worker wake capability")
 	}
-	secret := rand.Text()
-	device := loopbackCamera(t, secret, mode == "snapshot")
-	source := rc.Camera{Adapter: camera}
+	calls := filepath.Join(root, "calls")
 	if mode == "snapshot" {
-		source.SnapshotSchedule = []string{"* * * * *"}
+		if err := os.WriteFile(filepath.Join(root, "delta.hevc"), clip[1].Data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// The scheduler is tested with virtual time in the core. Here the
+		// real worker gets two consecutive requests as soon as it is online.
+		err := camera.Watch(ctx, func(event rc.Event) {
+			if event.Kind != rc.Offline || event.Active || ctx.Err() != nil {
+				return
+			}
+			defer cancel()
+			for range 2 {
+				frame, err := camera.CaptureSnapshot(ctx, rc.StreamSamples{})
+				v := frame.Video
+				if err != nil || v == nil || !v.Keyframe || v.Codec != rc.CodecH265 || !bytes.Equal(v.Data, clip[0].Data) {
+					t.Fatalf("missing independent HEVC frame: %v", err)
+				}
+				if v.PTS != 67*time.Millisecond || v.DTS != v.PTS {
+					t.Fatalf("lost SDK timing: PTS %v DTS %v", v.PTS, v.DTS)
+				}
+			}
+		})
+		if err != context.Canceled {
+			t.Fatalf("watch: %v", err)
+		}
+		if data, err := os.ReadFile(calls); err != nil || string(data) != "start\nstop\nstart\nstop\n" {
+			t.Fatalf("unbalanced private pulls: %q, %v", data, err)
+		}
+		return
 	}
+	secret := rand.Text()
+	device := loopbackCamera(t, secret)
 	proxy, err := rc.Open(ctx, rc.Config{
-		Cameras: map[string]rc.Camera{"yard": source},
+		Cameras: map[string]rc.Camera{"yard": {Adapter: camera}},
 		Recorders: map[string]rc.Recorder{
 			"onvif": {Adapter: device, Cameras: []string{"yard"}},
 		},
@@ -177,15 +193,6 @@ func runCamera(t *testing.T, mode string) {
 		}
 	}
 	expect("Initialized", "false")
-	calls := filepath.Join(root, "calls")
-	if mode == "snapshot" {
-		checkPrivatePulls(t, ctx, device, secret, endpoint, calls, proxy)
-		result := soap(t, ctx, subscription, secret, `<e:PullMessages><e:Timeout>PT0S</e:Timeout><e:MessageLimit>1</e:MessageLimit></e:PullMessages>`)
-		if result.Topic != "" {
-			t.Fatal("scheduled capture raised an alarm")
-		}
-		return
-	}
 	readVideo := rtspReader(t, ctx, device.StreamURL(), secret)
 	readVideo(false)
 	if _, err := os.Stat(calls); !os.IsNotExist(err) {
@@ -226,45 +233,28 @@ func runCamera(t *testing.T, mode string) {
 	}
 }
 
-func checkPrivatePulls(t *testing.T, ctx context.Context, d *virtualcam.Device, secret, endpoint, calls string, proxy *rc.Proxy) {
-	t.Helper()
-	// Watch the fixed profile through both captures, including the automatic
-	// profile's one-time reconnect. The marker is clear of the status icon.
-	frames := decodedPatch(t, ctx, d.StreamURL(), secret)
-	var patch [16 * 16]byte
-	for count := 1; ; count++ {
-		if _, err := io.ReadFull(frames, patch[:]); err != nil {
-			t.Fatalf("fixed profile interrupted after %d pictures: %v", count-1, err)
-		}
-		if patch[0] >= marker-10 && patch[0] <= marker+10 {
-			t.Fatal("private camera picture reached RTSP")
-		}
-		data, _ := os.ReadFile(calls)
-		if bytes.Count(data, []byte("stop")) < 2 {
-			continue
-		}
-		if string(data) != "start\nstop 13\nstart\nstop 1\n" {
-			t.Fatalf("unexpected SDK consumer lifetime: %q", data)
-		}
-		u, err := proxy.Snapshot("yard")
-		if err != nil || u.State != rc.Sleeping || u.Motion || u.Measured != (rc.StreamMeasurements{Width: 640, Height: 360, FPS: 15}) || u.Frame.Video != nil {
-			t.Fatalf("incorrect private calibration: state=%s rate=%d err=%v", u.State, u.Measured.FPS, err)
-		}
-		profiles := soap(t, ctx, endpoint+"media_service", secret, "<m:GetProfiles/>").Profiles
-		if len(profiles) != 2 || profiles[0].FPS != 5 || profiles[1].FPS != 15 || profiles[0].Width != 320 || profiles[0].Height != 180 || profiles[1].Width != 640 || profiles[1].Height != 360 {
-			t.Fatalf("incorrect fixed/automatic formats: %+v", profiles)
-		}
-		t.Logf("SDK stopped after 13 then 1 pictures, ONVIF rates 5/15, %d RTSP pictures without the live marker", count)
-		return
-	}
-}
-
 // A single authenticated RTSP client must decode H.264 across the full
 // sleep/live/sleep cycle. The center of the HEVC fixture has a uniform
 // gray patch that cannot be produced by any status card.
 func rtspReader(t *testing.T, ctx context.Context, uri, secret string) func(bool) {
 	t.Helper()
-	frames := decodedPatch(t, ctx, uri, secret)
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword("recorder", secret)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
+		"-rtsp_transport", "tcp", "-analyzeduration", "1", "-probesize", "32", "-threads", "1",
+		"-i", u.String(), "-vf", "crop=16:16:iw/3-8:ih/2-8", "-pix_fmt", "gray", "-threads", "1",
+		"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+	frames, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Wait() })
 	return func(live bool) {
 		t.Helper()
 		var patch [16 * 16]byte
@@ -288,29 +278,7 @@ func rtspReader(t *testing.T, ctx context.Context, uri, secret string) func(bool
 	}
 }
 
-func decodedPatch(t *testing.T, ctx context.Context, uri, secret string) io.Reader {
-	t.Helper()
-	u, err := url.Parse(uri)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.User = url.UserPassword("recorder", secret)
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-xerror",
-		"-rtsp_transport", "tcp", "-analyzeduration", "1", "-probesize", "32", "-threads", "1",
-		"-i", u.String(), "-vf", "crop=16:16:iw/3-8:ih/2-8", "-pix_fmt", "gray", "-threads", "1",
-		"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
-	frames, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Wait() })
-	return frames
-}
-
-func loopbackCamera(t *testing.T, secret string, scheduled bool) *virtualcam.Device {
+func loopbackCamera(t *testing.T, secret string) *virtualcam.Device {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "password")
 	if err := os.WriteFile(path, []byte(secret), 0600); err != nil {
@@ -333,14 +301,6 @@ func loopbackCamera(t *testing.T, secret string, scheduled bool) *virtualcam.Dev
 		RTSPPort:  video.Addr().(*net.TCPAddr).Port,
 		Video:     virtualcam.Video{Width: 320, Height: 180, FPS: 10},
 	}
-	if scheduled {
-		cfg.Video = virtualcam.Video{}
-		cfg.MainStream = "fixed"
-		cfg.Streams = map[string]virtualcam.Stream{
-			"fixed": {Video: virtualcam.Video{Width: 320, Height: 180, FPS: 5}},
-			"auto":  {},
-		}
-	}
 	d, err := virtualcam.New("yard", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -349,11 +309,6 @@ func loopbackCamera(t *testing.T, secret string, scheduled bool) *virtualcam.Dev
 }
 
 type eventResponse struct {
-	Profiles []struct {
-		FPS    int `xml:"VideoEncoderConfiguration>RateControl>FrameRateLimit"`
-		Width  int `xml:"VideoEncoderConfiguration>Resolution>Width"`
-		Height int `xml:"VideoEncoderConfiguration>Resolution>Height"`
-	} `xml:"Body>GetProfilesResponse>Profiles"`
 	Address string `xml:"Body>CreatePullPointSubscriptionResponse>SubscriptionReference>Address"`
 	Topic   string `xml:"Body>PullMessagesResponse>NotificationMessage>Topic"`
 	Motion  struct {
@@ -373,7 +328,6 @@ func soap(t *testing.T, ctx context.Context, endpoint, secret, operation string)
 	b64 := base64.StdEncoding.EncodeToString
 	body := fmt.Sprintf(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
        xmlns:e="http://www.onvif.org/ver10/events/wsdl"
-       xmlns:m="http://www.onvif.org/ver10/media/wsdl"
        xmlns:se="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
        xmlns:u="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">
        <s:Header><se:Security><se:UsernameToken><se:Username>recorder</se:Username>
