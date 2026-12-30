@@ -1,6 +1,50 @@
 package rosettacam
 
-import "bytes"
+import (
+	"bytes"
+	"context"
+)
+
+// SnapshotFromStream is a helper for adapters without a native still
+// command. Stop the private pull at the first self-contained picture.
+func SnapshotFromStream(ctx context.Context, camera CameraAdapter) (Frame, error) {
+	pull, stop := context.WithCancel(ctx)
+	defer stop()
+	var still Frame
+	err := camera.Stream(pull, AllowWake, func(f Frame) {
+		if pull.Err() != nil {
+			return
+		}
+		if picture, ok := stillPicture(f); ok {
+			still = picture
+			stop()
+		}
+	})
+	if ctx.Err() != nil {
+		return Frame{}, ctx.Err()
+	}
+	if still.Video != nil || len(still.JPEG) != 0 {
+		return still, nil
+	}
+	if err == nil {
+		err = ErrUnavailable
+	}
+	return Frame{}, err
+}
+
+func stillPicture(f Frame) (Frame, bool) {
+	if f.Video != nil {
+		if key, valid := inspectVideo(f.Video); key && valid {
+			v := *f.Video
+			v.Keyframe = true
+			return Frame{Video: &v}, true
+		}
+	}
+	if len(f.JPEG) != 0 && validFrame(f) {
+		return Frame{JPEG: f.JPEG}, true
+	}
+	return Frame{}, false
+}
 
 // MaxVideoPacketSize is the maximum encoded size of one access unit.
 const MaxVideoPacketSize = 8 << 20

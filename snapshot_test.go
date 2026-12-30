@@ -10,6 +10,7 @@ import (
 	"time"
 
 	rc "rosettacam"
+	"rosettacam/internal/picture"
 	"rosettacam/testkit/sim"
 )
 
@@ -187,5 +188,61 @@ func TestSnapshotScheduleValidation(t *testing.T) {
 	cfg, _ = scheduleConfig(sim.NewCamera("a", sim.CameraConfig{SelfWakeOnly: true}), "* * * * *")
 	if !errors.Is(cfg.Validate(), rc.ErrInvalid) {
 		t.Fatal("would wake a passive camera")
+	}
+}
+
+// A still-capable adapter can take a new picture without touching Stream.
+type stillCamera struct {
+	*sim.Camera
+	stills int
+}
+
+func (c *stillCamera) CaptureSnapshot(ctx context.Context) (rc.Frame, error) {
+	c.stills++
+	switch c.stills {
+	case 1:
+		return rc.Frame{JPEG: picture.Live("a", 8)}, nil
+	case 2:
+		return rc.Frame{}, rc.ErrUnavailable
+	default:
+		return rc.Frame{JPEG: []byte("broken image")}, nil
+	}
+}
+
+func TestAdapterOwnsSnapshotCapture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &stillCamera{Camera: sim.NewCamera("a", sim.CameraConfig{})}
+		cfg, sink := scheduleConfig(c, "* * * * *")
+		p := open(t, cfg)
+		defer p.Close()
+		nextMinute()
+		if len(sink.photos) != 1 || !bytes.Equal((<-sink.photos).JPEG, picture.Live("a", 8)) {
+			t.Fatal("missing fresh native picture")
+		}
+		nextMinute()
+		nextMinute()
+		if c.stills != 3 || c.Stats().Starts != 0 || len(sink.photos) != 0 {
+			t.Fatal("scheduler opened video, retried, or forwarded a failed capture")
+		}
+		check(t, p, "a", rc.Sleeping, false)
+	})
+	// A camera with only the base interface never implicitly opts in.
+	base := struct{ rc.CameraAdapter }{sim.NewCamera("a", sim.CameraConfig{})}
+	cfg, _ := scheduleConfig(base, "* * * * *")
+	if !errors.Is(cfg.Validate(), rc.ErrInvalid) {
+		t.Fatal("accepted a schedule without a snapshot operation")
+	}
+}
+
+func TestSnapshotFromStreamStopsAtFirstIndependentPicture(t *testing.T) {
+	camera := &packetSource{sim.NewCamera("a", sim.CameraConfig{}), make(chan rc.Frame, 4)}
+	camera.input <- packet(rc.CodecH264, avcP)
+	camera.input <- packet(rc.CodecH264, avcIDR)
+	key := packet(rc.CodecH264, avcHeader+avcIDR)
+	camera.input <- key
+	close(camera.input)
+	frame, err := rc.SnapshotFromStream(t.Context(), camera)
+	if err != nil || frame.Video == nil || !frame.Video.Keyframe || !bytes.Equal(frame.Video.Data, key.Video.Data) {
+		t.Fatalf("missing independent picture: %v", err)
 	}
 }

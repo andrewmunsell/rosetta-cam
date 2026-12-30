@@ -28,6 +28,10 @@ A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** dur
 - **App views.** Opening Protect, an RTSP reader or a snapshot URL stays passive. See below to follow a view opened from Eufy.
 - **Failures.** A missing stream or lost connection can show **Unavailable**. Look for `stream_ended`, `first_frame_timeout`, `stalled` or `offline` in the monitor log. Consider `policy.retryDelay: 5s` to space retries during a hold.
 
+## Scheduled snapshots
+
+The optional [`snapshotSchedule`](configuration.md#scheduled-background-refresh) applies to the camera and works independently of `followLiveView`. SDK 0.8.0 exposes `snapshotStored()` for an existing push thumbnail and `snapshotLive()` for a still decoded from a live burst. Neither provides a verified fresh still without video. The Eufy adapter therefore opens a private video pull, takes the first independently decodable picture and stops. Only the blurred scene reaches the NVR.
+
 ## Stream quality
 
 The Eufy adapter supplies one live input per camera, called `default`. Use [named ONVIF streams](configuration.md#stream-qualities-and-main-stream) to produce several resolutions, frame rates or bitrates from that pull. All outputs share the camera's wake, motion hold and release. Selecting a larger output cannot add detail missing from the source.

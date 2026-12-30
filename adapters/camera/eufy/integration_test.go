@@ -102,7 +102,7 @@ func runCamera(t *testing.T, mode string) {
 	}
 	init, capabilities := cfg.workerInit()
 	account := worker.NewStreaming("node", args, init, capabilities, cfg.FollowDevices...)
-	camera := account.Camera("yard")
+	camera := boundCamera{account.Camera("yard")}
 	if !camera.Capabilities().RemoteWake {
 		t.Fatal("incorrect worker wake capability")
 	}

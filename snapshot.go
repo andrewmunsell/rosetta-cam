@@ -73,14 +73,18 @@ func (p *Proxy) scheduledSnapshot(id string, c *source, now time.Time, busy map[
 	ctx, cancel := context.WithTimeout(p.ctx, min(p.policy.FirstFrameTimeout, p.policy.MaxLive))
 	s.cancel = cancel
 	p.wg.Go(func() {
-		still, ok := captureStill(ctx, c.Adapter)
+		still, err := c.Adapter.(SnapshotCameraAdapter).CaptureSnapshot(ctx)
 		p.mu.Lock()
 		s.cancel = nil
 		valid := ctx.Err() == nil
 		cancel()
 		p.reconcile(time.Now(), false)
 		p.mu.Unlock()
-		if !valid || !ok {
+		if !valid || err != nil {
+			return
+		}
+		still, ok := stillPicture(still)
+		if !ok {
 			return
 		}
 		// This path never touches the normal source, FPS meter, recorder
@@ -96,31 +100,4 @@ func (p *Proxy) scheduledSnapshot(id string, c *source, now time.Time, busy map[
 			}
 		}
 	})
-}
-
-// Stop the ordinary camera adapter as soon as one self-contained
-// picture can be decoded. Never submit these frames as live input.
-func captureStill(parent context.Context, camera CameraAdapter) (Frame, bool) {
-	ctx, stop := context.WithCancel(parent)
-	defer stop()
-	var still Frame
-	_ = camera.Stream(ctx, AllowWake, func(f Frame) {
-		if ctx.Err() != nil {
-			return
-		}
-		if f.Video != nil {
-			if key, valid := inspectVideo(f.Video); key && valid {
-				v := *f.Video
-				v.Keyframe = true
-				still.Video = &v
-				stop()
-				return
-			}
-		}
-		if len(f.JPEG) != 0 && validFrame(f) {
-			still.JPEG = f.JPEG
-			stop()
-		}
-	})
-	return still, still.Video != nil || len(still.JPEG) > 0
 }

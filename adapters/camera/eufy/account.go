@@ -87,9 +87,17 @@ func (a Account) Bind() map[string]rc.CameraAdapter {
 	w := worker.NewStreaming("node", []string{script("watch.ts")}, init, caps, a.FollowDevices...)
 	out := make(map[string]rc.CameraAdapter, len(a.Devices))
 	for _, alias := range a.Devices {
-		out[alias] = w.Camera(alias)
+		out[alias] = boundCamera{w.Camera(alias)}
 	}
 	return out
+}
+
+type boundCamera struct{ rc.CameraAdapter }
+
+// SDK 0.8.0's snapshotStored returns a push thumbnail and snapshotLive
+// itself collects a live burst. Stop at the first usable picture instead.
+func (c boundCamera) CaptureSnapshot(ctx context.Context) (rc.Frame, error) {
+	return rc.SnapshotFromStream(ctx, c.CameraAdapter)
 }
 
 // Pair leaves all credentials with the child on its private terminal.

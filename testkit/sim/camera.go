@@ -232,6 +232,12 @@ func (c *Camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Fram
 	return c.StreamQualities(ctx, mode, []string{"default"}, func(_ string, f rc.Frame) { emit(f) })
 }
 
+// CaptureSnapshot exercises the same latency, stalls and cancellation as
+// a camera that needs a brief private pull to obtain one picture.
+func (c *Camera) CaptureSnapshot(ctx context.Context) (rc.Frame, error) {
+	return rc.SnapshotFromStream(ctx, c)
+}
+
 type clipLoop struct {
 	quality  string
 	generate func(context.Context) ([]rc.VideoPacket, error)

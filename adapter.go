@@ -43,6 +43,14 @@ type CameraAdapter interface {
 	Stream(ctx context.Context, mode OpenMode, emit func(Frame)) error
 }
 
+// SnapshotCameraAdapter can provide one fresh, independently decodable
+// picture for private artwork. The adapter chooses how to capture it.
+// Honor cancellation promptly and never substitute a cached thumbnail.
+type SnapshotCameraAdapter interface {
+	CameraAdapter
+	CaptureSnapshot(ctx context.Context) (Frame, error)
+}
+
 // DefaultQuality selects the ordinary Stream input.
 const DefaultQuality = "default"
 

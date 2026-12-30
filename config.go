@@ -138,6 +138,9 @@ func (cfg Config) Validate() error {
 		if !c.Adapter.Capabilities().RemoteWake {
 			return fmt.Errorf("%w: cameras.%s.snapshotSchedule requires an adapter that can wake the camera", ErrInvalid, id)
 		}
+		if _, ok := c.Adapter.(SnapshotCameraAdapter); !ok {
+			return fmt.Errorf("%w: cameras.%s.snapshotSchedule requires an adapter that can capture snapshots", ErrInvalid, id)
+		}
 		if !background[id] {
 			return fmt.Errorf("%w: cameras.%s.snapshotSchedule requires a recorder that renders backgrounds", ErrInvalid, id)
 		}
