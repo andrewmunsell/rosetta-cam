@@ -29,11 +29,12 @@ func ValidID(s string) bool { return idPattern.MatchString(s) }
 // its own account connection among many adapters. All methods must be safe to
 // call concurrently. Capabilities must be cached and must not wake a camera.
 //
-// Watch and Stream block until canceled or failed, and must return promptly
-// on cancellation. Each callback is serial and must stop before return. Watch
-// reports initial health (Offline with a fresh ID), current conditions, then
-// changes without opening video. ErrDenied or ErrUnsupported stops automatic
-// reconnects until the proxy is reopened.
+// Watch and Stream must return promptly on cancellation. Each callback is
+// serial and must stop before return. Watch reports initial health (Offline
+// with a fresh ID), current conditions, then changes without opening video.
+// Stream returns nil when the source ends normally, closing the motion hold.
+// Return an error for an interrupted stream that can be retried. ErrDenied
+// or ErrUnsupported stops automatic reconnects until the proxy is reopened.
 type CameraAdapter interface {
 	Capabilities() Capabilities
 	Watch(ctx context.Context, emit func(Event)) error
@@ -67,6 +68,10 @@ type Event struct {
 	Kind   EventKind
 	Active bool
 	At     time.Time
+	// MotionTriggered applies only to Available(true). Set it when the
+	// camera attributes this stream to motion. The separate Motion event
+	// starts the hold. Other camera-initiated streams are independent.
+	MotionTriggered bool
 }
 
 type Codec string

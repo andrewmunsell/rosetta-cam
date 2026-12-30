@@ -44,10 +44,34 @@ func (c *packetSource) Stream(ctx context.Context, _ rc.OpenMode, emit func(rc.F
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case f := <-c.input:
+		case f, ok := <-c.input:
+			if !ok {
+				return nil
+			}
 			emit(f)
 		}
 	}
+}
+
+func TestNormalVideoEndReleasesMotion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &packetSource{sim.NewCamera("x", sim.CameraConfig{}), make(chan rc.Frame)}
+		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"x": {Adapter: c}}})
+		defer p.Close()
+		must(t, c.Motion(true))
+		c.input <- packet(rc.CodecH264, avcHeader+avcIDR)
+		check(t, p, "x", rc.Live, true)
+		close(c.input)
+		check(t, p, "x", rc.Sleeping, true)
+		time.Sleep(2 * sec) // longer than retryDelay, shorter than motionHold
+		if u := check(t, p, "x", rc.Sleeping, true); u.Frame.Video != nil || u.Fault != "" {
+			t.Fatalf("unexpected video or fault after normal end: %v", u.Fault)
+		}
+		c.input = make(chan rc.Frame)
+		must(t, c.Motion(true))
+		c.input <- packet(rc.CodecH264, avcHeader+avcIDR)
+		check(t, p, "x", rc.Live, true)
+	})
 }
 
 func TestVideoFramingAndRecovery(t *testing.T) {

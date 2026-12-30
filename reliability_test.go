@@ -127,6 +127,22 @@ func TestStaleEventsAndInvalidFrames(t *testing.T) {
 	})
 }
 
+func TestDuplicateMotionDoesNotRenewHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &scriptedSource{Camera: sim.NewCamera("a", sim.CameraConfig{}), events: make(chan rc.Event)}
+		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"a": {Adapter: c}},
+			Policy: rc.Policy{MotionHold: 2 * sec}})
+		defer p.Close()
+		pulse := rc.Event{ID: "same", Kind: rc.Motion, Active: true}
+		c.events <- pulse
+		check(t, p, "a", rc.Waking, true)
+		time.Sleep(sec)
+		c.events <- pulse
+		time.Sleep(sec)
+		check(t, p, "a", rc.Sleeping, true)
+	})
+}
+
 func TestPermanentFailureBlocksRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &scriptedSource{Camera: sim.NewCamera("a", sim.CameraConfig{}), events: make(chan rc.Event), denied: true}

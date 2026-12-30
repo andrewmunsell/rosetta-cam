@@ -122,7 +122,7 @@ Set these keys in the top-level `policy` map. Omitted or zero durations select t
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `interval` | 100ms | Policy and JPEG clock, 1ms through 1s. State changes and compressed video arrive independently. The ONVIF clock uses `video.fps`. |
-| `motionHold` | 30s | Video demand after a motion event. |
+| `motionHold` | 30s | Time to keep requesting video after the latest accepted motion detection for that camera. |
 | `alarmTimeout` | 10s | Clear an alarm if no matching clear arrives. |
 | `maxLive` | 2m | Hard limit on a wake session, including retries. |
 | `cooldown` | 30s | Pause after reaching that limit. |
@@ -130,6 +130,21 @@ Set these keys in the top-level `policy` map. Omitted or zero durations select t
 | `stallTimeout` | 3s | Maximum gap between live frames. |
 | `retryDelay` | 1s | Delay before retrying transient errors. |
 | `eventMaxAge` | 30s | Tolerance for stale or future camera events. |
+
+### Motion video duration
+
+```yaml
+policy:
+  motionHold: 12s
+  alarmTimeout: 10s
+  maxLive: 2m
+```
+
+With this policy, detections received at seconds 0 and 8 keep the same motion stream open until second 20. Each distinct detection restarts the 12-second timer, even while the alarm is active. Duplicate deliveries with the same event ID do not extend it. Waiting for a hub slot, waking the camera and retrying a failed pull all use time in that window.
+
+If the source ends the stream normally at second 15, the picture goes back to **Camera sleeping** then. A fresh detection can start another pull. Errors can trigger retries within the remaining window. The ONVIF alarm clears separately, at second 18 in this example unless the camera reports an earlier clear. The NVR controls its own recording boundaries and retention.
+
+A camera that starts a stream independently can stay live past the motion deadline, even if motion arrives during the stream. For passive attachments, the adapter must explicitly identify a motion-triggered stream for the hold to apply. Authorized viewer requests also have their own expiry. The `maxLive` safety limit applies to all sources and never resets on motion.
 
 ## Optional simulation schedule
 

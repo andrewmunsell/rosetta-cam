@@ -14,6 +14,7 @@ import (
 type source struct {
 	Camera
 	remote, offline, available      bool
+	motionTriggered                 bool
 	leases                          map[session]time.Time
 	latest                          Update
 	alarmUntil, motionUntil         time.Time
@@ -50,7 +51,13 @@ func (p *Proxy) watch(c *source) {
 					c.alarmUntil = time.Time{}
 				}
 			case Available:
+				if c.available && !e.Active {
+					// A withdrawn stream must not turn the remaining hold
+					// into a new remote wake.
+					c.motionUntil = time.Time{}
+				}
 				c.available = e.Active
+				c.motionTriggered = e.MotionTriggered
 			case Offline:
 				c.offline = e.Active
 				if c.offline {
@@ -149,11 +156,15 @@ func (c *source) expire(now time.Time, policy Policy) {
 }
 
 func (c *source) wanted(now time.Time) bool {
-	return c.blocked == "" && !now.Before(c.coolUntil) && (c.available || c.remote && (now.Before(c.motionUntil) || len(c.leases) > 0))
+	automatic := (c.available || c.remote) && c.priority(now)
+	viewer := c.remote && len(c.leases) > 0
+	return c.blocked == "" && !now.Before(c.coolUntil) && (automatic || viewer)
 }
 
+// Only an explicitly motion-triggered attachment shares the motion deadline.
+// Arrival order alone cannot tell us why a camera started a stream.
 func (c *source) priority(now time.Time) bool {
-	return c.available || now.Before(c.motionUntil)
+	return c.available && !c.motionTriggered || now.Before(c.motionUntil)
 }
 
 func (c *source) stop() {
@@ -303,7 +314,14 @@ func (p *Proxy) openStream(c *source, now time.Time) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		now := time.Now()
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && err == nil {
+			// The source finished normally. Do not wake it again for the
+			// same motion. An independent viewer may retry after backoff.
+			c.available = false
+			c.motionUntil = time.Time{}
+			c.stop()
+			c.retryAt = now.Add(p.policy.RetryDelay)
+		} else if ctx.Err() == nil {
 			if permanent(err) {
 				c.blocked = "stream_denied"
 			}

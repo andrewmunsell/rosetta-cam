@@ -164,6 +164,118 @@ func TestSelfWakeRequiresAvailable(t *testing.T) {
 	})
 }
 
+func TestMotionHoldRestartsOnEachDetection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := sim.NewCamera("yard", sim.CameraConfig{Latency: sec})
+		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"yard": {Adapter: c}},
+			Policy: rc.Policy{MotionHold: 3 * sec, MaxLive: 6 * sec}})
+		defer p.Close()
+		must(t, c.Motion(true))
+		check(t, p, "yard", rc.Waking, true)
+		time.Sleep(2 * sec)
+		must(t, c.Motion(true))
+		check(t, p, "yard", rc.Live, true)
+		time.Sleep(2 * sec) // past the first deadline
+		check(t, p, "yard", rc.Live, true)
+		time.Sleep(sec) // three seconds after the second pulse
+		check(t, p, "yard", rc.Sleeping, true)
+		if s := c.Stats(); s.Starts != 1 || s.Stops != 1 {
+			t.Fatalf("renewal restarted the pull: %+v", s)
+		}
+
+		for range 3 {
+			must(t, c.Motion(true))
+			synctest.Wait()
+			time.Sleep(2 * sec)
+		}
+		check(t, p, "yard", rc.Sleeping, true) // maxLive won
+		if s := c.Stats(); s.Starts != 2 || s.Stops != 2 {
+			t.Fatalf("motion bypassed the hard limit: %+v", s)
+		}
+	})
+}
+
+// This adapter can attribute its passive stream to a detection. An ordinary
+// Available event makes no such claim, even if it coincides with motion.
+type motionAttachment struct{ *sim.Camera }
+
+func (c motionAttachment) Watch(ctx context.Context, emit func(rc.Event)) error {
+	return c.Camera.Watch(ctx, func(e rc.Event) {
+		e.MotionTriggered = e.Kind == rc.Available && e.Active
+		emit(e)
+	})
+}
+
+func TestMotionHoldOnlyLimitsMotionAttachments(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := sim.NewCamera("a", sim.CameraConfig{SelfWakeOnly: true})
+		b := sim.NewCamera("b", sim.CameraConfig{SelfWakeOnly: true})
+		p := open(t, rc.Config{Cameras: map[string]rc.Camera{
+			"a": {Adapter: a}, "b": {Adapter: motionAttachment{b}},
+		}, Policy: rc.Policy{MotionHold: sec}})
+		defer p.Close()
+		must(t, a.Available(true))
+		must(t, b.Available(true))
+		check(t, p, "a", rc.Live, false)
+		check(t, p, "b", rc.Sleeping, false)
+		time.Sleep(2 * sec)
+		check(t, p, "a", rc.Live, false)
+		must(t, a.Motion(true))
+		must(t, b.Motion(true))
+		check(t, p, "b", rc.Live, true)
+		time.Sleep(sec)
+		check(t, p, "a", rc.Live, true)
+		check(t, p, "b", rc.Sleeping, true)
+		must(t, b.Motion(true))
+		check(t, p, "b", rc.Live, true)
+		must(t, a.Available(false))
+		must(t, b.Available(false))
+		check(t, p, "a", rc.Sleeping, true)
+		check(t, p, "b", rc.Sleeping, true)
+		if a.Stats().Attaches != 1 || b.Stats().Attaches != 2 {
+			t.Fatalf("unexpected attachments: %+v, %+v", a.Stats(), b.Stats())
+		}
+	})
+}
+
+func TestWithdrawnStreamDoesNotWakeAgainForOldMotion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := sim.NewCamera("yard", sim.CameraConfig{})
+		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"yard": {Adapter: c}}})
+		defer p.Close()
+		must(t, c.Available(true))
+		must(t, c.Motion(true))
+		check(t, p, "yard", rc.Live, true)
+		must(t, c.Available(false))
+		time.Sleep(2 * sec)
+		check(t, p, "yard", rc.Sleeping, true)
+		if s := c.Stats(); s.Attaches != 1 || s.Wakes != 0 {
+			t.Fatalf("woke after withdrawal: %+v", s)
+		}
+		must(t, c.Motion(true))
+		check(t, p, "yard", rc.Live, true)
+	})
+}
+
+func TestMotionExpiryPreservesViewer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := sim.NewCamera("yard", sim.CameraConfig{})
+		p := open(t, rc.Config{Cameras: map[string]rc.Camera{"yard": {Adapter: c}},
+			Policy: rc.Policy{MotionHold: sec}})
+		defer p.Close()
+		must(t, c.Motion(true))
+		check(t, p, "yard", rc.Live, true)
+		must(t, p.Wake("yard", 3*sec))
+		time.Sleep(2 * sec)
+		check(t, p, "yard", rc.Live, true)
+		must(t, p.Release("yard"))
+		check(t, p, "yard", rc.Sleeping, true)
+		if s := c.Stats(); s.Starts != 1 || s.Stops != 1 {
+			t.Fatalf("viewer lost shared stream: %+v", s)
+		}
+	})
+}
+
 func TestHubPreemptionAndBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, b := sim.NewCamera("a", sim.CameraConfig{}), sim.NewCamera("b", sim.CameraConfig{})
