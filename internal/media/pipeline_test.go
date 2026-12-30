@@ -185,3 +185,33 @@ func TestBoundedInput(t *testing.T) {
 		t.Fatal("started from inter picture")
 	}
 }
+
+func TestReplayBounds(t *testing.T) {
+	p := NewPipeline(small, Acceleration{}, nil)
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: []byte("preview")}})
+	if p.bytes != len("preview") {
+		t.Fatal("JPEG missing from byte budget")
+	}
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: []byte("preview"), Video: &rc.VideoPacket{
+		Sequence: 1, Keyframe: true, Data: []byte("key"),
+	}}})
+	if p.bytes != 3 || len(p.pending[0].JPEG) != 0 || string(p.Snapshot()) != "preview" {
+		t.Fatal("unexpected preview retention")
+	}
+	s := session{jobs: make(chan []rc.Frame, 1), results: make(chan result, 1), deadline: time.Now().Add(time.Minute)}
+	s.step(p, time.Now(), true)
+	<-s.jobs
+	if len(s.initial) != 1 {
+		t.Fatal("missing initial keyframe")
+	}
+	p.pending = make([]rc.Frame, maxQueued)
+	s.results <- result{}
+	s.step(p, time.Now(), true)
+	<-s.jobs
+	p.pending = []rc.Frame{{Video: &rc.VideoPacket{Data: []byte("delta")}}}
+	s.results <- result{}
+	s.step(p, time.Now(), true)
+	if len(s.initial) != 0 || s.canReplay(p) {
+		t.Fatal("replay allowed after loss of a reference")
+	}
+}

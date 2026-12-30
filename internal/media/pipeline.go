@@ -111,8 +111,11 @@ func (p *Pipeline) Submit(u rc.Update) {
 	if v == nil {
 		// JPEGs are independent. Decode only the latest one per output tick.
 		p.pending = []rc.Frame{u.Frame}
+		p.bytes = len(u.Frame.JPEG)
 		return
 	}
+	// Only the most recent preview (p.last) is useful for snapshots.
+	u.Frame.JPEG = nil
 	if len(p.pending) >= maxQueued || p.bytes+len(v.Data) > maxBytes {
 		p.stats.Drops += uint64(len(p.pending))
 		p.invalidate()
@@ -155,6 +158,7 @@ type session struct {
 	snapshot     chan struct{}
 	initial      []rc.Frame
 	initialBytes int
+	replayClosed bool
 	cancel       context.CancelFunc
 	jobs         chan []rc.Frame
 	results      chan result
@@ -248,7 +252,7 @@ func (p *Pipeline) admit(ctx context.Context, k profile) *session {
 // A device can encode the JPEG slates yet reject a particular camera codec.
 // Keep only bounded compressed references until the first successful output.
 func (s *session) canReplay(p *Pipeline) bool {
-	return len(s.initial)+len(p.pending) <= maxQueued && s.initialBytes+p.bytes <= maxBytes
+	return !s.replayClosed && len(s.initial)+len(p.pending) <= maxQueued && s.initialBytes+p.bytes <= maxBytes
 }
 
 // step runs under the input lock. It never blocks on worker I/O.
@@ -261,9 +265,15 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay bool) result {
 	}
 	if len(r.au) > 0 {
 		s.deadline = now.Add(2 * time.Second)
+	}
+	// A gap invalidates all subsequent deltas. Never replay a partial
+	// prediction chain or restart buffering after a successful output.
+	if len(r.au) > 0 || !s.canReplay(p) {
+		s.replayClosed = true
 		s.initial = nil
 		s.initialBytes = 0
-	} else if now.After(s.deadline) {
+	}
+	if now.After(s.deadline) {
 		r.err = errors.New("media worker stalled")
 	}
 	if r.err != nil {
@@ -278,7 +288,7 @@ func (s *session) step(p *Pipeline, now time.Time, allowReplay bool) result {
 		return r
 	}
 	if !s.inflight {
-		if allowReplay && len(r.au) == 0 && s.canReplay(p) {
+		if allowReplay && !s.replayClosed {
 			s.initial = append(s.initial, p.pending...)
 			s.initialBytes += p.bytes
 		}
@@ -333,6 +343,7 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 	p.mu.Lock()
 	p.stats.Backend = k.backend
 	p.mu.Unlock()
+	log.Printf("media backend=%s output=%dx%d fps=%d", k.backend, cfg.Width, cfg.Height, cfg.FPS)
 	var child *session
 	stop := func() {
 		if child != nil {
