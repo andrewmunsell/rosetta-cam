@@ -3,15 +3,21 @@ FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6a
 
 # Run tests natively with the same Alpine and FFmpeg packages as the runtime.
 FROM --platform=$BUILDPLATFORM ${ALPINE} AS build
-RUN apk add --no-cache ffmpeg
+RUN apk add --no-cache ffmpeg nodejs npm
 COPY --from=toolchain /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}" GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
+COPY adapters/camera/eufy/package*.json adapters/camera/eufy/
+RUN cd adapters/camera/eufy && npm ci --ignore-scripts --no-fund --no-audit
 COPY . .
 ENV GOPROXY=off
-RUN go test ./...
+RUN --network=none cd adapters/camera/eufy && npm run check && npm test
+RUN --network=none ROSETTA_EUFY_TEST=1 go test ./...
+# The bundled SDK and its dependencies are pure JS. Never ship test code,
+# development dependencies, npm, installation scripts or writable source.
+RUN cd adapters/camera/eufy && npm prune --ignore-scripts --omit=dev --offline --no-fund --no-audit
 ARG TARGETOS TARGETARCH
 ENV GOOS=${TARGETOS} GOARCH=${TARGETARCH}
 RUN go build -trimpath -ldflags="-s -w" -o /rosetta ./cmd/rosetta
@@ -29,11 +35,16 @@ RUN set -eu; \
     done
 
 FROM ${ALPINE}
-RUN apk add --no-cache ffmpeg
+RUN apk add --no-cache ffmpeg nodejs
+COPY --from=build /src/adapters/camera/eufy/node_modules/ /opt/rosetta/adapters/camera/eufy/node_modules/
+COPY adapters/camera/eufy/package.json /opt/rosetta/adapters/camera/eufy/
+COPY adapters/camera/eufy/src/ /opt/rosetta/adapters/camera/eufy/src/
+COPY internal/worker/wire/worker.proto /opt/rosetta/internal/worker/wire/
 RUN mkdir -p /licenses/ffmpeg && \
     ffmpeg -version > /licenses/ffmpeg/version.txt && \
     ffmpeg -hide_banner -L > /licenses/ffmpeg/NOTICE
 USER 10001:10001
+RUN --network=none node --input-type=module -e 'import "/opt/rosetta/adapters/camera/eufy/src/worker.ts"'
 RUN test "$(id -u)" -ne 0 && ffmpeg -nostdin -loglevel error -f lavfi \
     -i color=size=16x16 -frames:v 1 -c:v libx264 -f h264 pipe:1 > /dev/null
 COPY --from=build /rosetta /rosetta

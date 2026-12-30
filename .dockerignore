@@ -11,3 +11,10 @@
 !integration/**/*.go
 !testkit/**/*.go
 !virtualcam/**/*.go
+!internal/worker/wire/worker.proto
+!examples/eufy.yaml
+!adapters/camera/eufy/*.go
+!adapters/camera/eufy/package*.json
+!adapters/camera/eufy/tsconfig.json
+!adapters/camera/eufy/src/*.ts
+!adapters/camera/eufy/test/*.ts

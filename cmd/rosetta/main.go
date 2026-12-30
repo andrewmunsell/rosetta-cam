@@ -1,4 +1,4 @@
-// Command rosetta exercises the proxy with simulated cameras and recorders.
+// Command rosetta runs the proxy and provisions camera adapters.
 package main
 
 import (
@@ -30,8 +30,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	const usage = `usage: rosetta simulate [-out NEW_DIRECTORY]
        rosetta run [-out NEW_DIRECTORY]
        rosetta validate
+       rosetta pair eufy ACCOUNT
 
-Set ROSETTA_CAM_CONFIG to the path of a YAML file for run or validate.
+Set ROSETTA_CAM_CONFIG to the path of a YAML file for run, validate or pair.
 simulate uses this file when set, otherwise it runs the built-in demo.`
 	path, configured := os.LookupEnv(configEnv)
 	if len(args) == 0 {
@@ -45,6 +46,22 @@ simulate uses this file when set, otherwise it runs the built-in demo.`
 	case "-h", "--help":
 		fmt.Fprintln(out, usage)
 		return nil
+	case "pair":
+		if len(args) != 3 || args[1] != "eufy" {
+			return errors.New(usage)
+		}
+		if path == "" {
+			return fmt.Errorf("set %s to a YAML configuration file", configEnv)
+		}
+		plan, err := config.Load(path)
+		if err != nil {
+			return fmt.Errorf("%s: %w", configEnv, err)
+		}
+		account, ok := plan.Eufy[args[2]]
+		if !ok {
+			return errors.New("unknown Eufy account")
+		}
+		return account.Pair(ctx, out)
 	case "simulate", "run", "validate":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)

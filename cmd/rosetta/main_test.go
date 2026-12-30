@@ -98,3 +98,14 @@ func withoutConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPairRequiresConfiguredAccount(t *testing.T) {
+	t.Setenv(configEnv, "../../examples/eufy.yaml")
+	for _, args := range [][]string{
+		{"pair"}, {"pair", "eufy"}, {"pair", "unknown", "home"}, {"pair", "eufy", "other"}, {"pair", "eufy", "home", "password"},
+	} {
+		if err := run(t.Context(), args, io.Discard); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}
