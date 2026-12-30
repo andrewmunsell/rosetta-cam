@@ -89,14 +89,48 @@ Each `type: onvif` recorder has an `onvif` map. Use one binding per virtual came
 | `video.width`, `video.height` | 1280, 720 | Even dimensions, 16–3840 by 16–2160. The encoder preserves aspect ratio and pads the frame. |
 | `video.fps` | 10 | Fixed output rate from 1 to 30 fps. |
 | `video.bitrateKbps` | 1500 | H.264 encoding target from 64 to 50000 kbps. |
+| `streams` | One profile from `video` | Named profiles for this device. Use either `streams` or `video`. |
+| `mainStream` | Required for multiple profiles | Name of the stream to publish first and serve at the original camera URL. |
 
 Validation checks the settings and rejects duplicate identities and overlapping endpoints. Startup reads each secret, binds the ports and prepares the cached H.264 status images with `rosetta-media`. Rotate credentials by replacing the mounted file and restarting. The first video keyframe must be ready on every device before the scheduled events begin. If startup fails, the configured run exits with a recorder error.
 
 HTTP and RTSP are unencrypted. Restrict access to the recorder network. Use a dedicated password per camera. A snapshot, a profile lookup and an RTSP reader all leave the simulated camera asleep until the scenario triggers it.
 
+### Stream qualities and main stream
+
+To add a preview to a camera, replace the existing `video` block under `recorders.<id>.onvif` with the following fields. Both outputs use the same camera input. This works with the current Eufy adapter.
+
+```yaml
+mainStream: detail
+streams:
+  preview: {width: 640, height: 360, fps: 5, bitrateKbps: 400}
+  detail: {width: 1280, height: 720, fps: 10, bitrateKbps: 1500}
+```
+
+For a camera named `yard`, ONVIF Media and Media2 return these profiles in order. Each profile has its own encoder settings and authenticated snapshot URL. The camera identity, motion events, credentials and ports are shared.
+
+| YAML stream | ONVIF token | RTSP path |
+| --- | --- | --- |
+| `detail` | `main` | `/yard` |
+| `preview` | `preview` | `/yard/preview` |
+
+Any stream can be main, including a lower resolution. Changing `mainStream` switches what the original URL serves. The other profiles follow in alphabetical order. An NVR may choose its own profile or cache previous URLs. A single entry becomes main automatically. Use one or more distinct IDs of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. The name `main` is reserved for the primary stream.
+
+**Selecting camera inputs.** Set `sourceQuality` on a stream to request a quality the adapter can deliver concurrently. Omit it or use `default` for the ordinary input. Reusing an input across outputs requires only one copy from the camera. Unsupported quality IDs fail validation before starting the camera. The output fields use the same units and ranges as `video`.
+
+```yaml
+mainStream: detail
+streams:
+  detail: {sourceQuality: high}
+  grid: {sourceQuality: medium, fps: 5}
+  preview: {sourceQuality: low}
+```
+
+The [complete simulator example](../examples/streams.yaml) uses three distinct H.264 sources. Simulated H.264 and H.265 cameras offer `high` (1280×720, 1500 kbps), `medium` (640×360, 650 kbps) and `low` (320×180, 250 kbps) as output defaults at 10 fps. The JPEG simulator and [Eufy](eufy.md#stream-quality) offer only `default`. Rosetta Cam does not impose a fixed profile count. Each live output needs a transcode slot, even when several outputs share one input. Size `media.limits.maxConcurrentTranscodes` for the total number of profiles that should be live together.
+
 ## Media settings
 
-The optional top-level `media` map applies to all ONVIF devices. Individual output settings remain under each recorder's `onvif.video`. See the [two-camera example](../examples/encoded.yaml) and [Intel Docker instructions](media.md#intel-preview).
+The optional top-level `media` map applies to all ONVIF devices. Individual output settings remain under each recorder's `onvif.video` or `onvif.streams`. See the [two-camera example](../examples/encoded.yaml) and [Intel Docker instructions](media.md#intel-preview).
 
 ```yaml
 media:

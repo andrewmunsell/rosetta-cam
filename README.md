@@ -6,11 +6,13 @@ Rosetta Cam keeps a virtual video feed running while a battery camera sleeps. A 
 
 The Go proxy exposes authenticated ONVIF devices with continuous H.264 over RTSP/TCP, JPEG snapshots and PullPoint motion events. All cameras, recorders and media workers run in **one container**. The [native libav worker](docs/media.md) accepts JPEG, H.264 and H.265. Sleeping cameras share cached status video and keep no encoder running. Software transcoding is the default. The Intel VA-API image is available for hardware testing.
 
-The [Eufy adapter](docs/eufy.md) forwards motion notifications by default. Set [`liveVideo: true`](docs/eufy.md#enable-motion-video) per camera to open a bounded live stream on motion. **Opening an NVR app does not wake the camera.** The optional Eufy worker starts only for configured cameras. See the [support matrix](docs/support-matrix.md) and [multiple cameras per IP](docs/protect.md#more-cameras-in-the-same-container).
+The [Eufy adapter](docs/eufy.md) forwards motion notifications by default. Set [`liveVideo: true`](docs/eufy.md#enable-motion-video) per camera to open a bounded live stream on motion. On a T8160 with HomeBase 3, [`followLiveView: true`](docs/eufy.md#follow-eufy-live-view) can also mirror an external Eufy live view. **Opening an NVR app does not wake the camera.** The optional Eufy worker starts only for configured cameras. See the [support matrix](docs/support-matrix.md) and [multiple cameras per IP](docs/protect.md#more-cameras-in-the-same-container).
+
+Configure [`streams` and `mainStream`](docs/configuration.md#stream-qualities-and-main-stream) for multiple ONVIF profiles on one device. The [simulator example](examples/streams.yaml) selects three distinct source qualities. [Eufy](docs/eufy.md#stream-quality) currently supplies one input that can feed several output sizes.
 
 ## Try a virtual camera
 
-Follow the [UniFi Protect trial guide](docs/protect.md) to build the image, mount a password file and adopt the [sample camera](examples/protect.yaml) by IP. The sample repeats a 30-second scenario with motion, live video, outage and recovery. The service supports one fixed, video-only H.264 profile per virtual camera. [Protect 7.4.119](docs/protect.md#verified-motion-events) accepted the simulator and displayed basic motion events. Use a trusted LAN because HTTP and RTSP are unencrypted.
+Follow the [UniFi Protect trial guide](docs/protect.md) to build the image, mount a password file and adopt the [sample camera](examples/protect.yaml) by IP. The sample repeats a 30-second scenario with motion, live video, outage and recovery. [Protect 7.4.119](docs/protect.md#verified-motion-events) accepted the simulator and displayed basic motion events. Use a trusted LAN because HTTP and RTSP are unencrypted.
 
 To try H.264 and H.265 together, follow the [two-camera Docker example](docs/media.md#try-two-cameras-in-one-container). The [encoded source test](virtualcam/encoded_test.go) decodes both codecs through the same RTSP connection, including a resolution change, an authenticated JPEG snapshot and recovery from an outage.
 

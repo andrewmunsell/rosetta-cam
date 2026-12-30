@@ -26,6 +26,12 @@ A recognized push starts a bounded pull. Rosetta Cam shows **Waking camera** dur
 - **App views.** Opening Protect, an RTSP reader or a snapshot URL stays passive. See below to follow a view opened from Eufy.
 - **Failures.** A missing stream or lost connection can show **Unavailable**. Look for `stream_ended`, `first_frame_timeout`, `stalled` or `offline` in the monitor log. Consider `policy.retryDelay: 5s` to space retries during a hold. Disable `liveVideo` if a device repeatedly fails to stream.
 
+## Stream quality
+
+The Eufy adapter supplies one live input per camera, called `default`. Use [named ONVIF streams](configuration.md#stream-qualities-and-main-stream) to produce several resolutions, frame rates or bitrates from that pull. All outputs share the camera's wake, motion hold and release. Selecting a larger output cannot add detail missing from the source.
+
+The tested T8160 reports live quality choices including Auto, 4K, Low, Medium and High. SDK 0.8.0 exposes these as camera settings, with another setting for recording quality. Its live pull has no independent quality selector. Rosetta Cam leaves both settings alone and rejects requests for named native qualities such as `sourceQuality: low` on Eufy.
+
 ## Follow Eufy live view
 
 For an eufyCam 3 (T8160) on a HomeBase 3 (T8030), enable both options in the camera entry. `followLiveView` defaults to false.

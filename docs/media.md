@@ -1,6 +1,6 @@
 # Native video pipeline
 
-Rosetta Cam presents one video-only H.264 Baseline track per ONVIF device. Each track has its own RTSP clock and serves all readers. The [simulator](../examples/encoded.yaml) can feed JPEG, H.264 or H.265 into the same pipeline as an embedded camera adapter. The [Eufy adapter](eufy.md) feeds compressed video into this pipeline when enabled per camera. NVR live-view wake remains [unsupported](support-matrix.md).
+Rosetta Cam presents one video-only H.264 Baseline track per [ONVIF profile](configuration.md#stream-qualities-and-main-stream). A camera can have multiple profiles. Each track has its own RTSP clock and serves all its readers. The [simulator](../examples/encoded.yaml) can feed JPEG, H.264 or H.265 into the same pipeline as an embedded camera adapter. The [Eufy adapter](eufy.md) feeds compressed video into this pipeline when enabled per camera. NVR live-view wake remains [unsupported](support-matrix.md).
 
 ## Try two cameras in one container
 
@@ -48,6 +48,10 @@ On Kubernetes use the same image, configuration and single application container
 A successful startup tests slate encoding. It cannot establish whether a particular camera format decodes on the device. Verify both input codecs, live snapshots, resolution changes and stable playback on the target hardware. The strict test commands below require an actual device. Missing drivers or unsupported profiles must fail those checks.
 
 ## Source contract
+
+Adapters with concurrent inputs can implement [`QualityCameraAdapter`](../adapter.go). List cached quality IDs in `Qualities` and emit frames tagged by input from `StreamQualities` within one wake and cancellation scope. The proxy requests the union of selected inputs once per camera. Each has independent keyframe tracking, sequence numbers and stall detection. A healthy input continues while another waits for a keyframe. A default-only request still calls `Stream`.
+
+The YAML loader sets the binding's `Recorder.Qualities` to `device.Qualities()`. Do the same when constructing a [virtual camera](../virtualcam/config.go) directly in Go. The first input supplies the recorder's core snapshot. Each ONVIF profile has a separate decoded preview. Multiple outputs of one input share compressed packets but currently run separate decoders and encoders.
 
 - Emit immutable [frames](../adapter.go) in decode order at the source's pace. Supply a 480×270 JPEG, or a video packet with an optional JPEG preview. Include one complete Annex B picture per packet, up to 8 MiB and 256 NAL units. Length-prefixed AVCC and fragmented transport packets need reassembly in the adapter.
 - Include SPS and PPS on H.264 IDR pictures. HEVC random access pictures require VPS, SPS and PPS. The core checks framing, derives keyframe status and assigns sequence numbers. A gap requires a fresh random access point. Motion edges may repeat a sequence number.

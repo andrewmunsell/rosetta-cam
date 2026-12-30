@@ -26,6 +26,20 @@ UniFi Protect is the first recorder test target. The [Protect API review](archit
 
 On December 29, 2026, the HomeBase viewer count went from one to two during a separate pull, then back to one and zero as each viewer left. The app kept playing. In the integrated test the proxy received live video 2.86 seconds after the viewer signal, both apps displayed video, and closing or backgrounding Eufy returned the proxy to sleep. Motion stayed false. This measures source startup, not display latency. Opening Protect alone still cannot wake the camera.
 
+## Which stream qualities are available?
+
+One ONVIF device can publish [multiple profiles](configuration.md#stream-qualities-and-main-stream). Rosetta Cam advertises the chosen main profile first. Profile selection by Protect, Frigate and other NVRs remains **untested**.
+
+| Camera platform | Selectable source qualities | Multiple ONVIF outputs |
+| --- | --- | --- |
+| H.264 / H.265 simulator | `default`, `high`, `medium`, `low` | Verified with independent readers |
+| JPEG simulator | `default` | Shared input |
+| Eufy T8160 via T8030 | `default` only. Native quality selection unsupported | Verified with independent readers |
+
+The [simulator test](../virtualcam/profiles_test.go) selects a lower resolution as main and checks the decoded source markers on three simultaneous streams. Both selected source qualities share one wake.
+
+On December 29, 2026, authenticated ONVIF requests for the paired Eufy camera returned the 1280×720 main stream and 640×360 preview. Two RTSP readers decoded 226 and 112 frames respectively across a single external live view. Both returned to their sleeping loops on the original connections. Protect's existing reader stayed connected. This test used the CPU image and one Rosetta Cam pull.
+
 ## Which features work together?
 
 Read across one pairing. Motion video means the picture switches to live footage on a camera event. An ONVIF alarm means the NVR receives and clears the motion event. Either can succeed independently.
@@ -39,7 +53,7 @@ Read across one pairing. Motion video means the picture switches to live footage
 | Frigate | Eufy via HomeBase | Untested | Untested | Untested | Untested | **Unsupported** |
 | Frigate | Eufy standalone | Untested | Untested | Untested | Untested | **Unsupported** |
 
-**Eufy field check, December 29, 2026.** A US account with a HomeBase and a T8160-series camera paired and restored its encrypted session with SDK 0.8.0. The CPU image served an existing Protect 7.4.119 camera identity. Both ONVIF and RTSP reconnected after upgrading. A real push triggered the live source in 2.9 seconds. The source returned to sleep at the 12-second hold limit and the RTSP connection stayed open. This verifies the source transition and connection. Fresh adoption, the picture and timeline in Protect, sustained recording and a direct LAN route remain unverified.
+**Eufy field check, December 29, 2026.** A US account with a HomeBase and a T8160-series camera paired and restored its encrypted session with SDK 0.8.0. The CPU image served an existing Protect 7.4.119 camera identity. Both ONVIF and RTSP reconnected after upgrading. A real push triggered the live source in 2.9 seconds. The source returned to sleep at the 12-second hold limit and the RTSP connection stayed open. Protect displayed a motion event. Capture of the beginning of the motion, fresh adoption, sustained recording and a direct LAN route remain unverified.
 
 **Independent decoder check.** A controlled motion pulse started a real HEVC pull from the same camera. An authenticated FFmpeg reader decoded 175 H.264 frames on one connection, including the changing live image. The final ten decoded frames matched the original sleeping loop. The live encoder exited. This check used an isolated loopback reader.
 
