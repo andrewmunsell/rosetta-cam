@@ -138,6 +138,21 @@ func (p *Pipeline) Submit(u rc.Update) {
 // snapshot uses the same composed card as the continuous H.264 output.
 func (p *Pipeline) Snapshot() []byte {
 	p.mu.Lock()
+	if p.active != nil && p.last.Video != nil && time.Since(p.previewTime) > time.Second {
+		if p.wantPreview == nil {
+			p.wantPreview = make(chan struct{})
+			p.active.snapshot <- struct{}{}
+		}
+		wait := p.wantPreview
+		p.mu.Unlock()
+		select {
+		case <-wait:
+		case <-time.After(500 * time.Millisecond):
+		}
+		p.mu.Lock()
+	}
+	// A transition can interrupt a live readback. Recheck the state
+	// under the lock before choosing the image.
 	if p.state == rc.Sleeping && p.sleeping != nil {
 		data := p.sleeping.jpeg
 		p.mu.Unlock()
@@ -159,19 +174,6 @@ func (p *Pipeline) Snapshot() []byte {
 		render := p.cardJPEG
 		p.mu.Unlock()
 		return render()
-	}
-	if p.active != nil && p.last.Video != nil && time.Since(p.previewTime) > time.Second {
-		if p.wantPreview == nil {
-			p.wantPreview = make(chan struct{})
-			p.active.snapshot <- struct{}{}
-		}
-		wait := p.wantPreview
-		p.mu.Unlock()
-		select {
-		case <-wait:
-		case <-time.After(500 * time.Millisecond):
-		}
-		p.mu.Lock()
 	}
 	defer p.mu.Unlock()
 	if p.preview != nil {
@@ -220,6 +222,15 @@ func (p *Pipeline) startSession(ctx context.Context, k profile) *session {
 		defer p.limit.release()
 		defer func() {
 			p.mu.Lock()
+			if p.active == s {
+				// A failed decoder can exit before its error is consumed.
+				// No further readback requests may be sent to it.
+				p.active = nil
+				if p.wantPreview != nil {
+					close(p.wantPreview)
+					p.wantPreview = nil
+				}
+			}
 			if s.final != nil {
 				s.final.tail = nil
 				p.offerView(*s.final)
@@ -402,6 +413,7 @@ func (p *Pipeline) Run(ctx context.Context, publish func([][]byte, int64) error)
 		renderer.Wait()
 		p.mu.Lock()
 		p.views, p.sleeping = nil, nil
+		p.state, p.last = rc.Sleeping, rc.Frame{}
 		p.mu.Unlock()
 	}()
 	log.Printf("media backend=%s output=%dx%d fps=%d", k.backend, cfg.Width, cfg.Height, cfg.FPS)

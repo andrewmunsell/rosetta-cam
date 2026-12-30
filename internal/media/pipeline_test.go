@@ -237,3 +237,34 @@ func TestStatusSnapshotsFollowOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptedSnapshotUsesCurrentProfile(t *testing.T) {
+	p := NewPipeline(small, Acceleration{}, nil)
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{Video: &rc.VideoPacket{}}})
+	s := &session{snapshot: make(chan struct{}, 1), jobs: make(chan []rc.Frame, 1)}
+	p.active = s
+	result := make(chan []byte, 1)
+	go func() { result <- p.Snapshot() }()
+	select {
+	case <-s.snapshot:
+	case <-time.After(time.Second):
+		t.Fatal("no preview request")
+	}
+	p.Submit(rc.Update{State: rc.Sleeping})
+	if !bytes.Equal(<-result, picture.SlateAt("Camera sleeping", small.Width, small.Height)) {
+		t.Fatal("interrupted preview did not return the current profile's sleeping card")
+	}
+}
+
+func TestCloseDropsLiveFrame(t *testing.T) {
+	requireWorker(t)
+	p := NewPipeline(small, Acceleration{}, nil)
+	p.Submit(rc.Update{State: rc.Live, Frame: rc.Frame{JPEG: picture.Live("yard", 33)}})
+	end := errors.New("closed")
+	if err := p.Run(t.Context(), func(_ [][]byte, _ int64) error { return end }); !errors.Is(err, end) {
+		t.Fatal(err)
+	}
+	if p.last.JPEG != nil || !bytes.Equal(p.Snapshot(), picture.SlateAt("Camera sleeping", small.Width, small.Height)) {
+		t.Fatal("closed pipeline kept a live picture")
+	}
+}
