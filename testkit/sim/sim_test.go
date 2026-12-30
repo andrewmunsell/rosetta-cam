@@ -43,6 +43,42 @@ func TestCameraEventFeed(t *testing.T) {
 	})
 }
 
+func TestClipGeneratedOncePerUnstalledSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		c := sim.NewCamera("Yard", sim.CameraConfig{
+			Clip: func(context.Context) ([]rc.VideoPacket, error) {
+				calls++
+				return []rc.VideoPacket{{Codec: rc.CodecH264, Data: []byte{byte(calls)}, Keyframe: true}}, nil
+			},
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		for session := 1; session <= 2; session++ {
+			c.Stall(true)
+			done := make(chan error, 1)
+			frames := make(chan rc.Frame, 4)
+			go func() { done <- c.Stream(ctx, rc.AllowWake, func(f rc.Frame) { frames <- f }) }()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if calls != session-1 || len(frames) != 0 {
+				t.Fatal("generated a clip while stalled")
+			}
+			c.Stall(false)
+			for i := range 2 {
+				v := (<-frames).Video
+				if v == nil || v.PTS != time.Duration(i)*100*time.Millisecond || v.Data[0] != byte(session) {
+					t.Fatalf("unexpected frame %d in session %d", i, session)
+				}
+			}
+			c.Drop()
+			if err := <-done; err != rc.ErrUnavailable || calls != session {
+				t.Fatalf("drop returned %v after %d generations", err, calls)
+			}
+		}
+	})
+}
+
 func TestSelfWakeCamera(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := sim.NewCamera("Door", sim.CameraConfig{SelfWakeOnly: true})

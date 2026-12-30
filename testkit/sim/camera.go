@@ -18,6 +18,9 @@ type CameraConfig struct {
 	SelfWakeOnly bool
 	Latency      time.Duration
 	Interval     time.Duration
+	// Clip optionally generates an immutable loop of encoded packets on
+	// the first unstalled frame of each session. It must honor cancellation.
+	Clip func(context.Context) ([]rc.VideoPacket, error)
 }
 
 // CameraStats counts successful stream opens and emitted frames. A stalled
@@ -224,6 +227,9 @@ func (c *Camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Fram
 		c.mu.Unlock()
 	}()
 
+	var clip []rc.VideoPacket
+	var index int
+	var pts time.Duration
 	timer := time.NewTimer(c.cfg.Latency)
 	defer timer.Stop()
 	for {
@@ -241,7 +247,24 @@ func (c *Camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Fram
 			if stalled {
 				continue
 			}
-			frame := rc.Frame{JPEG: picture.Live(c.name, uint64(seq))}
+			var frame rc.Frame
+			if c.cfg.Clip == nil {
+				frame.JPEG = picture.Live(c.name, uint64(seq))
+			} else {
+				if clip == nil {
+					clip, err = c.cfg.Clip(ctx)
+					if err != nil {
+						return err
+					}
+					if len(clip) == 0 || !clip[0].Keyframe {
+						return rc.ErrInvalid
+					}
+					timer.Reset(c.cfg.Interval)
+				}
+				packet := clip[index]
+				packet.DTS, packet.PTS = pts, pts
+				frame.Video = &packet
+			}
 			c.mu.Lock()
 			if c.stalled || c.drop == nil || ctx.Err() != nil {
 				c.mu.Unlock()
@@ -249,6 +272,10 @@ func (c *Camera) Stream(ctx context.Context, mode rc.OpenMode, emit func(rc.Fram
 			}
 			c.stats.Frames++
 			c.mu.Unlock()
+			if clip != nil {
+				index = (index + 1) % len(clip)
+				pts += c.cfg.Interval
+			}
 			emit(frame)
 		}
 	}

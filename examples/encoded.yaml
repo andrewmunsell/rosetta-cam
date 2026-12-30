@@ -1,0 +1,40 @@
+# A finite, loopback-only test. Create yard.password and gate.password alongside this file.
+apiVersion: rosettacam/v1
+media:
+  acceleration: {backend: software}
+  limits: {maxConcurrentTranscodes: 2}
+policy:
+  motionHold: 5s
+  alarmTimeout: 4s
+cameras:
+  yard: {type: sim, codec: h264, latency: 200ms}
+  gate: {type: sim, codec: h265, latency: 200ms}
+recorders:
+  yard-device:
+    type: onvif
+    cameras: [yard]
+    onvif:
+      advertisedHost: 127.0.0.1
+      onvifPort: 8080
+      rtspPort: 8554
+      username: rosetta
+      passwordFile: yard.password
+  gate-device:
+    type: onvif
+    cameras: [gate]
+    onvif:
+      advertisedHost: 127.0.0.1
+      onvifPort: 8081
+      rtspPort: 8555
+      username: rosetta
+      passwordFile: gate.password
+  log:
+    type: sim
+    cameras: [yard, gate]
+simulation:
+  duration: 9s
+  events:
+    - {at: 1s, camera: yard, action: motion, active: true}
+    - {at: 2s, camera: gate, action: motion, active: true}
+    - {at: 4s, camera: yard, action: motion, active: false}
+    - {at: 5s, camera: gate, action: motion, active: false}

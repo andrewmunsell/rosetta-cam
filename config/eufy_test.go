@@ -66,6 +66,7 @@ func TestEufyErrors(t *testing.T) {
 		{"secrets/key", "data/home/key"}, {"secrets/key", "./data/other/../home/key"},
 		{"type: sim", "type: sim, account: home"}, {"device: gate", "device: gate, interval: 1s"},
 		{"device: yard", "device: yard, wakeOnMotion: true"},
+		{"device: yard", "device: yard, codec: h265"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/home, encryptionKeyFile: second.key}\ncameras:\n"},
 		{"cameras:\n", "      shared: {country: US, stateDir: data/other, encryptionKeyFile: secrets/key}\ncameras:\n"},
 		{"recorders:\n", "simulation: {events: [{camera: garden, action: motion, active: true}]}\nrecorders:\n"},

@@ -38,3 +38,14 @@ media: `
 		}
 	}
 }
+
+func TestEncodedExample(t *testing.T) {
+	t.Setenv("PATH", "")
+	plan, err := config.Load("../examples/encoded.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Config.Cameras) != 2 || len(plan.Config.Recorders) != 3 {
+		t.Fatal("missing simulator bindings")
+	}
+}

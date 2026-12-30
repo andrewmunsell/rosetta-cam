@@ -17,6 +17,7 @@ import (
 	rc "rosettacam"
 	"rosettacam/adapters/camera/eufy"
 	"rosettacam/testkit/capture"
+	"rosettacam/testkit/encoded"
 	"rosettacam/testkit/sim"
 	"rosettacam/virtualcam"
 )
@@ -47,6 +48,7 @@ type document struct {
 }
 
 type camera struct {
+	Codec        rc.Codec      `yaml:"codec"`
 	Account      string        `yaml:"account"`
 	Device       string        `yaml:"device"`
 	Type         string        `yaml:"type"`
@@ -135,9 +137,21 @@ func (d document) build(base string) (*Plan, error) {
 		if c.Latency < 0 || c.Interval < 0 {
 			return nil, fmt.Errorf("cameras.%s: latency and interval must be nonnegative", id)
 		}
-		cfg.Cameras[id] = rc.Camera{Group: c.Group, Adapter: sim.NewCamera(id, sim.CameraConfig{
-			SelfWakeOnly: c.SelfWakeOnly, Latency: c.Latency, Interval: c.Interval,
-		})}
+		opts := sim.CameraConfig{SelfWakeOnly: c.SelfWakeOnly, Latency: c.Latency, Interval: c.Interval}
+		switch c.Codec {
+		case "", "jpeg":
+		case rc.CodecH264, rc.CodecH265:
+			opts.Clip = func(ctx context.Context) ([]rc.VideoPacket, error) {
+				marker := uint8(224)
+				if c.Codec == rc.CodecH265 {
+					marker = 136
+				}
+				return encoded.Generate(ctx, c.Codec, 1280, 720, 10, marker)
+			}
+		default:
+			return nil, fmt.Errorf("cameras.%s.codec: expected jpeg, h264 or h265", id)
+		}
+		cfg.Cameras[id] = rc.Camera{Group: c.Group, Adapter: sim.NewCamera(id, opts)}
 	}
 	dirs := make(map[string]string)
 	devices := make(map[string]*virtualcam.Device)

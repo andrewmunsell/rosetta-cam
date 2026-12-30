@@ -63,8 +63,8 @@ func (d document) eufyAccounts(base string) (map[string]eufy.Account, error) {
 		if !ok || !rc.ValidID(c.Device) || slices.Contains(a.Devices, c.Device) {
 			return nil, fmt.Errorf("cameras.%s: expected a configured Eufy account and unique device alias", id)
 		}
-		if c.Latency != 0 || c.Interval != 0 || c.SelfWakeOnly {
-			return nil, fmt.Errorf("cameras.%s: latency, interval and selfWakeOnly are simulator settings", id)
+		if c.Codec != "" || c.Latency != 0 || c.Interval != 0 || c.SelfWakeOnly {
+			return nil, fmt.Errorf("cameras.%s: codec, latency, interval and selfWakeOnly are simulator settings", id)
 		}
 		a.Devices = append(a.Devices, c.Device)
 		accounts[c.Account] = a
