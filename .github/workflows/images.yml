@@ -1,0 +1,149 @@
+name: Container images
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref_type != 'tag'
+    name: Build and test ${{ matrix.target }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: cpu, arch: amd64, runner: ubuntu-24.04 }
+          - { target: cpu, arch: arm64, runner: ubuntu-24.04-arm }
+          - { target: intel, arch: amd64, runner: ubuntu-24.04 }
+    env:
+      VARIANT: ${{ matrix.target }}-${{ matrix.arch }}
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build with native media, adapter and Go tests
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.VARIANT }}.tar
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=Rosetta Cam (${{ matrix.target }})
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ env.VARIANT }}
+          cache-to: type=gha,mode=max,scope=${{ env.VARIANT }}
+      - name: Run the exported image offline
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          image="rosetta-cam:$VARIANT"
+          skopeo copy "oci-archive:$RUNNER_TEMP/$VARIANT.tar" "docker-daemon:$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
+          test "$(docker image inspect --format '{{.Config.User}}' "$image")" = "10001:10001"
+          docker run --rm --read-only --network=none --cap-drop=ALL --security-opt=no-new-privileges "$image"
+      - name: Pass the tested OCI archive to the publisher
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ env.VARIANT }}
+          path: ${{ runner.temp }}/${{ env.VARIANT }}.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    name: Publish tested images to GHCR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency: publish-main
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+      - name: Publish and check platform indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+          # Copy content by digest, including SBOM and provenance. No architecture
+          # can replace the shared CPU tag with a single-platform image.
+          declare -A refs
+          for variant in cpu-amd64 cpu-arm64 intel-amd64; do
+            source="oci-archive:$variant.tar"
+            digest="sha256:$(skopeo inspect --raw "$source" | sha256sum | cut -d' ' -f1)"
+            skopeo copy --all --preserve-digests "$source" "docker://$image@$digest"
+            refs[$variant]="$image@$digest"
+          done
+
+          publish() {
+            local target=$1 prefix=$2 platforms=$3
+            shift 3
+            local tag="$image:${prefix}sha-$GITHUB_SHA"
+            docker buildx imagetools create -t "$tag" "$@"
+            skopeo inspect --raw "docker://$tag" > "$target.json"
+            jq -e --arg want "$platforms" '
+              [.manifests[].platform | select(.os != "unknown") | .os + "/" + .architecture]
+              | sort | join(",") == $want' "$target.json"
+            local digest
+            digest="sha256:$(sha256sum "$target.json" | cut -d' ' -f1)"
+            docker buildx imagetools inspect "$image@$digest"
+            echo "### $target ($platforms)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- \`$image@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish cpu '' linux/amd64,linux/arm64 "${refs[cpu-amd64]}" "${refs[cpu-arm64]}"
+          publish intel intel- linux/amd64 "${refs[intel-amd64]}"
+
+          # An older run finishing late must not roll back the moving tags.
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$head_sha" == "$GITHUB_SHA" ]]; then
+            for prefix in '' intel-; do
+              docker buildx imagetools create -t "$image:${prefix}latest" "$image:${prefix}sha-$GITHUB_SHA"
+            done
+          fi
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    name: Promote tested commit to version tags
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - name: Promote both existing indexes without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for prefix in '' intel-; do
+            docker buildx imagetools inspect "$image:${prefix}sha-$GITHUB_SHA"
+          done
+          for prefix in '' intel-; do
+            docker buildx imagetools create -t "$image:${prefix}${GITHUB_REF_NAME#v}" "$image:${prefix}sha-$GITHUB_SHA"
+          done
