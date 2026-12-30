@@ -1,0 +1,127 @@
+package media
+
+import (
+	"bytes"
+	"image/jpeg"
+	"os"
+	"os/exec"
+	"testing"
+
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	rc "rosettacam"
+	"rosettacam/internal/picture"
+)
+
+// An image replacement and a reader changing timing mid-second both need
+// fresh keyframes. Neither should move the next one-second boundary.
+func TestStatusHeartbeatClock(t *testing.T) {
+	for fps := 1; fps <= MaxFPS; fps++ {
+		var card statusCard
+		for side := range card {
+			loop := make([]h264.AnnexB, fps)
+			for i := range loop {
+				loop[i] = h264.AnnexB{{byte(side), byte(i)}}
+			}
+			card[side] = statusPhase{loop: loop, sparse: loop[0]}
+		}
+		other := card
+		var status statusCadence
+		var clock timeline90k
+		for tick := range 6 * fps {
+			current := &card
+			if tick >= fps+fps/2 {
+				current = &other
+			}
+			sparse := tick >= 2*fps+fps/2 && tick < 4*fps+fps/2
+			restart := tick%fps == 0 || current != status.card || sparse != status.requested
+			pts := clock.next(fps)
+			frame := status.next(current, sparse)
+			if sparse && !restart {
+				if frame != nil {
+					t.Fatalf("%d fps: extra frame at %d", fps, pts)
+				}
+				continue
+			}
+			if len(frame) != 1 || frame[0][0] != byte(pts/90000%2) || (frame[0][1] == 0) != restart {
+				t.Fatalf("%d fps: unexpected phase or keyframe at %d: %v", fps, pts, frame)
+			}
+		}
+	}
+}
+
+// Decode the actual compressed pictures, including transitions between
+// generic and personalized cards. No playback worker or wall timer needed.
+func TestStatusHeartbeatPictures(t *testing.T) {
+	requireWorker(t)
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	for _, fps := range []int{1, 5, 15, 29, 30} {
+		k := profile{small, "software", ""}
+		k.FPS = fps
+		if device := os.Getenv("ROSETTA_INTEL_TEST"); device != "" {
+			k.backend, k.device = "intel", device
+		}
+		generic, err := prepare(t.Context(), k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := buildViewCards(t.Context(), k, picture.Live("yard", 1), false, "SINCE 19:00")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards := []*statusCard{generic[rc.Sleeping], generic[rc.Waking], generic[rc.Unavailable], &pair.sleeping, &pair.waking}
+		for _, sparse := range []bool{false, true} {
+			var video bytes.Buffer
+			var status statusCadence
+			var sides []int
+			for _, card := range cards {
+				for tick := range 2 * fps {
+					side := tick / fps
+					au := status.next(card, sparse)
+					if tick%fps == 0 {
+						snap, err := jpeg.Decode(bytes.NewReader(card[side].jpeg))
+						if err != nil {
+							t.Fatal(err)
+						}
+						left, _, _, _ := snap.At(291, 22).RGBA()
+						right, _, _, _ := snap.At(297, 22).RGBA()
+						checkBlocks(t, side, byte(left>>8), byte(right>>8))
+					}
+					if len(au) == 0 {
+						if !sparse || tick%fps == 0 {
+							t.Fatal("missing picture")
+						}
+						continue
+					}
+					data, err := au.Marshal()
+					if err != nil {
+						t.Fatal(err)
+					}
+					video.Write(data)
+					sides = append(sides, side)
+				}
+			}
+			cmd := exec.CommandContext(t.Context(), "ffmpeg", "-nostdin", "-v", "error", "-xerror",
+				"-threads", "1", "-f", "h264", "-i", "pipe:0", "-vf", "crop=12:6:288:20",
+				"-fps_mode", "passthrough", "-threads", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1")
+			cmd.Stdin = &video
+			decoded, err := cmd.Output()
+			if err != nil || len(decoded) != 72*len(sides) {
+				t.Fatalf("%d fps sparse=%t, decoded %d/%d: %v", fps, sparse, len(decoded)/72, len(sides), err)
+			}
+			for i, side := range sides {
+				row := decoded[i*72+24:]
+				checkBlocks(t, side, row[3], row[9])
+			}
+		}
+	}
+}
+
+func checkBlocks(t *testing.T, side int, left, right byte) {
+	t.Helper()
+	diff := int(left) - int(right)
+	if side == 0 && diff < 65 || side == 1 && diff > -65 {
+		t.Fatalf("expected bright block %d, got left=%d right=%d", side, left, right)
+	}
+}

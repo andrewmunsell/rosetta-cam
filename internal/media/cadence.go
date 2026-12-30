@@ -28,33 +28,40 @@ func (c *timeline90k) next(rate int) int64 {
 	return c.base + c.ticks*90000/int64(rate)
 }
 
-// Keep ticking at the profile ceiling so an event never waits for the next
-// one-second heartbeat. Sparse playback uses only the independent IDR at
-// the start of the cached second. Every change starts a fresh sequence.
+// Count every output clock tick, even when sparse playback skips a frame.
+// A card or reader change needs an immediate IDR, but must not delay the
+// next switch of the two blocks. Keep GOP position separate from phase.
 type statusCadence struct {
+	card      *statusCard
+	phase     int
+	ticks     int
 	index     int
 	requested bool
-	sparse    h264.AnnexB
 }
 
-func (c *statusCadence) next(loop []h264.AnnexB, changed, requested bool) h264.AnnexB {
-	if changed || requested != c.requested {
-		*c = statusCadence{requested: requested}
-		if requested {
-			if frame, ok := variableTiming(loop[0]); ok {
-				c.sparse = frame
-			}
-		}
+func (c *statusCadence) next(card *statusCard, requested bool) h264.AnnexB {
+	if c.card != nil && c.card.fps() != card.fps() {
+		*c = statusCadence{}
+	}
+	if c.ticks == card.fps() {
+		c.phase ^= 1
+		c.ticks = 0
+	}
+	if c.ticks == 0 || c.card != card || requested != c.requested {
+		c.index = 0
+		c.card, c.requested = card, requested
 	}
 	i := c.index
-	c.index = (i + 1) % len(loop)
-	if c.sparse == nil {
-		return loop[i]
-	}
-	if i != 0 {
+	c.ticks++
+	c.index++
+	frame := &card[c.phase]
+	if requested && frame.sparse != nil {
+		if i == 0 {
+			return frame.sparse
+		}
 		return nil
 	}
-	return c.sparse
+	return frame.loop[i]
 }
 
 // Live frames are suppressed BEFORE encoding. Dropping any emitted P frame

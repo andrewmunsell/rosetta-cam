@@ -156,9 +156,10 @@ func TestLiveBurst(t *testing.T) {
 func TestCadenceSafety(t *testing.T) {
 	// A malformed SPS must not silence a profile.
 	loop := []h264.AnnexB{{{0x67}, {0x68}, {0x65, 1}}, {{0x41, 2}}}
+	card := statusCard{{loop: loop}, {loop: loop}}
 	var s statusCadence
 	for i := range 4 {
-		if got := s.next(loop, i == 0, true); len(got) == 0 || got[0][0] != loop[i%2][0][0] {
+		if got := s.next(&card, true); len(got) == 0 || got[0][0] != loop[i%2][0][0] {
 			t.Fatal("dropped fixed frames after an incompatible IDR")
 		}
 	}

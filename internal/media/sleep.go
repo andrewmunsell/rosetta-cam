@@ -5,20 +5,15 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/jpeg"
 	"log"
 	"sync"
 	"time"
 
-	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	rc "rosettacam"
 	"rosettacam/internal/picture"
 )
-
-type statusCard struct {
-	loop []h264.AnnexB
-	jpeg []byte
-}
 
 // Both cards belong to one profile. Swap them together so an immediate
 // wake can never reveal a different scene or need a live encoder.
@@ -177,15 +172,20 @@ func (c *viewCards) retime(ctx context.Context, k profile, fallback bool) (*view
 	}
 	out := *c
 	for _, card := range []*statusCard{&out.sleeping, &out.waking} {
-		art, err := jpeg.Decode(bytes.NewReader(card.jpeg))
+		src, err := jpeg.Decode(bytes.NewReader(card[0].jpeg))
 		if err != nil {
 			return nil, err
 		}
+		art := image.NewRGBA(src.Bounds())
+		draw.Draw(art, art.Bounds(), src, src.Bounds().Min, draw.Src)
 		updated, err := encodeStatus(ctx, k, art, fallback)
 		if err != nil {
 			return nil, err
 		}
-		card.loop = updated.loop
+		for side := range card {
+			updated[side].jpeg = card[side].jpeg
+		}
+		*card = updated
 	}
 	return &out, nil
 }
@@ -218,22 +218,15 @@ func buildViewCards(ctx context.Context, k profile, data []byte, fallback bool, 
 	return &card, nil
 }
 
-func encodeStatus(ctx context.Context, k profile, art image.Image, fallback bool) (statusCard, error) {
+func encodeStatus(ctx context.Context, k profile, art *image.RGBA, fallback bool) (statusCard, error) {
 	if err := ctx.Err(); err != nil {
 		return statusCard{}, err
 	}
-	loop, err := encodeCard(ctx, k, art)
+	card, err := encodeCard(ctx, k, art)
 	if err != nil && ctx.Err() == nil && k.backend == "intel" && fallback {
 		log.Printf("Intel status card unavailable (%v), switching to software for this card", err)
 		k.backend, k.device = "software", ""
-		loop, err = encodeCard(ctx, k, art)
+		card, err = encodeCard(ctx, k, art)
 	}
-	if err != nil {
-		return statusCard{}, err
-	}
-	var snap bytes.Buffer
-	if err = jpeg.Encode(&snap, art, &jpeg.Options{Quality: 88}); err != nil {
-		return statusCard{}, err
-	}
-	return statusCard{loop: loop, jpeg: snap.Bytes()}, nil
+	return card, err
 }

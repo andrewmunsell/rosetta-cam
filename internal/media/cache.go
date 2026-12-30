@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"sync"
 
@@ -13,10 +14,19 @@ import (
 	"rosettacam/internal/picture"
 )
 
-// One second of independently decodable video per static state. Each
-// virtual camera owns its own position and RTP clock. No goroutine, encoder
-// or GPU surface is retained by a completed cache entry.
-type clips map[rc.State][]h264.AnnexB
+// Each position has its own independently decodable second of video.
+// Only the immutable compressed pictures are retained after preparation.
+type statusPhase struct {
+	loop   []h264.AnnexB
+	sparse h264.AnnexB
+	jpeg   []byte
+}
+
+type statusCard [2]statusPhase
+
+func (c *statusCard) fps() int { return len(c[0].loop) }
+
+type clips map[rc.State]*statusCard
 type profile struct {
 	Config
 	backend, device string
@@ -84,38 +94,62 @@ var statusLabels = map[rc.State]string{
 func prepare(ctx context.Context, k profile) (clips, error) {
 	result := make(clips)
 	for state, label := range statusLabels {
-		loop, err := encodeCard(ctx, k, picture.RenderSlate(label, k.Width, k.Height))
+		card, err := encodeCard(ctx, k, picture.RenderSlate(label, k.Width, k.Height))
 		if err != nil {
 			return nil, fmt.Errorf("prepare %s %s stream: %w", k.backend, state, err)
 		}
-		result[state] = loop
+		result[state] = &card
 	}
 	return result, nil
 }
 
-// Encode one independently decodable second using the output's backend.
-// Only generic artwork may enter the global cache.
-func encodeCard(ctx context.Context, k profile, img image.Image) ([]h264.AnnexB, error) {
-	var art bytes.Buffer
-	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := encoder.Encode(&art, img); err != nil {
-		return nil, err
-	}
+// encodeCard takes ownership of the canvas. Both positions use a single
+// native worker, including when the profile uses hardware acceleration.
+func encodeCard(ctx context.Context, k profile, art *image.RGBA) (statusCard, error) {
 	n, err := startNative(ctx, k.Config, k.backend, k.device)
 	if err != nil {
-		return nil, err
+		return statusCard{}, err
 	}
-	_, err = n.exchange(feedPNG, art.Bytes())
-	loop := make([]h264.AnnexB, k.FPS)
-	for i := 0; i < k.FPS && err == nil; i++ {
-		loop[i], err = n.encode()
-		if err == nil && len(loop[i]) == 0 {
-			err = rc.ErrUnavailable
+	var card statusCard
+	for side := range card {
+		picture.DrawHeartbeat(art, side == 1)
+		card[side], err = n.encodePhase(art)
+		if err != nil {
+			break
 		}
 	}
 	diagnostic := n.close()
 	if err != nil {
-		return nil, fmt.Errorf("encode card: %w %s", err, diagnostic)
+		return statusCard{}, fmt.Errorf("encode card: %w %s", err, diagnostic)
 	}
-	return loop, nil
+	return card, nil
+}
+
+func (n *native) encodePhase(art *image.RGBA) (statusPhase, error) {
+	var pngData, snap bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(&pngData, art); err != nil {
+		return statusPhase{}, err
+	}
+	if _, err := n.exchange(feedPNG, pngData.Bytes()); err != nil {
+		return statusPhase{}, err
+	}
+	if err := jpeg.Encode(&snap, art, &jpeg.Options{Quality: 88}); err != nil {
+		return statusPhase{}, err
+	}
+	phase := statusPhase{loop: make([]h264.AnnexB, n.fps), jpeg: snap.Bytes()}
+	for i := range phase.loop {
+		au, err := n.encodeTick(i == 0)
+		if err != nil {
+			return statusPhase{}, err
+		}
+		if len(au) == 0 {
+			return statusPhase{}, rc.ErrUnavailable
+		}
+		phase.loop[i] = au
+	}
+	if idr, ok := variableTiming(phase.loop[0]); ok {
+		phase.sparse = idr
+	}
+	return phase, nil
 }

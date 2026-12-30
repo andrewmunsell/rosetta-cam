@@ -29,20 +29,22 @@ func TestSleepCardEncoder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range []statusCard{pair.sleeping, pair.waking} {
-			if len(c.loop) != small.FPS {
-				t.Fatal("incomplete loop")
-			}
-			idr := false
-			for _, n := range c.loop[0] {
-				idr = idr || n[0]&31 == 5
-			}
-			if !idr {
-				t.Fatal("sleep loop did not begin with an IDR")
-			}
-			cfg, err := jpeg.DecodeConfig(bytes.NewReader(c.jpeg))
-			if err != nil || cfg.Width != small.Width || cfg.Height != small.Height {
-				t.Fatal("invalid snapshot")
+		for _, card := range []statusCard{pair.sleeping, pair.waking} {
+			for _, c := range card {
+				if len(c.loop) != small.FPS {
+					t.Fatal("incomplete loop")
+				}
+				idr := false
+				for _, n := range c.loop[0] {
+					idr = idr || n[0]&31 == 5
+				}
+				if !idr {
+					t.Fatal("sleep loop did not begin with an IDR")
+				}
+				cfg, err := jpeg.DecodeConfig(bytes.NewReader(c.jpeg))
+				if err != nil || cfg.Width != small.Width || cfg.Height != small.Height {
+					t.Fatal("invalid snapshot")
+				}
 			}
 		}
 	}
@@ -68,7 +70,7 @@ func TestSleepCardIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	original := bytes.Clone(bytes.Join(cards[rc.Sleeping][0], nil))
+	original := bytes.Clone(bytes.Join(cards[rc.Sleeping][0].loop[0], nil))
 	blue := picture.SlateAt("Camera sleeping", small.Width, small.Height)
 	yard := NewPipeline(small, Acceleration{}, nil)
 	other := NewPipeline(small, Acceleration{}, nil)
@@ -88,16 +90,18 @@ func TestSleepCardIsolation(t *testing.T) {
 		}
 		yard.mu.Lock()
 		card := yard.personal
+		playback := yard.status
+		phase := playback.phase
 		yard.mu.Unlock()
 		if card == nil {
 			return nil
 		}
 		if seen == nil {
-			if &au[0][0] != &card.sleeping.loop[0][0][0] {
+			if playback.card != &card.sleeping {
 				return nil
 			}
 			seen = card
-			if !bytes.Equal(other.Snapshot(), blue) || !bytes.Equal(original, bytes.Join(cards[rc.Sleeping][0], nil)) {
+			if !bytes.Equal(other.Snapshot(), blue) || !bytes.Equal(original, bytes.Join(cards[rc.Sleeping][0].loop[0], nil)) {
 				t.Fatal("private card contaminated another output")
 			}
 			im, err := jpeg.Decode(bytes.NewReader(yard.Snapshot()))
@@ -120,17 +124,17 @@ func TestSleepCardIsolation(t *testing.T) {
 				}
 			}
 		}
-		if loops <= small.FPS {
-			if seen != card || &au[0][0] != &card.sleeping.loop[loops%small.FPS][0][0] {
+		if loops <= 2*small.FPS {
+			if seen != card || &au[0][0] != &card.sleeping[phase].loop[playback.index-1][0][0] {
 				t.Fatal("sleep replay was rebuilt or not keyframe aligned")
 			}
 			loops++
-			if loops > small.FPS {
+			if loops > 2*small.FPS {
 				yard.Submit(rc.Update{State: rc.Waking})
 			}
 			return nil
 		}
-		if &au[0][0] != &card.waking.loop[0][0][0] || !bytes.Equal(yard.Snapshot(), card.waking.jpeg) {
+		if &au[0][0] != &card.waking[phase].loop[0][0][0] || !bytes.Equal(yard.Snapshot(), card.waking[phase].jpeg) {
 			t.Fatal("waking did not switch to the cached personal keyframe and snapshot")
 		}
 		wake, err := jpeg.Decode(bytes.NewReader(yard.Snapshot()))
@@ -138,7 +142,7 @@ func TestSleepCardIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, _, _, _ := wake.At(50, 90).RGBA()
-		if r>>8 < 136 || r>>8 > 162 || bytes.Equal(card.waking.jpeg, card.sleeping.jpeg) {
+		if r>>8 < 136 || r>>8 > 162 || bytes.Equal(card.waking[phase].jpeg, card.sleeping[phase].jpeg) {
 			t.Fatal("wrong waking picture")
 		}
 		other.Submit(rc.Update{State: rc.Waking})
@@ -146,17 +150,17 @@ func TestSleepCardIsolation(t *testing.T) {
 			t.Fatal("private waking view leaked")
 		}
 		yard.Submit(rc.Update{State: rc.Unavailable})
-		if !bytes.Equal(yard.Snapshot(), picture.SlateAt("Unavailable", small.Width, small.Height)) {
+		if !bytes.Equal(yard.Snapshot(), cards[rc.Unavailable][phase].jpeg) {
 			t.Fatal("outage uses a personal image")
 		}
 		yard.Submit(rc.Update{State: rc.Sleeping})
-		if !bytes.Equal(yard.Snapshot(), seen.sleeping.jpeg) {
+		if !bytes.Equal(yard.Snapshot(), seen.sleeping[phase].jpeg) {
 			t.Fatal("failed wake lost the last image")
 		}
 		cancel()
 		return nil
 	})
-	if !errors.Is(err, context.Canceled) || loops <= small.FPS || yard.Stats().Starts != 1 {
+	if !errors.Is(err, context.Canceled) || loops <= 2*small.FPS || yard.Stats().Starts != 1 {
 		t.Fatalf("loop failed: %v, %d frames", err, loops)
 	}
 	if !bytes.Equal(yard.Snapshot(), blue) {

@@ -68,6 +68,7 @@ type Pipeline struct {
 	ending      *lastView
 	personal    *viewCards
 	standard    clips
+	status      statusCadence
 	preview     []byte
 	previewTime time.Time
 	wantPreview chan struct{}
@@ -148,7 +149,14 @@ func (p *Pipeline) Submit(u rc.Update) {
 	p.bytes += len(v.Data)
 }
 
-// Live preview requests share one readback per second. A sleeping
+func (p *Pipeline) cardFor(state rc.State) *statusCard {
+	if card := p.personal.forState(state); card != nil {
+		return card
+	}
+	return p.standard[state]
+}
+
+// Live preview requests share one readback per second. A status
 // snapshot uses the same composed card as the continuous H.264 output.
 func (p *Pipeline) Snapshot() []byte {
 	p.mu.Lock()
@@ -167,14 +175,14 @@ func (p *Pipeline) Snapshot() []byte {
 	}
 	// A transition can interrupt a live readback. Recheck the state
 	// under the lock before choosing the image.
-	if card := p.personal.forState(p.state); card != nil {
-		data := card.jpeg
+	if card := p.cardFor(p.state); card != nil {
+		data := card[p.status.phase].jpeg
 		p.mu.Unlock()
 		return data
 	}
 	if label, ok := statusLabels[p.state]; ok {
-		// Render a JPEG only if a client asks. Share the result until the
-		// state changes and keep the potentially large draw outside the lock.
+		// Only reachable outside playback, before the cache is prepared
+		// or after shutdown. Keep the draw outside the lock.
 		if p.cardJPEG == nil {
 			cfg, err := p.cfg.Normalize()
 			if err != nil {
@@ -478,6 +486,7 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		renderer.Wait()
 		p.mu.Lock()
 		p.views, p.personal, p.ending, p.standard = nil, nil, nil, nil
+		p.status = statusCadence{}
 		p.viewEpoch, p.hasPicture = 0, false
 		p.state, p.last = rc.Sleeping, rc.Frame{}
 		p.mu.Unlock()
@@ -497,8 +506,6 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 		stop()
 	}()
 	var previous rc.State
-	var previousCard *statusCard
-	var status statusCadence
 	var retry time.Time
 	rate := cfg.FPS
 	announced := rate
@@ -542,10 +549,9 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 			}
 		}
 		state := p.state
-		nextRate := len(p.standard[rc.Sleeping])
+		nextRate := p.standard[rc.Sleeping].fps()
 		dynamic = dynamic && nextRate > 1
-		reconfigured := rate != nextRate
-		if reconfigured {
+		if rate != nextRate {
 			rate, k.FPS = nextRate, nextRate
 			ticker.Reset(time.Second / time.Duration(rate))
 			if child != nil {
@@ -587,21 +593,15 @@ func (p *Pipeline) RunAdaptive(ctx context.Context, timing Timing, publish func(
 			}
 		}
 		if state != rc.Live {
-			loop := p.standard[state]
 			r.fps = rate
-			card := p.personal.forState(state)
-			if card != nil {
-				loop = card.loop
-			}
-			changed := reconfigured || state != previous || previousCard != card
-			previousCard = card
-			r.au = status.next(loop, changed, dynamic)
+			r.au = p.status.next(p.cardFor(state), dynamic)
 			if len(r.au) == 0 {
 				p.mu.Unlock()
 				continue
 			}
 			p.stats.CachedFrames++
 		} else {
+			p.status = statusCadence{}
 			pts = child.cadence.timestamp(pts, r)
 			p.stats.LiveFrames++
 		}

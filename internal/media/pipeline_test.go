@@ -45,7 +45,7 @@ func TestSharedClips(t *testing.T) {
 	}
 	release()
 	for _, state := range []rc.State{rc.Sleeping, rc.Waking, rc.Unavailable} {
-		if len(a[state]) != small.FPS || &a[state][0][0][0] != &b[state][0][0][0] {
+		if a[state] != b[state] || a[state].fps() != small.FPS || len(a[state][1].loop) != small.FPS {
 			t.Fatalf("missing shared GOP for %s", state)
 		}
 	}
@@ -75,18 +75,18 @@ func TestCachedLoopAndFallback(t *testing.T) {
 		if pts != int64(count*9000) {
 			t.Fatalf("unexpected cached PTS %d", pts)
 		}
-		if count < small.FPS {
+		if count < 2*small.FPS {
 			first = append(first, bytes.Join(au, nil))
-		} else if !bytes.Equal(first[count%small.FPS], bytes.Join(au, nil)) {
+		} else if !bytes.Equal(first[count%(2*small.FPS)], bytes.Join(au, nil)) {
 			t.Fatal("GOP changed on repeat")
 		}
 		count++
-		if count == small.FPS*2 {
+		if count == small.FPS*4 {
 			return stop
 		}
 		return nil
 	})
-	if s := p.Stats(); err != stop || s.Backend != "software" || s.Starts != 0 || s.CachedFrames != 20 || s.Fallbacks != 1 {
+	if s := p.Stats(); err != stop || s.Backend != "software" || s.Starts != 0 || s.CachedFrames != 40 || s.Fallbacks != 1 {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
@@ -117,7 +117,7 @@ func TestRecoveryAndSlotRelease(t *testing.T) {
 			if !ended {
 				p.Submit(rc.Update{State: rc.Sleeping, Frame: rc.Frame{JPEG: sleep}})
 				ended = true
-			} else if !bytes.Equal(p.Snapshot(), picture.SlateAt("Camera sleeping", small.Width, small.Height)) {
+			} else if p.status.card != nil && p.status.card != p.standard[rc.Sleeping] {
 				if !limit.acquire() {
 					t.Fatal("live worker retained on sleep")
 				}

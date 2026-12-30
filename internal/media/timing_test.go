@@ -68,10 +68,11 @@ func TestVariableTiming(t *testing.T) {
 
 func TestVariableTimingWorker(t *testing.T) {
 	requireWorker(t)
-	frames, err := encodeCard(t.Context(), profile{small, "software", ""}, picture.RenderSlate("Camera sleeping", small.Width, small.Height))
+	card, err := encodeCard(t.Context(), profile{small, "software", ""}, picture.RenderSlate("Camera sleeping", small.Width, small.Height))
 	if err != nil {
 		t.Fatal(err)
 	}
+	frames := card[0].loop
 	if _, ok := variableTiming(frames[1]); ok {
 		t.Fatal("accepted a P frame")
 	}
